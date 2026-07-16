@@ -56,7 +56,8 @@ It is: open → save → Corel does not notice (ideally byte-identical).
 **Phase 1–2 + container write + FFI scaffold:** ZCF/ZIP container (read/rewrite/pack),
 XML sidecars, RIFF tools, Document Graph enrichment, research lab, `cdr-ffi` C ABI.
 
-Object decoding is partial; Document Graph → CDR writer is **not** done yet.
+`Document::write` / `cdr write` perform a **lossless container** round-trip via the
+Graph API. Typed DAT/RIFF rebuild from Document Graph fields is **not** done yet.
 Speculative parsing is never marked Verified.
 
 ### Language bindings
@@ -86,6 +87,7 @@ cargo run -p cdr -- tree samples/test.cdr --json
 cargo run -p cdr -- unpack samples/test.cdr
 cargo run -p cdr -- preview samples/test.cdr --all -o out-previews
 cargo run -p cdr -- inspect "samples/test.cdr:content/root.dat"
+cargo run -p cdr -- write samples/re02_rect.cdr -o out.cdr
 
 cargo run -p cdr-lab -- scan samples/test.cdr:content/root.dat
 cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
@@ -100,14 +102,14 @@ cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEAR
   → cdr-container (ZIP/ZCF)
   → cdr-xml / cdr-dat (sidecars + binary)
   → cdr-model (Document Graph)
-  → (future) mutate + write-back
-  → (future) cdr-ffi → other languages
+  → Document::write (lossless container today; typed DAT later)
+  → cdr-ffi → other languages
 ```
 
 ```text
 Python / Go / Node / C# / …
         ↓
-     cdr-ffi (C ABI)     ← planned
+   cdr-ffi (C ABI)
         ↓
      cdr-model / parsers
         ↓

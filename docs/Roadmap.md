@@ -86,7 +86,9 @@ is `plugins/cdr` beside SVG/PDF/AI. **Do not restructure the repo for this yet.*
 - [x] SVG preview export (`cdr export-svg`) from Document Graph
 - [ ] PDF export
 - [x] Container rewrite / pack (`cdr rewrite`, `cdr pack`) — ZIP payload round-trip
-- [ ] Lossless rewrite of unknown regions (DAT / Document Graph writer)
+- [x] `Document::write` / `cdr write` / `cdr_document_write` — lossless container via Graph
+- [ ] Retain full DAT entry bytes on write context (passthrough / patch)
+- [ ] Lossless rewrite of unknown regions (DAT / RIFF writer)
 - [ ] Partial write / edit API
 - [ ] Preflight rules for print shops
 

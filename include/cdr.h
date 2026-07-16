@@ -79,6 +79,12 @@ CDR_API char *cdr_archive_info_json(const char *path);
 /** ZIP/ZCF payload rewrite (container round-trip). Returns CDR_OK on success. */
 CDR_API int cdr_archive_rewrite(const char *source, const char *destination);
 
+/**
+ * Write document via Document Graph API (lossless container rewrite today).
+ * Returns CDR_OK on success.
+ */
+CDR_API int cdr_document_write(const CdrDocument *doc, const char *destination);
+
 #ifdef __cplusplus
 }
 #endif

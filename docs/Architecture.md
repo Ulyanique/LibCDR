@@ -31,12 +31,20 @@ Python / Go / Node / C# / …     apps/cdr, cdr-lab, cdr-view
 
 ```text
 1. Container rewrite / pack     ← cdr-container (done: payload round-trip)
-2. DAT / unknown passthrough    ← preserve undecoded regions
-3. Document Graph → CDR writer  ← edit / merge pages / batch
-4. Importers (SVG/PDF/…) → Graph → CDR
+2. Document::write entry point  ← open → enrich → lossless ZIP rewrite (done)
+3. DAT / unknown passthrough    ← retain full stream bytes; surgical patch
+4. Document Graph → CDR writer  ← edit / merge pages / batch from typed fields
+5. Importers (SVG/PDF/…) → Graph → CDR
 ```
 
-CLI today: `cdr rewrite in.cdr -o out.cdr`, `cdr pack <dir> -o out.cdr`.
+CLI today:
+
+- `cdr rewrite in.cdr -o out.cdr` — container only
+- `cdr write in.cdr -o out.cdr` — via Document Graph (`Document::write`)
+- `cdr pack <dir> -o out.cdr` — pack unpacked tree
+
+`Document::write` currently uses `DocumentWriteMode::LosslessContainer`
+(source ZIP payloads). Typed DAT rebuild is not enabled yet.
 
 ## Document Graph
 

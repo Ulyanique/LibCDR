@@ -1,0 +1,17 @@
+id: CH00022
+title: Document::write lossless container stage
+fourcc: null
+confidence: Verified
+status: observed
+samples:
+  - re02_rect.cdr
+  - re19_text_hello_only.cdr
+fields:
+  - name: mode
+    type: enum
+    note: "DocumentWriteMode::LosslessContainer — ZIP payload copy from Document.path"
+notes: |
+  Entry point: Document::write / cdr write / cdr_document_write.
+  Verified: every ZIP entry payload matches source after open→enrich→write→reopen.
+  ZIP framing may differ. Typed DAT/RIFF rebuild from Graph is not enabled
+  (next: retain full entry bytes + surgical patch).

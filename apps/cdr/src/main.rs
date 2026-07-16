@@ -72,6 +72,14 @@ enum Commands {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    /// Open Document Graph then write a `.cdr` (lossless container today).
+    Write {
+        /// Source `.cdr` file.
+        file: PathBuf,
+        /// Output path (default: `<file>.written.cdr`).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Pack an unpacked directory tree into a `.cdr` ZIP/ZCF archive.
     Pack {
         /// Directory containing `mimetype` and archive entries.
@@ -174,6 +182,7 @@ fn main() -> Result<()> {
         Commands::Tree { file, json, out } => cmd_tree(file, json, out),
         Commands::Unpack { file, out } => cmd_unpack(file, out),
         Commands::Rewrite { file, out } => cmd_rewrite(file, out),
+        Commands::Write { file, out } => cmd_write(file, out),
         Commands::Pack { dir, out } => cmd_pack(dir, out),
         Commands::Dump {
             file,
@@ -414,6 +423,22 @@ fn cmd_tree(file: PathBuf, json: bool, out: Option<PathBuf>) -> Result<()> {
     } else {
         print!("{text}");
     }
+    Ok(())
+}
+
+fn cmd_write(file: PathBuf, out: Option<PathBuf>) -> Result<()> {
+    let destination = out.unwrap_or_else(|| Document::default_write_destination(&file));
+    let doc = Document::open(&file).with_context(|| format!("open {}", file.display()))?;
+    let report = doc
+        .write(&destination)
+        .with_context(|| format!("write {}", destination.display()))?;
+    println!(
+        "wrote {} (entries={}, mimetype_first={}, via Document Graph)",
+        report.output, report.entries_written, report.mimetype_first
+    );
+    println!(
+        "note: lossless container rewrite of source; DAT rebuild from typed fields is not yet enabled"
+    );
     Ok(())
 }
 

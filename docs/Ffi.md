@@ -37,6 +37,7 @@ Header: [`include/cdr.h`](../include/cdr.h)
 | `cdr_document_export_svg` | Preview (`page=0` → all) |
 | `cdr_archive_info_json` | Container-only inspect |
 | `cdr_archive_rewrite` | ZIP payload round-trip |
+| `cdr_document_write` | Graph write API (lossless container today) |
 | `cdr_last_error` / `cdr_string_free` | Errors & memory |
 
 ## Examples

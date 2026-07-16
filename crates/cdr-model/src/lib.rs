@@ -31,7 +31,8 @@ mod spread;
 mod style;
 mod unknown_prop;
 
-pub use document::{Document, DocumentOpenOptions};
+pub use cdr_container::PackReport;
+pub use document::{Document, DocumentOpenOptions, DocumentWriteMode, DocumentWriteOptions};
 pub use enrich::{enrich_from_root, parse_list_bytes};
 pub use geometry::{
     BoundingBox, CmykColor, Matrix2d, PathCommand, Point, ShapeGeometry, Stroke, TextContent,

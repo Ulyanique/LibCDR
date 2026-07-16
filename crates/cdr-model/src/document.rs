@@ -5,12 +5,12 @@ use crate::layer::Layer;
 use crate::page::Page;
 use crate::resource::{Resource, ResourceKind};
 use camino::{Utf8Path, Utf8PathBuf};
-use cdr_container::Archive;
+use cdr_container::{Archive, PackReport, rewrite_archive};
 use cdr_core::{LayerId, PageId, ResourceId, Result};
 use cdr_dat::RiffFile;
 use cdr_xml::{ColorInfo, ContainerInfo, DocumentMetadata};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tracing::debug;
 
 /// Options controlling how a document is opened.
@@ -32,6 +32,25 @@ impl Default for DocumentOpenOptions {
             strict_mimetype: true,
         }
     }
+}
+
+/// How [`Document::write`] produces a `.cdr`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DocumentWriteMode {
+    /// Lossless ZIP payload copy from [`Document::path`] (no DAT/RIFF rebuild).
+    ///
+    /// Stage 1 of the write path: graph is opened/enriched for analysis, but
+    /// the written archive is a container rewrite of the source file. Future
+    /// modes will patch retained DAT buffers / emit from typed fields.
+    #[default]
+    LosslessContainer,
+}
+
+/// Options for [`Document::write_with`].
+#[derive(Debug, Clone, Default)]
+pub struct DocumentWriteOptions {
+    /// Write strategy.
+    pub mode: DocumentWriteMode,
 }
 
 /// Root of the Document Graph.
@@ -174,6 +193,44 @@ impl Document {
     /// Source path.
     pub fn path(&self) -> &Utf8Path {
         &self.path
+    }
+
+    /// Write a `.cdr` for this document (default: lossless container rewrite).
+    ///
+    /// Does **not** rebuild `root.dat` / `page*.dat` from typed Document Graph
+    /// fields yet. Success metric today: every ZIP entry payload matches the
+    /// source archive at [`Document::path`].
+    pub fn write(&self, destination: impl AsRef<Path>) -> Result<PackReport> {
+        self.write_with(destination, &DocumentWriteOptions::default())
+    }
+
+    /// Write with explicit options.
+    pub fn write_with(
+        &self,
+        destination: impl AsRef<Path>,
+        options: &DocumentWriteOptions,
+    ) -> Result<PackReport> {
+        match options.mode {
+            DocumentWriteMode::LosslessContainer => {
+                rewrite_archive(self.path.as_std_path(), destination)
+            }
+        }
+    }
+
+    /// Alias for [`Document::write`].
+    pub fn save_as(&self, destination: impl AsRef<Path>) -> Result<PackReport> {
+        self.write(destination)
+    }
+
+    /// Default output path for [`Document::write`] (`<stem>.written.cdr`).
+    pub fn default_write_destination(source: impl AsRef<Path>) -> PathBuf {
+        let source = source.as_ref();
+        let parent = source.parent().unwrap_or_else(|| Path::new("."));
+        let stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
+        parent.join(format!("{stem}.written.cdr"))
     }
 
     /// Core / app version string when available.

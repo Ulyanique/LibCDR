@@ -1,3 +1,4 @@
+use cdr_container::Archive;
 use cdr_dat::RiffFile;
 use cdr_model::{Document, DocumentOpenOptions, ObjectKind};
 use std::path::PathBuf;
@@ -306,7 +307,7 @@ fn root_dat_is_cdrt_riff() {
     if !path.exists() {
         return;
     }
-    let mut archive = cdr_container::Archive::open(&path).expect("archive");
+    let mut archive = Archive::open(&path).expect("archive");
     if !archive.contains("content/root.dat") {
         return;
     }
@@ -315,4 +316,86 @@ fn root_dat_is_cdrt_riff() {
     assert_eq!(riff.root.id, "RIFF");
     assert_eq!(riff.root.form_type.as_deref(), Some("CDRT"));
     assert!(riff.root.node_count() >= 1);
+}
+
+fn temp_written(name: &str) -> PathBuf {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("cdr-rs-doc-write-{}-{}", std::process::id(), name));
+    dir
+}
+
+fn assert_payloads_equal(src: &PathBuf, dst: &PathBuf) {
+    let mut original = Archive::open(src).expect("open src");
+    let mut written = Archive::open(dst).expect("open written");
+    let paths: Vec<_> = original
+        .entries()
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| e.path.clone())
+        .collect();
+    for path in paths {
+        let a = original.read(&path).expect("read src");
+        let b = written.read(&path).expect("read dst");
+        assert_eq!(a, b, "payload mismatch for {path}");
+    }
+}
+
+#[test]
+fn document_write_lossless_roundtrip_re02() {
+    let src = sample("re02_rect.cdr");
+    if !src.exists() {
+        return;
+    }
+    let dst = temp_written("re02.written.cdr");
+    let _ = std::fs::remove_file(&dst);
+
+    let doc = Document::open(&src).expect("open");
+    assert!(doc.object_count() >= 1);
+    let report = doc.write(&dst).expect("write");
+    assert!(report.mimetype_first);
+    assert!(report.entries_written >= 2);
+    assert_payloads_equal(&src, &dst);
+
+    let again = Document::open(&dst).expect("reopen");
+    assert_eq!(doc.pages.len(), again.pages.len());
+    assert_eq!(doc.object_count(), again.object_count());
+    let shape = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape after write");
+    assert!(shape.bbox.is_some() || shape.geometry.is_some());
+
+    let _ = std::fs::remove_file(&dst);
+}
+
+#[test]
+fn document_write_lossless_roundtrip_re19_text() {
+    let src = sample("re19_text_hello_only.cdr");
+    if !src.exists() {
+        return;
+    }
+    let dst = temp_written("re19.written.cdr");
+    let _ = std::fs::remove_file(&dst);
+
+    let doc = Document::open(&src).expect("open");
+    doc.write(&dst).expect("write");
+    assert_payloads_equal(&src, &dst);
+
+    let again = Document::open(&dst).expect("reopen");
+    let text = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Text)
+        .expect("text");
+    let tc = text.text.as_ref().expect("text content");
+    assert_eq!(tc.content, "Hello");
+    assert_eq!(tc.spnd, Some(1));
+    assert_eq!(tc.txtj_field, Some(81));
+
+    let _ = std::fs::remove_file(&dst);
 }

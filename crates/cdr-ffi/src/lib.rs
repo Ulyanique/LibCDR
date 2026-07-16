@@ -294,6 +294,32 @@ pub extern "C" fn cdr_archive_rewrite(source: *const c_char, destination: *const
     }
 }
 
+/// Write via Document Graph API (`Document::write`). Lossless container today.
+///
+/// # Safety
+/// `doc` must be null or a pointer from [`cdr_document_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cdr_document_write(
+    doc: *const CdrDocument,
+    destination: *const c_char,
+) -> c_int {
+    clear_error();
+    if doc.is_null() {
+        set_error("null document");
+        return CDR_ERR_INVALID_ARGUMENT;
+    }
+    let destination = match c_path(destination) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    // SAFETY: non-null opaque handle from this ABI.
+    let doc = unsafe { &*doc };
+    match doc.doc.write(destination) {
+        Ok(_) => CDR_OK,
+        Err(err) => map_open_err(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +398,28 @@ mod tests {
         let rc = cdr_archive_rewrite(c_src.as_ptr(), c_dst.as_ptr());
         assert_eq!(rc, CDR_OK, "err via last_error");
         assert!(dst.exists());
+        let _ = std::fs::remove_file(&dst);
+    }
+
+    #[test]
+    fn document_write_via_c_abi() {
+        let src = sample("re19_text_hello_only.cdr");
+        if !src.exists() {
+            return;
+        }
+        let dst =
+            std::env::temp_dir().join(format!("cdr-ffi-doc-write-{}.cdr", std::process::id()));
+        let _ = std::fs::remove_file(&dst);
+        let c_src = CString::new(src.to_str().unwrap()).unwrap();
+        let c_dst = CString::new(dst.to_str().unwrap()).unwrap();
+        let doc = cdr_document_open(c_src.as_ptr());
+        assert!(!doc.is_null());
+        let rc = unsafe { cdr_document_write(doc, c_dst.as_ptr()) };
+        assert_eq!(rc, CDR_OK);
+        assert!(dst.exists());
+        unsafe {
+            cdr_document_free(doc);
+        }
         let _ = std::fs::remove_file(&dst);
     }
 }
