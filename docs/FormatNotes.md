@@ -140,6 +140,10 @@ bytes confirmed vs `re04` Magenta. `stream_id` = `dataFileList` index (**Verifie
 - Document Graph: `Transform::rotation_deg()` / `scale_x()` / `scale_y()`; SVG applies full matrix.
 - `re11` +10 mm X ⇒ `tx` +`100000`.
 - `re23` scale 200% ⇒ `sx=sy=2`.
+- **Edit (Verified on re02→re11):** `Document::translate_object_mm` patches
+  retained `trfd` **and** `bbox` in `page*.dat` (`Object.trfd_ref` / `bbox_ref`);
+  `cdr translate --dx 10` matches re11 `tx` and object box corners.
+  Object `bbox` is a **sibling** of `LIST lgob` (not inside it); `trfd` stays under `lgob`.
 
 ### Object path chunk — Hypothesis
 

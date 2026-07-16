@@ -20,7 +20,7 @@ use crate::geometry::{
     BoundingBox, CmykColor, Matrix2d, PathCommand, ShapeGeometry, Stroke, TextContent, Transform,
 };
 use crate::layer::Layer;
-use crate::object::{Object, ObjectKind};
+use crate::object::{Object, ObjectKind, PayloadRef};
 use crate::page::Page;
 use crate::unknown_prop::UnknownProperty;
 use cdr_core::{LayerId, ObjectId, UnknownBytes};
@@ -266,13 +266,13 @@ fn lower_node(
                     }
                 }
             }
-            let (bbox, transform) = bbox_and_transform(chunk, list, streams);
+            let loc = bbox_and_transform(chunk, list, streams);
             Some(Object {
                 id,
                 name: Some("Group".into()),
                 kind: ObjectKind::Group,
-                bbox,
-                transform,
+                bbox: loc.bbox,
+                transform: loc.transform,
                 geometry: None,
                 fill: None,
                 stroke: None,
@@ -281,19 +281,21 @@ fn lower_node(
                 children,
                 unknown: collect_unknown_props(chunk, list, streams, true, OBJECT_CONSUMED),
                 source_chunk: Some("grp".into()),
+                trfd_ref: loc.trfd_ref,
+                bbox_ref: loc.bbox_ref,
             })
         }
         "obj" => {
             let id = ObjectId::new(*next_id);
             *next_id += 1;
             let props = classify_object(chunk, list, streams, doc_font_size_pt, doc_font_family);
-            let (bbox, transform) = bbox_and_transform(chunk, list, streams);
+            let loc = bbox_and_transform(chunk, list, streams);
             Some(Object {
                 id,
                 name: props.name,
                 kind: props.kind,
-                bbox,
-                transform,
+                bbox: loc.bbox,
+                transform: loc.transform,
                 geometry: props.geometry,
                 fill: props.fill,
                 stroke: props.stroke,
@@ -302,6 +304,8 @@ fn lower_node(
                 children: Vec::new(),
                 unknown: collect_unknown_props(chunk, list, streams, true, OBJECT_CONSUMED),
                 source_chunk: Some("obj".into()),
+                trfd_ref: loc.trfd_ref,
+                bbox_ref: loc.bbox_ref,
             })
         }
         _ => None,
@@ -618,13 +622,39 @@ fn property_from_chunk(
     }
 }
 
+struct BBoxAndTransform {
+    bbox: Option<BoundingBox>,
+    transform: Option<Transform>,
+    bbox_ref: Option<PayloadRef>,
+    trfd_ref: Option<PayloadRef>,
+}
+
 fn bbox_and_transform(
     chunk: &Chunk,
     list: &[String],
     streams: &StreamBuffers<'_>,
-) -> (Option<BoundingBox>, Option<Transform>) {
-    // Scope to this node's own `lgob` so groups do not inherit nested child
-    // `bbox` / `trfd` via a deep walk (`re13` / `re24`).
+) -> BBoxAndTransform {
+    let mut out = BBoxAndTransform {
+        bbox: None,
+        transform: None,
+        bbox_ref: None,
+        trfd_ref: None,
+    };
+
+    // Own `bbox` is a direct child of `obj`/`grp` (sibling of `lgob`), not nested
+    // inside `lgob` — do not deep-walk into child objects (`re13` / `re24`).
+    for child in &chunk.children {
+        if child.id.trim() != "bbox" {
+            continue;
+        }
+        if let Some((bbox, pref)) = decode_bbox_ref(child, list, streams) {
+            out.bbox = Some(bbox);
+            out.bbox_ref = Some(pref);
+            break;
+        }
+    }
+
+    // Own `trfd` lives under this node's `lgob` (groups must not take child trfd).
     let scope = chunk
         .children
         .iter()
@@ -632,43 +662,72 @@ fn bbox_and_transform(
             c.id == "LIST" && c.form_type.as_deref().map(str::trim) == Some("lgob")
         })
         .unwrap_or(chunk);
-
-    let mut bbox = None;
-    let mut transform = None;
     for child in scope.walk() {
-        match child.id.trim() {
-            "bbox" => {
-                if let Some(bytes) = slice_ind(child, list, streams) {
-                    if let Ok(b) = decode_bbox(bytes) {
-                        let x = f64::from(b.x1.min(b.x2)) / 10_000.0;
-                        let y = f64::from(b.y1.min(b.y2)) / 10_000.0;
-                        bbox = Some(BoundingBox {
-                            x,
-                            y,
-                            width: b.width_mm(),
-                            height: b.height_mm(),
-                        });
-                    }
-                }
-            }
-            "trfd" => {
-                if let Some(bytes) = slice_ind(child, list, streams) {
-                    if let Ok(t) = decode_trfd(bytes) {
-                        if let Some(m) = t.matrix {
-                            transform = Some(Transform {
-                                matrix: Some(Matrix2d {
-                                    m: [m.xx, m.xy, m.yx, m.yy, m.tx, m.ty],
-                                }),
-                                unknown: None,
-                            });
-                        }
-                    }
-                }
-            }
-            _ => {}
+        if child.id.trim() != "trfd" {
+            continue;
+        }
+        if let Some((transform, pref)) = decode_trfd_ref(child, list, streams) {
+            out.transform = Some(transform);
+            out.trfd_ref = Some(pref);
+            break;
         }
     }
-    (bbox, transform)
+    out
+}
+
+fn decode_bbox_ref(
+    chunk: &Chunk,
+    list: &[String],
+    streams: &StreamBuffers<'_>,
+) -> Option<(BoundingBox, PayloadRef)> {
+    let ind = chunk.indirection.as_ref()?;
+    let basename = list.get(ind.stream_id as usize)?;
+    let stream = format!("content/data/{basename}");
+    let bytes = streams.by_path.get(&stream)?;
+    let slice = slice_stream(ind, bytes).ok()?;
+    let b = decode_bbox(slice).ok()?;
+    let x = f64::from(b.x1.min(b.x2)) / 10_000.0;
+    let y = f64::from(b.y1.min(b.y2)) / 10_000.0;
+    Some((
+        BoundingBox {
+            x,
+            y,
+            width: b.width_mm(),
+            height: b.height_mm(),
+        },
+        PayloadRef {
+            stream,
+            offset: u64::from(ind.offset),
+            size: ind.size,
+        },
+    ))
+}
+
+fn decode_trfd_ref(
+    chunk: &Chunk,
+    list: &[String],
+    streams: &StreamBuffers<'_>,
+) -> Option<(Transform, PayloadRef)> {
+    let ind = chunk.indirection.as_ref()?;
+    let basename = list.get(ind.stream_id as usize)?;
+    let stream = format!("content/data/{basename}");
+    let bytes = streams.by_path.get(&stream)?;
+    let slice = slice_stream(ind, bytes).ok()?;
+    let t = decode_trfd(slice).ok()?;
+    let m = t.matrix?;
+    Some((
+        Transform {
+            matrix: Some(Matrix2d {
+                m: [m.xx, m.xy, m.yx, m.yy, m.tx, m.ty],
+            }),
+            unknown: None,
+        },
+        PayloadRef {
+            stream,
+            offset: u64::from(ind.offset),
+            size: ind.size,
+        },
+    ))
 }
 
 fn slice_ind<'a>(

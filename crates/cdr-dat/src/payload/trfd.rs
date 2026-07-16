@@ -130,6 +130,62 @@ pub fn units_to_mm(units: f64) -> f64 {
     units / UNITS_PER_MM
 }
 
+/// Convert millimetres to page units.
+pub fn mm_to_units(mm: f64) -> f64 {
+    mm * UNITS_PER_MM
+}
+
+/// Offset of the 6×`f64` affine matrix inside a `trfd` blob.
+pub const TRFD_MATRIX_OFFSET: usize = 0x28;
+
+/// Patch the affine matrix into an existing `trfd` blob (preserves header/tail).
+pub fn patch_trfd_matrix(bytes: &mut [u8], matrix: &AffineMatrix) -> Result<()> {
+    let end = TRFD_MATRIX_OFFSET + 48;
+    if bytes.len() < end {
+        return Err(Error::binary(
+            0,
+            format!(
+                "trfd payload too small to patch matrix: {} bytes (need {end})",
+                bytes.len()
+            ),
+        ));
+    }
+    let vals = [
+        matrix.xx, matrix.xy, matrix.tx, matrix.yx, matrix.yy, matrix.ty,
+    ];
+    for (i, v) in vals.iter().enumerate() {
+        let o = TRFD_MATRIX_OFFSET + i * 8;
+        bytes[o..o + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Encode a `trfd` payload.
+///
+/// When `template` is provided (typical: original blob), unknown header/tail
+/// bytes are preserved and only the matrix at [`TRFD_MATRIX_OFFSET`] is rewritten.
+/// Otherwise a minimal 96-byte stub is allocated (`declared_size = 96`).
+pub fn encode_trfd(matrix: &AffineMatrix, template: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut bytes = match template {
+        Some(t) if t.len() >= TRFD_MATRIX_OFFSET + 48 => t.to_vec(),
+        Some(t) => {
+            let mut v = t.to_vec();
+            v.resize(96, 0);
+            if v.len() >= 4 {
+                v[0..4].copy_from_slice(&96u32.to_le_bytes());
+            }
+            v
+        }
+        None => {
+            let mut v = vec![0u8; 96];
+            v[0..4].copy_from_slice(&96u32.to_le_bytes());
+            v
+        }
+    };
+    patch_trfd_matrix(&mut bytes, matrix)?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +198,45 @@ mod tests {
     #[test]
     fn rejects_tiny() {
         assert!(decode_trfd(&[0; 4]).is_err());
+    }
+
+    #[test]
+    fn encode_roundtrip_preserves_matrix() {
+        let m = AffineMatrix {
+            xx: 1.0,
+            xy: 0.0,
+            tx: 100_000.0,
+            yx: 0.0,
+            yy: 1.0,
+            ty: -50_000.0,
+        };
+        let bytes = encode_trfd(&m, None).unwrap();
+        assert_eq!(bytes.len(), 96);
+        let decoded = decode_trfd(&bytes).unwrap();
+        let got = decoded.matrix.expect("matrix");
+        assert!((got.tx - m.tx).abs() < 1e-9);
+        assert!((got.ty - m.ty).abs() < 1e-9);
+        assert!((got.xx - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn patch_preserves_prefix() {
+        let mut bytes = vec![0u8; 96];
+        bytes[0..4].copy_from_slice(&96u32.to_le_bytes());
+        bytes[8] = 0xAB;
+        let m = AffineMatrix {
+            xx: 2.0,
+            xy: 0.0,
+            tx: 1.0,
+            yx: 0.0,
+            yy: 2.0,
+            ty: 3.0,
+        };
+        patch_trfd_matrix(&mut bytes, &m).unwrap();
+        assert_eq!(bytes[8], 0xAB);
+        assert_eq!(
+            f64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()),
+            2.0
+        );
     }
 }

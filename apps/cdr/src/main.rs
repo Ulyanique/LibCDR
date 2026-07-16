@@ -80,6 +80,23 @@ enum Commands {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    /// Translate an object's `trfd` (mm) and write a patched `.cdr`.
+    Translate {
+        /// Source `.cdr` file.
+        file: PathBuf,
+        /// Object id (`ObjectId` from Document Graph; default: first shape/text).
+        #[arg(long)]
+        object: Option<u64>,
+        /// Delta X in millimetres.
+        #[arg(long, default_value_t = 0.0)]
+        dx: f64,
+        /// Delta Y in millimetres.
+        #[arg(long, default_value_t = 0.0)]
+        dy: f64,
+        /// Output path (default: `<file>.translated.cdr`).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Pack an unpacked directory tree into a `.cdr` ZIP/ZCF archive.
     Pack {
         /// Directory containing `mimetype` and archive entries.
@@ -183,6 +200,13 @@ fn main() -> Result<()> {
         Commands::Unpack { file, out } => cmd_unpack(file, out),
         Commands::Rewrite { file, out } => cmd_rewrite(file, out),
         Commands::Write { file, out } => cmd_write(file, out),
+        Commands::Translate {
+            file,
+            object,
+            dx,
+            dy,
+            out,
+        } => cmd_translate(file, object, dx, dy, out),
         Commands::Pack { dir, out } => cmd_pack(dir, out),
         Commands::Dump {
             file,
@@ -432,12 +456,67 @@ fn cmd_write(file: PathBuf, out: Option<PathBuf>) -> Result<()> {
     let report = doc
         .write(&destination)
         .with_context(|| format!("write {}", destination.display()))?;
+    let via = if doc.write_context().is_some() {
+        "retained ZIP payloads"
+    } else {
+        "source path rewrite"
+    };
     println!(
-        "wrote {} (entries={}, mimetype_first={}, via Document Graph)",
+        "wrote {} (entries={}, mimetype_first={}, via {via})",
         report.output, report.entries_written, report.mimetype_first
     );
     println!(
-        "note: lossless container rewrite of source; DAT rebuild from typed fields is not yet enabled"
+        "note: lossless container stage; typed DAT/RIFF rebuild from Graph fields is not yet enabled"
+    );
+    Ok(())
+}
+
+fn cmd_translate(
+    file: PathBuf,
+    object: Option<u64>,
+    dx: f64,
+    dy: f64,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    use cdr_model::{ObjectId, ObjectKind};
+
+    let destination = out.unwrap_or_else(|| {
+        let parent = file.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
+        parent.join(format!("{stem}.translated.cdr"))
+    });
+
+    let mut doc = Document::open(&file).with_context(|| format!("open {}", file.display()))?;
+    let id = if let Some(raw) = object {
+        ObjectId::new(raw)
+    } else {
+        doc.pages
+            .iter()
+            .flat_map(|p| p.layers.iter())
+            .flat_map(|l| l.objects.iter())
+            .find(|o| {
+                matches!(
+                    o.kind,
+                    ObjectKind::Shape | ObjectKind::Text | ObjectKind::Curve
+                ) && o.trfd_ref.is_some()
+            })
+            .map(|o| o.id)
+            .context("no shape/text object with trfd_ref; pass --object <id>")?
+    };
+
+    doc.translate_object_mm(id, dx, dy)
+        .with_context(|| format!("translate object {id}"))?;
+    let report = doc
+        .write(&destination)
+        .with_context(|| format!("write {}", destination.display()))?;
+    println!(
+        "translated object {} by ({dx}, {dy}) mm → {} (entries={})",
+        id.get(),
+        report.output,
+        report.entries_written
     );
     Ok(())
 }

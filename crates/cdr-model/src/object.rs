@@ -6,6 +6,20 @@ use crate::unknown_prop::UnknownProperty;
 use cdr_core::ObjectId;
 use serde::{Deserialize, Serialize};
 
+/// Location of a decoded payload inside a retained ZIP stream.
+///
+/// Used for surgical edit (e.g. patch `trfd` in `page1.dat` without rewriting
+/// the whole RIFF TOC).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayloadRef {
+    /// Archive path (`content/data/page1.dat`, …).
+    pub stream: String,
+    /// Byte offset of the payload in the stream.
+    pub offset: u64,
+    /// Payload length in bytes.
+    pub size: u32,
+}
+
 /// High-level object classification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,4 +68,10 @@ pub struct Object {
     pub unknown: Vec<UnknownProperty>,
     /// Optional source chunk FourCC that produced this object.
     pub source_chunk: Option<String>,
+    /// Locator for the object's `trfd` blob (for surgical transform edits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trfd_ref: Option<PayloadRef>,
+    /// Locator for the object's `bbox` blob (kept in sync on translate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_ref: Option<PayloadRef>,
 }

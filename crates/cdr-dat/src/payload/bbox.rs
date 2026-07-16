@@ -77,6 +77,27 @@ pub fn decode_bbox(bytes: &[u8]) -> Result<BBoxPayload> {
     Ok(bbox)
 }
 
+/// Encode a 16-byte `bbox` payload (`x1,y1,x2,y2` little-endian `i32`).
+pub fn encode_bbox(x1: i32, y1: i32, x2: i32, y2: i32) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&x1.to_le_bytes());
+    out[4..8].copy_from_slice(&y1.to_le_bytes());
+    out[8..12].copy_from_slice(&x2.to_le_bytes());
+    out[12..16].copy_from_slice(&y2.to_le_bytes());
+    out
+}
+
+/// Translate all four corners of a `bbox` blob by `(dx_units, dy_units)`.
+pub fn patch_bbox_translate(bytes: &mut [u8], dx_units: i32, dy_units: i32) -> Result<()> {
+    let mut bbox = decode_bbox(bytes)?;
+    bbox.x1 = bbox.x1.saturating_add(dx_units);
+    bbox.y1 = bbox.y1.saturating_add(dy_units);
+    bbox.x2 = bbox.x2.saturating_add(dx_units);
+    bbox.y2 = bbox.y2.saturating_add(dy_units);
+    bytes.copy_from_slice(&encode_bbox(bbox.x1, bbox.y1, bbox.x2, bbox.y2));
+    Ok(())
+}
+
 /// Reject GUID/ASCII-looking blobs mistaken for coordinates.
 ///
 /// Page boxes on current samples sit roughly in ±2e6 (µm-scale). Values near
@@ -98,4 +119,27 @@ fn looks_like_coordinates(bbox: &BBoxPayload) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_decode_roundtrip() {
+        let bytes = encode_bbox(-100, 200, 300, -400);
+        let b = decode_bbox(&bytes).unwrap();
+        assert_eq!((b.x1, b.y1, b.x2, b.y2), (-100, 200, 300, -400));
+    }
+
+    #[test]
+    fn translate_shifts_corners() {
+        let mut bytes = encode_bbox(0, 0, 10_000, 20_000);
+        patch_bbox_translate(&mut bytes, 100_000, -50_000).unwrap();
+        let b = decode_bbox(&bytes).unwrap();
+        assert_eq!(b.x1, 100_000);
+        assert_eq!(b.y1, -50_000);
+        assert_eq!(b.x2, 110_000);
+        assert_eq!(b.y2, -30_000);
+    }
 }

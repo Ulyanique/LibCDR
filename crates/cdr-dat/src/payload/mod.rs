@@ -15,7 +15,7 @@ mod txsm;
 mod txtj;
 mod utf16;
 
-pub use bbox::{BBoxPayload, decode_bbox};
+pub use bbox::{BBoxPayload, decode_bbox, encode_bbox, patch_bbox_translate};
 pub use fild::{FildPayload, FillColor, decode_fild};
 pub use font::{FontPayload, decode_font};
 pub use loda::{
@@ -26,7 +26,8 @@ pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl};
 pub use spnd::{SpndPayload, decode_spnd_record};
 pub use stlt::{StltPayload, decode_stlt};
 pub use trfd::{
-    AffineMatrix, TrfdPayload, UNITS_PER_INCH, UNITS_PER_MM, decode_trfd, units_to_mm,
+    AffineMatrix, TRFD_MATRIX_OFFSET, TrfdPayload, UNITS_PER_INCH, UNITS_PER_MM, decode_trfd,
+    encode_trfd, mm_to_units, patch_trfd_matrix, units_to_mm,
 };
 pub use txsm::{TxsmEncoding, TxsmPayload, TxsmString, decode_txsm};
 pub use txtj::{TxtjPayload, decode_txtj};

@@ -1,0 +1,22 @@
+id: CH00023
+title: ArchiveWriteContext retained ZIP payloads
+fourcc: null
+confidence: Verified
+status: observed
+samples:
+  - re02_rect.cdr
+  - re19_text_hello_only.cdr
+fields:
+  - name: retain_archive
+    type: bool
+    note: "DocumentOpenOptions; default true"
+  - name: PackEntry
+    type: name+is_dir+compression+data
+    note: "cdr_container::read_zip_entries / pack_entries"
+  - name: replace_entry_payload
+    type: api
+    note: "Surgical replace of one retained file entry"
+notes: |
+  Document.write packs from write_context when retained (source path optional).
+  Verified: open → delete source → write → payload equality vs original (re02).
+  Next: mutate root.dat / page*.dat buffers with typed encoders.

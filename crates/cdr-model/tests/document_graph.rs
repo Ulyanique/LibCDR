@@ -399,3 +399,135 @@ fn document_write_lossless_roundtrip_re19_text() {
 
     let _ = std::fs::remove_file(&dst);
 }
+
+#[test]
+fn write_context_survives_source_delete() {
+    let src = sample("re02_rect.cdr");
+    if !src.exists() {
+        return;
+    }
+    let working = temp_written("re02.working.cdr");
+    let dst = temp_written("re02.from-context.cdr");
+    let _ = std::fs::remove_file(&working);
+    let _ = std::fs::remove_file(&dst);
+    std::fs::copy(&src, &working).expect("copy");
+
+    let mut doc = Document::open(&working).expect("open");
+    let ctx = doc.write_context().expect("retained");
+    assert!(ctx.entry_count() >= 2);
+    assert!(ctx.payload("content/root.dat").is_some());
+    assert!(ctx.total_payload_bytes() > 0);
+
+    let root = ctx.payload("content/root.dat").unwrap().to_vec();
+    doc.replace_entry_payload("content/root.dat", root)
+        .expect("idempotent replace");
+
+    std::fs::remove_file(&working).expect("delete source");
+    assert!(!working.exists());
+
+    doc.write(&dst).expect("write from retained context");
+    assert_payloads_equal(&src, &dst);
+
+    let _ = std::fs::remove_file(&dst);
+}
+
+#[test]
+fn surgical_trfd_translate_matches_re11() {
+    let src = sample("re02_rect.cdr");
+    let expected = sample("re11_rect_moved.cdr");
+    if !src.exists() || !expected.exists() {
+        return;
+    }
+    let dst = temp_written("re02.translated.cdr");
+    let _ = std::fs::remove_file(&dst);
+
+    let mut doc = Document::open(&src).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert!(shape.trfd_ref.is_some(), "trfd_ref required for patch");
+    assert!(shape.bbox_ref.is_some(), "bbox_ref required for patch");
+    let id = shape.id;
+    let tx0 = shape
+        .transform
+        .as_ref()
+        .and_then(|t| t.matrix.as_ref())
+        .map(|m| m.tx_mm())
+        .expect("tx0");
+    let bbox0 = shape.bbox.clone().expect("bbox0");
+
+    doc.translate_object_mm(id, 10.0, 0.0).expect("translate");
+    let tx1 = doc
+        .find_object(id)
+        .and_then(|o| o.transform.as_ref())
+        .and_then(|t| t.matrix.as_ref())
+        .map(|m| m.tx_mm())
+        .expect("tx1");
+    assert!((tx1 - tx0 - 10.0).abs() < 1e-6, "tx0={tx0} tx1={tx1}");
+    let bbox1 = doc.find_object(id).and_then(|o| o.bbox.clone()).expect("bbox1");
+    assert!((bbox1.x - bbox0.x - 10.0).abs() < 1e-6);
+
+    doc.write(&dst).expect("write");
+
+    let again = Document::open(&dst).expect("reopen patched");
+    let moved = Document::open(&expected).expect("open re11");
+    let shape_p = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("patched shape");
+    let shape_e = moved
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("re11 shape");
+    let tx_patched = shape_p
+        .transform
+        .as_ref()
+        .and_then(|t| t.matrix.as_ref())
+        .map(|m| m.tx_mm())
+        .expect("patched tx");
+    let tx_re11 = shape_e
+        .transform
+        .as_ref()
+        .and_then(|t| t.matrix.as_ref())
+        .map(|m| m.tx_mm())
+        .expect("re11 tx");
+    assert!(
+        (tx_patched - tx_re11).abs() < 1e-3,
+        "patched={tx_patched} re11={tx_re11}"
+    );
+    let bp = shape_p.bbox.as_ref().expect("patched bbox");
+    let be = shape_e.bbox.as_ref().expect("re11 bbox");
+    assert!((bp.x - be.x).abs() < 1e-3, "bbox.x patched={} re11={}", bp.x, be.x);
+    assert!((bp.y - be.y).abs() < 1e-3, "bbox.y patched={} re11={}", bp.y, be.y);
+    assert!((bp.width - be.width).abs() < 1e-3);
+    assert!((bp.height - be.height).abs() < 1e-3);
+
+    let _ = std::fs::remove_file(&dst);
+}
+
+#[test]
+fn retain_archive_can_be_disabled() {
+    let src = sample("re02_rect.cdr");
+    if !src.exists() {
+        return;
+    }
+    let doc = Document::open_with(
+        &src,
+        &DocumentOpenOptions {
+            retain_archive: false,
+            ..DocumentOpenOptions::default()
+        },
+    )
+    .expect("open");
+    assert!(doc.write_context().is_none());
+}

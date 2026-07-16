@@ -32,19 +32,22 @@ Python / Go / Node / C# / …     apps/cdr, cdr-lab, cdr-view
 ```text
 1. Container rewrite / pack     ← cdr-container (done: payload round-trip)
 2. Document::write entry point  ← open → enrich → lossless ZIP rewrite (done)
-3. DAT / unknown passthrough    ← retain full stream bytes; surgical patch
-4. Document Graph → CDR writer  ← edit / merge pages / batch from typed fields
-5. Importers (SVG/PDF/…) → Graph → CDR
+3. DAT / unknown passthrough    ← ArchiveWriteContext + replace_entry_payload (done)
+4. Surgical typed patch         ← `trfd`+`bbox` translate via PayloadRef (done)
+5. Full Document Graph → CDR    ← emit/rebuild RIFF from typed fields
+6. Importers (SVG/PDF/…) → Graph → CDR
 ```
 
 CLI today:
 
 - `cdr rewrite in.cdr -o out.cdr` — container only
 - `cdr write in.cdr -o out.cdr` — via Document Graph (`Document::write`)
+- `cdr translate in.cdr --dx 10 -o out.cdr` — patch object `trfd` (+ write)
 - `cdr pack <dir> -o out.cdr` — pack unpacked tree
 
-`Document::write` currently uses `DocumentWriteMode::LosslessContainer`
-(source ZIP payloads). Typed DAT rebuild is not enabled yet.
+Open retains ZIP entry payloads (`retain_archive`, default on).
+`Object.trfd_ref` locates the blob in `page*.dat`.
+`Document::translate_object_mm` patches the matrix in-place and updates the graph.
 
 ## Document Graph
 

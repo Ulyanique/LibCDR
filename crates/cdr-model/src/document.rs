@@ -4,10 +4,15 @@ use crate::geometry::BoundingBox;
 use crate::layer::Layer;
 use crate::page::Page;
 use crate::resource::{Resource, ResourceKind};
+use crate::write_context::ArchiveWriteContext;
 use camino::{Utf8Path, Utf8PathBuf};
-use cdr_container::{Archive, PackReport, rewrite_archive};
-use cdr_core::{LayerId, PageId, ResourceId, Result};
-use cdr_dat::RiffFile;
+use crate::object::Object;
+use cdr_container::{Archive, PackReport, pack_entries, read_zip_entries, rewrite_archive};
+use cdr_core::{Error, LayerId, ObjectId, PageId, ResourceId, Result};
+use crate::object::PayloadRef;
+use cdr_dat::{
+    AffineMatrix, RiffFile, mm_to_units, patch_bbox_translate, patch_trfd_matrix,
+};
 use cdr_xml::{ColorInfo, ContainerInfo, DocumentMetadata};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -22,6 +27,10 @@ pub struct DocumentOpenOptions {
     pub enrich_objects: bool,
     /// Require a known Corel MIME type (default: true via archive open).
     pub strict_mimetype: bool,
+    /// Retain full ZIP entry payloads for [`Document::write`] / surgical patch.
+    ///
+    /// Default `true`. Disable for inspect-only opens of very large archives.
+    pub retain_archive: bool,
 }
 
 impl Default for DocumentOpenOptions {
@@ -30,6 +39,7 @@ impl Default for DocumentOpenOptions {
             parse_riff: true,
             enrich_objects: true,
             strict_mimetype: true,
+            retain_archive: true,
         }
     }
 }
@@ -37,11 +47,11 @@ impl Default for DocumentOpenOptions {
 /// How [`Document::write`] produces a `.cdr`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DocumentWriteMode {
-    /// Lossless ZIP payload copy from [`Document::path`] (no DAT/RIFF rebuild).
+    /// Lossless ZIP payload round-trip (no DAT/RIFF rebuild from typed fields).
     ///
-    /// Stage 1 of the write path: graph is opened/enriched for analysis, but
-    /// the written archive is a container rewrite of the source file. Future
-    /// modes will patch retained DAT buffers / emit from typed fields.
+    /// Prefers [`Document::write_context`] when retained at open; otherwise
+    /// rewrites from [`Document::path`]. Future modes will patch retained DAT
+    /// buffers / emit from typed fields.
     #[default]
     LosslessContainer,
 }
@@ -74,6 +84,9 @@ pub struct Document {
     pub archive_entries: Vec<String>,
     /// RIFF summaries keyed by archive path.
     pub riff_summaries: Vec<RiffSummary>,
+    /// Retained ZIP payloads for write / patch (skipped in JSON export).
+    #[serde(skip)]
+    pub write_context: Option<ArchiveWriteContext>,
 }
 
 /// Lightweight RIFF summary attached to the document.
@@ -177,6 +190,18 @@ impl Document {
             }
         }
 
+        let write_context = if options.retain_archive {
+            match read_zip_entries(archive.path().as_std_path()) {
+                Ok(entries) => Some(ArchiveWriteContext::new(entries)),
+                Err(err) => {
+                    debug!(error = %err, "retain_archive skipped");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Ok(Self {
             path: archive.path().to_owned(),
             mimetype: archive.mimetype().as_str().to_owned(),
@@ -187,6 +212,7 @@ impl Document {
             resources,
             archive_entries,
             riff_summaries,
+            write_context,
         })
     }
 
@@ -195,11 +221,33 @@ impl Document {
         &self.path
     }
 
+    /// Retained ZIP payloads when opened with [`DocumentOpenOptions::retain_archive`].
+    pub fn write_context(&self) -> Option<&ArchiveWriteContext> {
+        self.write_context.as_ref()
+    }
+
+    /// Mutable write context for surgical payload patch.
+    pub fn write_context_mut(&mut self) -> Option<&mut ArchiveWriteContext> {
+        self.write_context.as_mut()
+    }
+
+    /// Replace a retained entry payload (requires write context).
+    pub fn replace_entry_payload(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+    ) -> Result<()> {
+        let ctx = self.write_context.as_mut().ok_or_else(|| {
+            Error::msg("no write context; open with DocumentOpenOptions::retain_archive")
+        })?;
+        ctx.replace_payload(path, data)
+    }
+
     /// Write a `.cdr` for this document (default: lossless container rewrite).
     ///
     /// Does **not** rebuild `root.dat` / `page*.dat` from typed Document Graph
-    /// fields yet. Success metric today: every ZIP entry payload matches the
-    /// source archive at [`Document::path`].
+    /// fields yet. When a write context is retained, packs from memory (source
+    /// file need not exist). Otherwise rewrites from [`Document::path`].
     pub fn write(&self, destination: impl AsRef<Path>) -> Result<PackReport> {
         self.write_with(destination, &DocumentWriteOptions::default())
     }
@@ -212,7 +260,11 @@ impl Document {
     ) -> Result<PackReport> {
         match options.mode {
             DocumentWriteMode::LosslessContainer => {
-                rewrite_archive(self.path.as_std_path(), destination)
+                if let Some(ctx) = &self.write_context {
+                    pack_entries(ctx.entries(), destination, None)
+                } else {
+                    rewrite_archive(self.path.as_std_path(), destination)
+                }
             }
         }
     }
@@ -220,6 +272,124 @@ impl Document {
     /// Alias for [`Document::write`].
     pub fn save_as(&self, destination: impl AsRef<Path>) -> Result<PackReport> {
         self.write(destination)
+    }
+
+    /// Find an object by id (depth-first, including group children).
+    pub fn find_object(&self, id: ObjectId) -> Option<&Object> {
+        for page in &self.pages {
+            for layer in &page.layers {
+                if let Some(o) = find_object_in(&layer.objects, id) {
+                    return Some(o);
+                }
+            }
+        }
+        None
+    }
+
+    /// Mutable object lookup (depth-first, including group children).
+    pub fn find_object_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        for page in &mut self.pages {
+            for layer in &mut page.layers {
+                if let Some(o) = find_object_in_mut(&mut layer.objects, id) {
+                    return Some(o);
+                }
+            }
+        }
+        None
+    }
+
+    /// Translate an object by `(dx_mm, dy_mm)` in retained page streams.
+    ///
+    /// Patches `trfd` (required) and `bbox` (when [`Object::bbox_ref`] is set)
+    /// in-place. Updates typed graph fields. Does not rewrite `root.dat`.
+    pub fn translate_object_mm(
+        &mut self,
+        id: ObjectId,
+        dx_mm: f64,
+        dy_mm: f64,
+    ) -> Result<()> {
+        let dx_units = mm_to_units(dx_mm);
+        let dy_units = mm_to_units(dy_mm);
+        let dx_i = dx_units.round() as i32;
+        let dy_i = dy_units.round() as i32;
+
+        let (trfd_ref, bbox_ref, matrix) = {
+            let obj = self
+                .find_object(id)
+                .ok_or_else(|| Error::msg(format!("object {id} not found")))?;
+            let trfd_ref = obj.trfd_ref.clone().ok_or_else(|| {
+                Error::msg(format!("object {id} has no trfd_ref (cannot patch)"))
+            })?;
+            let m = obj
+                .transform
+                .as_ref()
+                .and_then(|t| t.matrix.as_ref())
+                .ok_or_else(|| Error::msg(format!("object {id} has no transform matrix")))?;
+            let matrix = AffineMatrix {
+                xx: m.m[0],
+                xy: m.m[1],
+                tx: m.m[4] + dx_units,
+                yx: m.m[2],
+                yy: m.m[3],
+                ty: m.m[5] + dy_units,
+            };
+            (trfd_ref, obj.bbox_ref.clone(), matrix)
+        };
+
+        if self.write_context.is_none() {
+            return Err(Error::msg(
+                "no write context; open with DocumentOpenOptions::retain_archive",
+            ));
+        }
+        self.patch_stream_range(&trfd_ref, |slice| patch_trfd_matrix(slice, &matrix))?;
+        if let Some(bbox_ref) = bbox_ref.as_ref() {
+            self.patch_stream_range(bbox_ref, |slice| {
+                patch_bbox_translate(slice, dx_i, dy_i)
+            })?;
+        }
+
+        let obj = self
+            .find_object_mut(id)
+            .ok_or_else(|| Error::msg(format!("object {id} not found")))?;
+        if let Some(t) = obj.transform.as_mut() {
+            if let Some(m) = t.matrix.as_mut() {
+                m.m[4] = matrix.tx;
+                m.m[5] = matrix.ty;
+            }
+        }
+        if let Some(b) = obj.bbox.as_mut() {
+            b.x += dx_mm;
+            b.y += dy_mm;
+        }
+        Ok(())
+    }
+
+    fn patch_stream_range(
+        &mut self,
+        loc: &PayloadRef,
+        patch: impl FnOnce(&mut [u8]) -> Result<()>,
+    ) -> Result<()> {
+        let ctx = self.write_context.as_mut().ok_or_else(|| {
+            Error::msg("no write context; open with DocumentOpenOptions::retain_archive")
+        })?;
+        let buf = ctx
+            .payload_mut(&loc.stream)
+            .ok_or_else(|| Error::MissingEntry(loc.stream.clone()))?;
+        let start = loc.offset as usize;
+        let end = start
+            .checked_add(loc.size as usize)
+            .ok_or_else(|| Error::msg("payload range overflow"))?;
+        if end > buf.len() {
+            return Err(Error::binary(
+                loc.offset,
+                format!(
+                    "range {start}..{end} exceeds stream {} ({} bytes)",
+                    loc.stream,
+                    buf.len()
+                ),
+            ));
+        }
+        patch(&mut buf[start..end])
     }
 
     /// Default output path for [`Document::write`] (`<stem>.written.cdr`).
@@ -519,11 +689,8 @@ fn classify_resource(path: &str) -> ResourceKind {
 impl Document {
     /// Count drawable objects across all pages (including group children).
     pub fn object_count(&self) -> usize {
-        fn count(objects: &[crate::object::Object]) -> usize {
-            objects
-                .iter()
-                .map(|o| 1 + count(&o.children))
-                .sum()
+        fn count(objects: &[Object]) -> usize {
+            objects.iter().map(|o| 1 + count(&o.children)).sum()
         }
         self.pages
             .iter()
@@ -531,4 +698,28 @@ impl Document {
             .map(|l| count(&l.objects))
             .sum()
     }
+}
+
+fn find_object_in(objects: &[Object], id: ObjectId) -> Option<&Object> {
+    for obj in objects {
+        if obj.id == id {
+            return Some(obj);
+        }
+        if let Some(found) = find_object_in(&obj.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_object_in_mut(objects: &mut [Object], id: ObjectId) -> Option<&mut Object> {
+    for obj in objects {
+        if obj.id == id {
+            return Some(obj);
+        }
+        if let Some(found) = find_object_in_mut(&mut obj.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }

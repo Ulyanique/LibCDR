@@ -30,16 +30,19 @@ mod resource;
 mod spread;
 mod style;
 mod unknown_prop;
+mod write_context;
 
 pub use cdr_container::PackReport;
+pub use cdr_core::ObjectId;
 pub use document::{Document, DocumentOpenOptions, DocumentWriteMode, DocumentWriteOptions};
+pub use write_context::ArchiveWriteContext;
 pub use enrich::{enrich_from_root, parse_list_bytes};
 pub use geometry::{
     BoundingBox, CmykColor, Matrix2d, PathCommand, Point, ShapeGeometry, Stroke, TextContent,
     Transform,
 };
 pub use layer::Layer;
-pub use object::{Object, ObjectKind};
+pub use object::{Object, ObjectKind, PayloadRef};
 pub use page::Page;
 pub use resource::{Resource, ResourceKind};
 pub use spread::Spread;

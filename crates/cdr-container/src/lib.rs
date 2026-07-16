@@ -25,7 +25,8 @@ pub use entry::ArchiveEntry;
 pub use filetype::{EntryKind, detect_entry_kind};
 pub use mimetype::{EXPECTED_MIMETYPES, MimeType};
 pub use pack::{
-    PackOptions, PackReport, default_rewrite_destination, pack_directory, rewrite_archive,
+    EntryCompression, PackEntry, PackOptions, PackReport, default_rewrite_destination,
+    pack_directory, pack_entries, read_zip_entries, rewrite_archive,
 };
 pub use tree::{ArchiveTree, TreeNode};
 pub use unpack::UnpackOptions;

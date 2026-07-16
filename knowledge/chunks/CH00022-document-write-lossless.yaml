@@ -13,5 +13,5 @@ fields:
 notes: |
   Entry point: Document::write / cdr write / cdr_document_write.
   Verified: every ZIP entry payload matches source after open→enrich→write→reopen.
-  ZIP framing may differ. Typed DAT/RIFF rebuild from Graph is not enabled
-  (next: retain full entry bytes + surgical patch).
+  ZIP framing may differ. Follow-up: ArchiveWriteContext retention (CH00023).
+  Typed DAT/RIFF rebuild from Graph is not enabled yet.

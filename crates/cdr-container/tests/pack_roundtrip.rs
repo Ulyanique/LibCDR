@@ -1,5 +1,6 @@
 use cdr_container::{
-    Archive, PackOptions, UnpackOptions, pack_directory, rewrite_archive,
+    Archive, PackOptions, UnpackOptions, pack_directory, pack_entries, read_zip_entries,
+    rewrite_archive,
 };
 use std::path::PathBuf;
 
@@ -85,4 +86,29 @@ fn unpack_then_pack_roundtrip_payloads() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&packed);
+}
+
+#[test]
+fn pack_entries_roundtrip_from_read_zip() {
+    let src = sample("re02_rect.cdr");
+    if !src.exists() {
+        return;
+    }
+    let dst = temp_path("re02.pack-entries.cdr");
+    let _ = std::fs::remove_file(&dst);
+
+    let entries = read_zip_entries(&src).expect("read");
+    assert!(entries.iter().any(|e| e.name == "mimetype"));
+    pack_entries(&entries, &dst, None).expect("pack");
+
+    let mut original = Archive::open(&src).expect("src");
+    let mut written = Archive::open(&dst).expect("dst");
+    for path in ["mimetype", "content/root.dat"] {
+        assert_eq!(
+            original.read(path).unwrap(),
+            written.read(path).unwrap(),
+            "{path}"
+        );
+    }
+    let _ = std::fs::remove_file(&dst);
 }

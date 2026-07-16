@@ -1,0 +1,22 @@
+id: CH00024
+title: Surgical trfd+bbox translate via PayloadRef
+fourcc: trfd
+confidence: Verified
+status: observed
+samples:
+  - re02_rect.cdr
+  - re11_rect_moved.cdr
+fields:
+  - name: trfd_ref
+    type: PayloadRef
+    note: "stream + offset + size on Object after enrich"
+  - name: bbox_ref
+    type: PayloadRef
+    note: "16-byte i32 quadruple; translated with trfd"
+  - name: matrix
+    type: f64[6]@0x28
+    note: "xx,xy,tx,yx,yy,ty; patch preserves header/tail"
+notes: |
+  Document::translate_object_mm(+10,0) on re02 matches re11 tx and bbox.
+  Decoders: encode_trfd / patch_trfd_matrix / encode_bbox / patch_bbox_translate.
+  CLI: cdr translate --dx 10. root.dat unchanged.

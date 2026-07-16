@@ -57,7 +57,8 @@ It is: open → save → Corel does not notice (ideally byte-identical).
 XML sidecars, RIFF tools, Document Graph enrichment, research lab, `cdr-ffi` C ABI.
 
 `Document::write` / `cdr write` perform a **lossless container** round-trip via the
-Graph API. Typed DAT/RIFF rebuild from Document Graph fields is **not** done yet.
+Graph API, packing from retained ZIP payloads (`ArchiveWriteContext`). Typed
+DAT/RIFF rebuild from Document Graph fields is **not** done yet.
 Speculative parsing is never marked Verified.
 
 ### Language bindings
@@ -88,6 +89,7 @@ cargo run -p cdr -- unpack samples/test.cdr
 cargo run -p cdr -- preview samples/test.cdr --all -o out-previews
 cargo run -p cdr -- inspect "samples/test.cdr:content/root.dat"
 cargo run -p cdr -- write samples/re02_rect.cdr -o out.cdr
+cargo run -p cdr -- translate samples/re02_rect.cdr --dx 10 -o out-moved.cdr
 
 cargo run -p cdr-lab -- scan samples/test.cdr:content/root.dat
 cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md

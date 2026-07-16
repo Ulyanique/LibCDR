@@ -42,24 +42,49 @@ impl Default for PackOptions {
     }
 }
 
-/// Rewrite a ZCF `.cdr` preserving entry order and payload bytes.
-///
-/// - Walks the source ZIP by index (not path-sorted).
-/// - Forces `mimetype` to [`CompressionMethod::Stored`].
-/// - Ensures `mimetype` is written first (reorders if a broken archive had it later).
-///
-/// Payload equality is the success metric; the ZIP container framing may differ
-/// (deflate level, timestamps, extra fields).
-pub fn rewrite_archive(
-    source: impl AsRef<Path>,
-    destination: impl AsRef<Path>,
-) -> Result<PackReport> {
-    let source = source.as_ref();
-    let destination = destination.as_ref();
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
+/// Compression method retained for a payload entry (subset of ZIP methods).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryCompression {
+    /// Store without compression (`mimetype` must use this).
+    Stored,
+    /// Deflate.
+    Deflated,
+}
+
+impl EntryCompression {
+    fn from_zip(method: CompressionMethod) -> Self {
+        match method {
+            CompressionMethod::Stored => Self::Stored,
+            CompressionMethod::Deflated => Self::Deflated,
+            _ => Self::Deflated,
+        }
     }
 
+    fn to_zip(self) -> CompressionMethod {
+        match self {
+            Self::Stored => CompressionMethod::Stored,
+            Self::Deflated => CompressionMethod::Deflated,
+        }
+    }
+}
+
+/// One ZIP entry payload for rewrite / pack / Document write context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackEntry {
+    /// Archive-relative path (`/` separators).
+    pub name: String,
+    /// Directory marker (payload empty).
+    pub is_dir: bool,
+    /// Preferred compression when rewriting.
+    pub compression: EntryCompression,
+    /// Uncompressed payload bytes (empty for directories).
+    pub data: Vec<u8>,
+}
+
+/// Read every ZIP entry (index order) into [`PackEntry`] values.
+pub fn read_zip_entries(source: impl AsRef<Path>) -> Result<Vec<PackEntry>> {
+    let source = source.as_ref();
     let file = File::open(source)?;
     let mut zip_in = ZipArchive::new(file).map_err(|e| {
         Error::InvalidArchive(format!("not a ZIP archive ({}): {e}", source.display()))
@@ -76,24 +101,41 @@ pub fn rewrite_archive(
             .to_string_lossy()
             .replace('\\', "/");
         let is_dir = file.is_dir();
-        let compression = file.compression();
+        let compression = EntryCompression::from_zip(file.compression());
         let mut data = Vec::new();
         if !is_dir {
             file.read_to_end(&mut data)?;
         }
-        entries.push(ZipEntryDraft {
+        entries.push(PackEntry {
             name,
             is_dir,
             compression,
             data,
         });
     }
-
     validate_mimetype_entry(&entries)?;
+    Ok(entries)
+}
+
+/// Write a ZCF archive from in-memory [`PackEntry`] payloads.
+///
+/// - Forces `mimetype` to STORED and places it first.
+/// - When `default_compression` is `None`, each entry keeps its retained method
+///   (except `mimetype`, always STORED).
+pub fn pack_entries(
+    entries: &[PackEntry],
+    destination: impl AsRef<Path>,
+    default_compression: Option<CompressionMethod>,
+) -> Result<PackReport> {
+    let destination = destination.as_ref();
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    validate_mimetype_entry(entries)?;
 
     let out = File::create(destination)?;
     let mut zip_out = ZipWriter::new(out);
-    let written = write_entries_mimetype_first(&mut zip_out, &entries, None)?;
+    let written = write_entries_mimetype_first(&mut zip_out, entries, default_compression)?;
     zip_out
         .finish()
         .map_err(|e| Error::msg(format!("finalize ZIP: {e}")))?;
@@ -102,19 +144,36 @@ pub fn rewrite_archive(
         Error::InvalidArchive(format!("non-UTF8 output path: {}", destination.display()))
     })?;
 
-    info!(
-        source = %source.display(),
-        output = %output,
-        entries = written,
-        "rewrote ZCF archive"
-    );
-
     Ok(PackReport {
         output,
         entries_written: written,
         mimetype_stored: true,
         mimetype_first: true,
     })
+}
+
+/// Rewrite a ZCF `.cdr` preserving entry order and payload bytes.
+///
+/// - Walks the source ZIP by index (not path-sorted).
+/// - Forces `mimetype` to [`CompressionMethod::Stored`].
+/// - Ensures `mimetype` is written first (reorders if a broken archive had it later).
+///
+/// Payload equality is the success metric; the ZIP container framing may differ
+/// (deflate level, timestamps, extra fields).
+pub fn rewrite_archive(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+) -> Result<PackReport> {
+    let source = source.as_ref();
+    let entries = read_zip_entries(source)?;
+    let report = pack_entries(&entries, destination, None)?;
+    info!(
+        source = %source.display(),
+        output = %report.output,
+        entries = report.entries_written,
+        "rewrote ZCF archive"
+    );
+    Ok(report)
 }
 
 /// Pack an unpacked directory tree into a ZCF `.cdr`.
@@ -127,10 +186,6 @@ pub fn pack_directory(
     options: &PackOptions,
 ) -> Result<PackReport> {
     let source_dir = source_dir.as_ref();
-    let destination = destination.as_ref();
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
-    }
 
     let mime_path = source_dir.join("mimetype");
     let mime_bytes = fs::read(&mime_path).map_err(|_| {
@@ -146,7 +201,6 @@ pub fn pack_directory(
 
     let mut paths = collect_files(source_dir)?;
     paths.sort();
-    // Ensure mimetype is first regardless of sort (it sorts first anyway, but be explicit).
     if let Some(pos) = paths.iter().position(|p| p == "mimetype") {
         let mime_entry = paths.remove(pos);
         paths.insert(0, mime_entry);
@@ -157,11 +211,11 @@ pub fn pack_directory(
         let abs = source_dir.join(&rel);
         let data = fs::read(&abs)?;
         let compression = if rel == "mimetype" {
-            CompressionMethod::Stored
+            EntryCompression::Stored
         } else {
-            options.compression
+            EntryCompression::from_zip(options.compression)
         };
-        entries.push(ZipEntryDraft {
+        entries.push(PackEntry {
             name: rel,
             is_dir: false,
             compression,
@@ -169,33 +223,10 @@ pub fn pack_directory(
         });
     }
 
-    let out = File::create(destination)?;
-    let mut zip_out = ZipWriter::new(out);
-    let written = write_entries_mimetype_first(&mut zip_out, &entries, Some(options.compression))?;
-    zip_out
-        .finish()
-        .map_err(|e| Error::msg(format!("finalize ZIP: {e}")))?;
-
-    let output = Utf8PathBuf::from_path_buf(destination.to_path_buf()).map_err(|_| {
-        Error::InvalidArchive(format!("non-UTF8 output path: {}", destination.display()))
-    })?;
-
-    Ok(PackReport {
-        output,
-        entries_written: written,
-        mimetype_stored: true,
-        mimetype_first: true,
-    })
+    pack_entries(&entries, destination, Some(options.compression))
 }
 
-struct ZipEntryDraft {
-    name: String,
-    is_dir: bool,
-    compression: CompressionMethod,
-    data: Vec<u8>,
-}
-
-fn validate_mimetype_entry(entries: &[ZipEntryDraft]) -> Result<()> {
+fn validate_mimetype_entry(entries: &[PackEntry]) -> Result<()> {
     let mime = entries
         .iter()
         .find(|e| e.name == "mimetype" && !e.is_dir)
@@ -210,10 +241,10 @@ fn validate_mimetype_entry(entries: &[ZipEntryDraft]) -> Result<()> {
 
 fn write_entries_mimetype_first<W: Write + std::io::Seek>(
     zip_out: &mut ZipWriter<W>,
-    entries: &[ZipEntryDraft],
+    entries: &[PackEntry],
     default_compression: Option<CompressionMethod>,
 ) -> Result<usize> {
-    let mut ordered: Vec<&ZipEntryDraft> = Vec::with_capacity(entries.len());
+    let mut ordered: Vec<&PackEntry> = Vec::with_capacity(entries.len());
     if let Some(mime) = entries.iter().find(|e| e.name == "mimetype" && !e.is_dir) {
         ordered.push(mime);
     }
@@ -242,7 +273,7 @@ fn write_entries_mimetype_first<W: Write + std::io::Seek>(
         let method = if entry.name == "mimetype" {
             CompressionMethod::Stored
         } else {
-            default_compression.unwrap_or_else(|| map_compression(entry.compression))
+            default_compression.unwrap_or_else(|| entry.compression.to_zip())
         };
         let options = SimpleFileOptions::default().compression_method(method);
         zip_out
@@ -254,14 +285,6 @@ fn write_entries_mimetype_first<W: Write + std::io::Seek>(
         written += 1;
     }
     Ok(written)
-}
-
-fn map_compression(method: CompressionMethod) -> CompressionMethod {
-    match method {
-        CompressionMethod::Stored => CompressionMethod::Stored,
-        CompressionMethod::Deflated => CompressionMethod::Deflated,
-        _ => CompressionMethod::Deflated,
-    }
 }
 
 fn collect_files(root: &Path) -> Result<Vec<String>> {
