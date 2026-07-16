@@ -1,0 +1,18 @@
+id: CH00003
+name: pageN.dat binary payload
+fourcc: null
+status: Hypothesis
+introduced: ZCF
+removed: null
+confidence: 70
+observed_in: 15
+fields:
+  - name: header
+    type: bytes
+    size: 16
+    note: "GUID-like header on test.cdr page1.dat"
+notes: |
+  page*.dat and masterPage.dat are NOT RIFF.
+  Resolve stream_id via dataFileList (page1 index varies: 2 without Bitmaps, 3 with).
+  Page-level bbox at offset 0x10 is four i32 (Hypothesis) — see CH00005.
+  Remaining object blobs (loda, spid, obbx) still mostly opaque.

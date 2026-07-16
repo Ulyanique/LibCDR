@@ -1,0 +1,31 @@
+[package]
+name = "cdr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "CLI for inspecting and unpacking CorelDRAW documents"
+readme = "README.md"
+
+[[bin]]
+name = "cdr"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+camino = { workspace = true }
+cdr-container = { workspace = true }
+cdr-dat = { workspace = true }
+cdr-diff = { workspace = true }
+cdr-export-json = { workspace = true }
+cdr-export-svg = { workspace = true }
+cdr-model = { workspace = true }
+cdr-preview = { workspace = true }
+cdr-research = { workspace = true }
+cdr-xml = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

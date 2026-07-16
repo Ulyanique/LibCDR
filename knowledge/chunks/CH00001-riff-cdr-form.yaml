@@ -1,0 +1,20 @@
+id: CH00001
+name: RIFF CDR form header
+fourcc: CDR*
+status: Verified
+introduced: ZCF
+removed: null
+confidence: 100
+observed_in: 15
+fields:
+  - name: magic
+    type: fourcc
+    value: RIFF
+  - name: size
+    type: u32_le
+  - name: form_type
+    type: fourcc
+    note: "CDRH..CDRT revision letter encodes format generation (Likely)"
+notes: |
+  Present in content/root.dat across the current corpus.
+  Fourth character of form type varies by sample generation.

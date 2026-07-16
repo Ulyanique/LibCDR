@@ -1,0 +1,17 @@
+id: CH00014
+name: Solid fill embedded in object loda
+fourcc: loda
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 2
+fields:
+  - name: cmyk100_ascii
+    type: ascii
+    note: "Embedded string CMYK100,USER,C,M,Y,K,… inside object loda payload"
+notes: |
+  Differential: re03 C100 → C=255; re04 M100 → M=255.
+  ftil does not carry fill id (looks like f64 identity); color lives in loda ASCII.
+  Document Graph: Object.fill = CmykColor; SVG via cdr export-svg.
+  Decoder: cdr_dat::decode_loda → FillColor::Cmyk.

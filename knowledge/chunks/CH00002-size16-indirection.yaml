@@ -1,0 +1,28 @@
+id: CH00002
+name: Size-16 indirection / descriptor record
+fourcc: null
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 92
+observed_in: 15
+fields:
+  - name: stream_id
+    type: u32_le
+    note: "0xFFFFFFFF=immediate; else index into content/dataFileList.dat"
+  - name: size
+    type: u32_le
+  - name: offset
+    type: u32_le
+    note: "For immediate records, often carries the value (e.g. CoreVersion)"
+  - name: reserved
+    type: u32_le
+    note: "Usually 0"
+notes: |
+  Verified on samples/test.cdr:
+  - vrsn immediate offset == 2600 (metadata CoreVersion)
+  - bmp size == Bitmaps.dat length
+  - stream 1 regions tile data1.dat; font slices contain UTF-16 "Arial"
+  - stream 2 regions fit page1.dat
+  Payload decoding started: font → data1 (Likely), bbox → page (Hypothesis).
+  See CH00004 / CH00005.

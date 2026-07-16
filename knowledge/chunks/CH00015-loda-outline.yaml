@@ -1,0 +1,20 @@
+id: CH00015
+name: Stroke embedded in object loda JSON
+fourcc: loda
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 88
+observed_in: 4
+fields:
+  - name: outline_json
+    type: ascii_json
+    note: '"outline":{"color":"CMYK…","width":"N"}'
+  - name: width_raw
+    type: u32
+    note: "Same units as outl width_raw; 0 = no stroke"
+notes: |
+  Differential: re15 width 14111=4pt; re02 1764=0.5pt; re03 width 0 = none;
+  re21 CMYK255 red (0,255,255,0). Black strokes often CMYK,USER,0,0,0,100.
+  Parallel shared table: doc/otlt/outl in data1.dat (id=1 typically matches).
+  Decoder: cdr_dat::decode_loda → LodaOutline; Object.stroke in cdr-model.

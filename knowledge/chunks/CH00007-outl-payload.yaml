@@ -1,0 +1,25 @@
+id: CH00007
+name: Outline / stroke descriptor (outl)
+fourcc: outl
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 88
+observed_in: 2
+fields:
+  - name: outline_id
+    type: u32_le
+  - name: type_tag
+    type: u32_le
+    note: "Often 0x0B"
+  - name: guid
+    type: guid16
+  - name: width_raw
+    type: u32_le
+    note: "Page units; pt = raw * 72 / 254000"
+  - name: width_scale
+    type: u32_le
+    note: "Often 100 after width"
+notes: |
+  Differential re02 (0.5pt → 1764) vs re15 (4pt → 14111).
+  Decoder: cdr_dat::decode_outl.

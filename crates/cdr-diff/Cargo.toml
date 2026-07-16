@@ -1,0 +1,15 @@
+[package]
+name = "cdr-diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Archive and binary diff helpers for CorelDRAW research"
+readme = "README.md"
+
+[dependencies]
+cdr-container = { workspace = true }
+cdr-core = { workspace = true }
+serde = { workspace = true }

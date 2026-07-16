@@ -1,0 +1,32 @@
+id: CH00004
+name: Font table record in data1.dat
+fourcc: font
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 80
+observed_in: 1
+fields:
+  - name: font_id
+    type: u32_le
+    note: "Flags / identifier at offset 0"
+  - name: name_slot_bytes
+    type: u32_le
+    note: "Usually 64; size of each UTF-16 name slot"
+  - name: style_bytes
+    type: bytes10
+    note: "Offset 8 — style / weight block (opaque)"
+  - name: family
+    type: utf16le_z
+    note: "Offset 18, length name_slot_bytes"
+  - name: script
+    type: utf16le_z
+    note: "After family + 6-byte gap; e.g. Western"
+  - name: unknown_triad
+    type: u32_le[3]
+  - name: postscript_name
+    type: utf16le_z
+    note: "e.g. ArialMT"
+notes: |
+  Reached via size-16 indirection stream_id=1 into content/data/data1.dat.
+  Decoder: cdr_dat::decode_font. Preserve full raw blob for round-trip.

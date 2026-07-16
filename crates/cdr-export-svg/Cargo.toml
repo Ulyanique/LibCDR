@@ -1,0 +1,15 @@
+[package]
+name = "cdr-export-svg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SVG export from the cdr-rs Document Graph"
+readme = "README.md"
+
+[dependencies]
+cdr-core = { workspace = true }
+cdr-dat = { workspace = true }
+cdr-model = { workspace = true }

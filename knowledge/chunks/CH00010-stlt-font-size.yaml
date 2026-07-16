@@ -1,0 +1,16 @@
+id: CH00010
+title: stlt font size
+fourcc: stlt
+confidence: Likely
+status: observed
+samples:
+  - re19_text_hello_only.cdr
+  - re20_text_size_diff.cdr
+fields:
+  - name: font_size_raw
+    offset: 124
+    type: u32
+    note: "Page units; pt = raw * 72 / 254000. 42333→12pt, 127000→36pt"
+notes: |
+  Differential re19↔re20 changes only this u32 (plus GUID noise elsewhere).
+  Same unit family as outl width. Decoder: cdr_dat::decode_stlt.

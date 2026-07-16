@@ -1,0 +1,15 @@
+[package]
+name = "cdr-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core types, errors and traits for the cdr-rs ecosystem"
+readme = "README.md"
+
+[dependencies]
+camino = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

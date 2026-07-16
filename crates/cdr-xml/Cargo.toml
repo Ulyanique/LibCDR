@@ -1,0 +1,19 @@
+[package]
+name = "cdr-xml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "XML readers for CorelDRAW ZCF sidecars (metadata, color, container)"
+readme = "README.md"
+
+[dependencies]
+cdr-core = { workspace = true }
+quick-xml = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+cdr-container = { workspace = true }

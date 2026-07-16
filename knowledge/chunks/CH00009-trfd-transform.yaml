@@ -1,0 +1,19 @@
+id: CH00009
+name: Transform descriptor (trfd)
+fourcc: trfd
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 3
+fields:
+  - name: declared_size
+    type: u32_le
+    note: "Usually 96"
+  - name: matrix
+    type: f64[6]
+    note: "At 0x28: xx,xy,tx,yx,yy,ty. angle=atan2(yx,xx); sx=hypot(xx,yx); sy=hypot(xy,yy)"
+notes: |
+  re02→re11: tx -850713 → -750713 (Δ +100000 = +10mm).
+  re12: atan2(yx,xx)=45°, sx/sy match unrotated scales.
+  Unit: 0.1 µm. Decoder: cdr_dat::decode_trfd.

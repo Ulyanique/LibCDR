@@ -1,0 +1,20 @@
+[package]
+name = "cdr-research"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Reverse-engineering laboratory: scan, compare, learn across CDR samples"
+readme = "README.md"
+
+[dependencies]
+camino = { workspace = true }
+cdr-container = { workspace = true }
+cdr-core = { workspace = true }
+cdr-dat = { workspace = true }
+cdr-diff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

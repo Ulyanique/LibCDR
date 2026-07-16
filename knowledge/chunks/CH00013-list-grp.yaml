@@ -1,0 +1,19 @@
+id: CH00013
+title: LIST grp object container
+fourcc: grp
+confidence: Likely
+status: observed
+samples:
+  - re10_two_shapes.cdr
+  - re13_group.cdr
+  - re24_group_moved.cdr
+fields:
+  - name: container_loda
+    type: loda
+    note: "type_code=0; small blob with StackedBitmapEffects JSON"
+  - name: container_trfd
+    type: trfd
+    note: "Moves with children (re24 +10mm X on all trfd)"
+notes: |
+  Under content LIST page → gobj → layr. Children are LIST obj.
+  Document Graph: cdr_model::enrich_from_root.

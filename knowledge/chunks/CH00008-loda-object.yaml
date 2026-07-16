@@ -1,0 +1,26 @@
+id: CH00008
+name: Object loda structural header
+fourcc: loda
+status: Hypothesis
+introduced: ZCF
+removed: null
+confidence: 70
+observed_in: 3
+fields:
+  - name: declared_size
+    type: u32_le
+    note: "Equals payload length on object blobs"
+  - name: section_count
+    type: u32_le
+  - name: type_code
+    type: u32_le
+    note: "At offset 16: 1=rect, 2=ellipse, 3=path, 4=text"
+notes: |
+  type@16: 1=rect primitive, 2=ellipse, 3=path, 4=text.
+  Prefer LAST marker 09 00 00 00 (first may be TOC collision).
+  - path: count + i32 points + flags (hi2: move/line/curve/control; see CH00016)
+  - ellipse: i32 a,b + micro-degree angles (re05)
+  - rect primitive: scales + 0202 tags; corner f64 (re18=0.1)
+  - re02 rect is a closed 5-point path (type=3), not primitive
+  - solid fill: ASCII CMYK100,USER,… in same loda (see CH00014)
+  Decoder: cdr_dat::decode_loda.

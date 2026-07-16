@@ -1,0 +1,25 @@
+[package]
+name = "cdr-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Desktop inspector UI for CorelDRAW documents"
+readme = "README.md"
+
+[[bin]]
+name = "cdr-view"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+cdr-container = { workspace = true }
+cdr-dat = { workspace = true }
+cdr-model = { workspace = true }
+cdr-preview = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+image = { workspace = true }
+rfd = { workspace = true }

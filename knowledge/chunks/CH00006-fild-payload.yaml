@@ -1,0 +1,23 @@
+id: CH00006
+name: Fill descriptor (fild)
+fourcc: fild
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 82
+observed_in: 3
+fields:
+  - name: fill_id
+    type: u32_le
+  - name: type_tag
+    type: u32_le
+    note: "Often 0x0960"
+  - name: guid
+    type: guid16
+  - name: cmyk
+    type: u8[4]
+    note: "Solid fills; 0..=255 per channel (CMYK100). Located after 01 0C 00 00 / 11 00 05 00 header"
+notes: |
+  Differential: re03 C100 vs re04 M100 — same 121-byte record; GUID differs;
+  channel bytes FF000000 vs 00FF0000. Short ~46-byte fild = no solid color (re02).
+  Decoder: cdr_dat::decode_fild.

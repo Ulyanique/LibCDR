@@ -1,0 +1,196 @@
+# Format notes journal
+
+Append-only research journal. Never delete unknown bytes from samples;
+document them.
+
+Use labels:
+
+- **Verified** — confirmed on multiple independent samples / round-trips
+- **Likely** — strong evidence, not fully proven
+- **Hypothesis** — plausible guess
+- **Unknown** — seen but unexplained
+
+## 2026-07-16 — Initial corpus
+
+### Samples
+
+- `samples/test.cdr` — rich document (embedded assets, fonts, bitmaps)
+- Multiple small A4 CMYK plate samples (~15–20 KB) for differential RE
+- Filenames may contain Cyrillic; tools must accept UTF-8 paths
+
+### Container — Verified
+
+All inspected samples are ZCF ZIP with MIME
+`application/x-vnd.corel.zcf.draw.document+zip`.
+
+### Metadata highlights — Verified (field presence)
+
+From `META-INF/metadata.xml` on `test.cdr`:
+
+- `cdr:CoreVersion` = `2600`
+- `cdr:AppVersion` = `2620`
+- `cdr:BuildNumber` = `170`
+- `cdrinfo:NumPages` / `NumLayers`
+- `cdrinfo:PageWidth` / `PageHeight` / `PageSizeName`
+
+### Split index vs payload — Likely
+
+ZCF appears to separate:
+
+1. **`content/root.dat`** — RIFF TOC / object graph with many size-16 pointer chunks
+2. **`content/data/pageN.dat`**, **`masterPage.dat`**, **`data1.dat`** — payload streams
+
+`page1.dat` on `test.cdr` starts with 16 bytes that look like a GUID, not `RIFF`.
+Parsers must not assume every `.dat` is RIFF.
+
+### RIFF object skeleton in `root.dat` — Likely
+
+`cdr-lab scan samples/test.cdr:content/root.dat` shows a nested structure:
+
+```text
+RIFF CDRT
+├── fver, vrsn
+├── LIST bmpt / bmp
+├── LIST doc
+│   ├── mcfg, pref, ptrt, fntt/font, filt/filc/fild, otlt/outl, …
+└── LIST page
+    ├── flgs, spid, bbox, obbx
+    └── LIST gobj
+        └── LIST layr
+            └── LIST obj
+                ├── flgs, spid, bbox, obbx, usdn
+                └── LIST lgob / loda / ftil / trfl / trfd
+```
+
+Many leaf chunks declare `size=16` — **Verified** as
+`(stream_id, size, offset, reserved)` descriptors.
+
+- `vrsn` immediate → CoreVersion `2600`
+- stream `1` → `data1.dat` (UTF-16 font names observed)
+- stream `2` → `page1.dat` (Likely)
+- `bmp` → `Bitmaps.dat` by size
+
+See `IndirectionRecord` in `cdr-dat` and `knowledge/chunks/CH00002-size16-indirection.yaml`.
+
+### Font table in `data1.dat` — Likely
+
+`font` size-16 descriptors (stream `1`) point at ~296-byte records:
+
+```text
+u32 id / flags
+u32 name_slot (usually 64)
+10 style bytes @8
+UTF-16LE family @18 (slot)
+6-byte gap
+UTF-16LE script @88 (slot)   // e.g. Western, Japanese
+u32×3 unknown triad
+UTF-16LE PostScript / full name  // e.g. ArialMT, MS-Gothic
+```
+
+Observed on `test.cdr`: Arial / Western / ArialMT and Gothic family names.
+
+### Page `bbox` — Hypothesis
+
+Page-level `bbox` (stream `2`, size 16) reads cleanly as four little-endian `i32`.
+Object-level boxes may share the same framing but semantics/units are unconfirmed;
+metadata micrometers remain authoritative for page size.
+
+### Differential corpus `re01`…`re15` — 2026-07-16
+
+User-provided A/B samples in `samples/re*.cdr` (CDRT / Corel 26).
+
+Observed (Likely):
+
+- Adding a shape: `root` chunk count ↑, `page1.dat` grows, +1 `loda`/`spid`/`bbox`/`outl`
+- Fill C vs M: same sizes; ~40 bytes differ in `data1.dat` fill record + ASCII color JSON in `page1.dat` (`CMYK…,USER,C,M,Y,K,…`)
+- Text: `Hello` as ASCII in `page1.dat`; `Привет` as UTF-16LE; `txsm` + `font` + `embed/embedding0` appear
+- Layer name «Слой 2» visible as UTF-16LE in `page1.dat` / `loda`
+
+`re03` corrected to Cyan 100 (`CMYK100,USER,255,0,0,0`). Solid `fild` CMYK
+bytes confirmed vs `re04` Magenta. `stream_id` = `dataFileList` index (**Verified**).
+
+`re15` confirmed 1 layer (`NumLayers=1`, «Слой 1»).
+
+### Outline width — Likely
+
+`outl` width raw integers convert with `pt = raw * 72 / 254000`:
+`1764 → 0.5pt`, `14111 → 4.0pt` (`re02` vs `re15`).
+
+### Object `loda` type code — Hypothesis
+
+`type_code` @ offset 16:
+
+- `1` = rectangle primitive (`re18`)
+- `2` = ellipse (`re05`)
+- `3` = path (`re02` closed rect-path, `re06` line, `re16` Bézier, `re17` polyline)
+
+### Transforms & coordinates — Likely
+
+- Page unit = 0.1 µm (`10000`/mm).
+- Object `bbox` on `re02`: 50×30 mm.
+- `trfd` @`0x28`: `xx,xy,tx,yx,yy,ty`; `atan2(yx,xx)` = rotation (`re12` → 45°).
+- `re11` +10 mm X ⇒ `tx` +`100000`.
+- `re23` scale 200% ⇒ `sx=sy=2`.
+
+### Object path chunk — Hypothesis
+
+Use the **last** `09 00 00 00` marker (first often collides with TOC when `section_count=9`).
+
+- path: `u32 count` + points + flag bytes; `flag & 0xC0`:
+  `00` move, `40` line, `80` curve knot, `C0` control (Camelot);
+  cubic = two controls + curve (`re16` → 3× `C` in SVG)
+- ellipse: radii + micro-degree angles
+- rect primitive: scales + `0x0202` tags; corner radius `f64` (`re18` → `0.1`)
+
+### Text size (`stlt`) — Likely
+
+`stlt` @ offset 124: same units as outline width → `42333=12pt`, `127000=36pt`
+(`re19` / `re20`).
+
+### Outline color — Hypothesis
+
+`outl` CMYK after `01 0C 00 00` header; red stroke `re21` → `(0,255,255,0)`.
+
+### Outline in object `loda` — Likely
+
+Per-object stroke lives in ASCII JSON inside `loda`:
+
+```json
+"outline":{"color":"CMYK255,USER,0,255,255,0,…","width":"10000"}
+```
+
+- `CMYK255` channels 0..=255; `CMYK,USER` channels 0..=100 (scaled ×255/100)
+- `width` uses the same raw units as `outl` (`pt = raw * 72 / 254000`)
+- `width: "0"` → no stroke (`re03`)
+- Document Graph: `Object.stroke`; SVG via `cdr export-svg`
+
+### Groups — Likely
+
+Content `LIST page` (→ `pageN.dat`) nests drawables under `LIST layr`:
+`LIST grp` container (`loda type=0` + `trfd`) with child `LIST obj`.
+`re13`→`re24` move: container + all children `trfd.tx` +`100000` (+10 mm).
+Note: `re10` (two shapes) also has `LIST grp` — Corel wraps multi-object sets.
+
+### Text (`txsm`) — Likely
+
+Trailing `u32 length` + bytes: ASCII (`Hello`, len=5) or UTF-16LE (`Привет`, len=12).
+Text objects use `loda type=4` + sibling `txsm` (`re19`).
+Document Graph: `Object.text` (`content` + `font_size_pt` from doc-level `stlt`
++ `font_family` from `"font":"…"` in `loda`/`txsm`, fallback first `font` table);
+SVG preview: `<text>` with `scale(1 -1)` counter-flip inside the Y-up group.
+
+### Fill in object `loda` — Likely
+
+Solid fills embed ASCII `CMYK100,USER,C,M,Y,K,…` inside the object `loda`
+(`re03`/`re04`). Rectangle primitive size: `|v0|*sx`, `|v1|*sy` in page units
+(`re12`/`re18`).
+
+### Auto-learned notes
+
+Run:
+
+```bash
+cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
+```
+
+Review generated claims before promoting them into this journal.

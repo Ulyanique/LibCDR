@@ -1,0 +1,17 @@
+id: CH00012
+title: txsm trailing text string
+fourcc: txsm
+confidence: Likely
+status: observed
+samples:
+  - re19_text_hello_only.cdr
+  - re09_text_cyrillic.cdr
+fields:
+  - name: length
+    type: u32
+    note: "ASCII: char count; UTF-16LE: byte count"
+  - name: text
+    type: bytes
+    note: "Immediately after length; near end of blob"
+notes: |
+  Text object loda type_code=4. Decoder: cdr_dat::decode_txsm.

@@ -1,0 +1,23 @@
+id: CH00017
+name: Text object → Document Graph + SVG
+fourcc: txsm
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 86
+observed_in: 2
+fields:
+  - name: story_string
+    type: ascii_or_utf16le
+    note: "Trailing u32 len + bytes in txsm (sibling of obj)"
+  - name: font_size_pt
+    type: u32_units
+    note: "From doc/stlt @124; same units as outl width"
+  - name: font_family
+    type: ascii_json
+    note: '"font":"Arial" in loda/txsm JSON; fallback first font table record'
+notes: |
+  re19 Hello 12pt Arial; re20 Hello 36pt. stlt lives under /doc/stlt (not under obj).
+  Object.text = TextContent { content, font_size_pt, font_family }.
+  SVG: g[trfd] > text[scale(1 -1)] to undo page Y-flip.
+  Decoders: cdr_dat::decode_txsm / decode_stlt / extract_embedded_font_family.

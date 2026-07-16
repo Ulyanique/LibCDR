@@ -1,0 +1,83 @@
+# Architecture
+
+## Vision
+
+`cdr-rs` is a modular Rust ecosystem for CorelDRAW documents and, longer term, a
+format-agnostic **Document Graph** platform for vector artwork.
+
+Slogan: *Modern Rust toolkit for reading, analyzing, editing and understanding CorelDRAW documents.*
+
+## Layering
+
+```text
+apps/cdr, apps/cdr-lab
+        ↓
+cdr-model / cdr-research / cdr-export-* / cdr-diff / cdr-preview
+        ↓
+cdr-container   cdr-xml   cdr-dat
+        ↓
+cdr-core
+```
+
+### Rules
+
+1. **One responsibility per crate / parser.**
+2. **Traits over god objects.** Replaceable readers.
+3. **No speculative decoding presented as fact.**
+4. **Unknown bytes are first-class data.**
+5. **Document Graph is the interchange core** — exporters never talk to ZIP/RIFF directly when avoidable.
+
+## Document Graph
+
+```text
+Document
+├── Metadata
+├── Pages[]
+│   ├── size / preview
+│   └── Layers[]
+│       └── Objects[]   (Shape | Curve | Text | Bitmap | Group | Unknown)
+├── Resources[]         (Bitmap | Font | Style | Embedded | …)
+└── RiffSummaries[]     (research aid; not part of logical drawing)
+```
+
+Phase 1 fills metadata, pages, layers placeholders and resources from the
+container. Object trees remain empty until chunk semantics are verified.
+
+## Container model
+
+Modern CDR (ZCF) = ZIP with:
+
+| Path | Role |
+|------|------|
+| `mimetype` | `application/x-vnd.corel.zcf.draw.document+zip` |
+| `META-INF/container.xml` | rootfile table |
+| `META-INF/metadata.xml` | XMP + Corel metadata |
+| `content/root.dat` | RIFF `CDRT` root |
+| `content/data/pageN.dat` | page RIFF streams |
+| `previews/*.png` | thumbnails |
+| `color/*.xml` | color context |
+| `styles/document.cdss` | styles |
+| `embed/*` | embedded binaries |
+
+## Binary model
+
+`.dat` payloads are RIFF:
+
+```text
+RIFF <u32 size> CDRT
+  fver / vrsn / LIST ...
+```
+
+`cdr-dat` walks chunks generically. Semantic decoders will plug in per FourCC
+once confidence reaches **Likely** / **Verified**.
+
+## Extension points (future)
+
+- Version adapters (`cdr-version-x6`, `cdr-version-2026`, …)
+- Format plugins (`cdr-plugin-ai`, `cdr-plugin-psd`, …) lowering into the same graph
+- Declarative chunk IDL → codegen (planned, not started)
+
+## Error handling
+
+All public fallible APIs return `cdr_core::Result<T>`.
+CLIs use `anyhow` at the edge. No `unwrap()` in library crates.

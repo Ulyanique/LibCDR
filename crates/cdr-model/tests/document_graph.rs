@@ -1,0 +1,173 @@
+use cdr_dat::RiffFile;
+use cdr_model::{Document, DocumentOpenOptions, ObjectKind};
+use std::path::PathBuf;
+
+fn samples_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+}
+
+fn sample(name: &str) -> PathBuf {
+    samples_dir().join(name)
+}
+
+#[test]
+fn opens_document_graph() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    assert!(!doc.pages.is_empty());
+    assert!(!doc.archive_entries.is_empty());
+    assert!(doc.object_count() >= 1);
+    assert!(doc.render_tree().contains("Shape") || doc.render_tree().contains("Path"));
+}
+
+#[test]
+fn group_has_two_children() {
+    let path = sample("re13_group.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let group = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Group)
+        .expect("group");
+    assert_eq!(group.children.len(), 2);
+}
+
+#[test]
+fn bezier_path_has_cubic_commands() {
+    let path = sample("re16_curve_bezier.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    match shape.geometry.as_ref().expect("geom") {
+        cdr_model::ShapeGeometry::Path {
+            commands,
+            has_bezier,
+            ..
+        } => {
+            assert!(*has_bezier);
+            let cubics = commands
+                .iter()
+                .filter(|c| matches!(c, cdr_model::PathCommand::CubicTo { .. }))
+                .count();
+            assert_eq!(cubics, 3);
+        }
+        other => panic!("expected path, got {other:?}"),
+    }
+}
+
+#[test]
+fn stroke_from_outline_on_object() {
+    let path = sample("re21_outline_red.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    let stroke = shape.stroke.as_ref().expect("stroke");
+    assert_eq!(
+        stroke.color,
+        Some(cdr_model::CmykColor {
+            c: 0,
+            m: 255,
+            y: 255,
+            k: 0
+        })
+    );
+    assert!(stroke.width_pt.unwrap() > 0.0);
+}
+
+#[test]
+fn text_object_exposes_hello() {
+    let path = sample("re19_text_hello_only.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let text = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Text)
+        .expect("text");
+    assert_eq!(text.name.as_deref(), Some("Hello"));
+    let tc = text.text.as_ref().expect("text content");
+    assert_eq!(tc.content, "Hello");
+    assert!((tc.font_size_pt.unwrap() - 12.0).abs() < 1e-3);
+    assert_eq!(tc.font_family.as_deref(), Some("Arial"));
+}
+
+#[test]
+fn text_object_font_size_36() {
+    let path = sample("re20_text_size_diff.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let text = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Text)
+        .expect("text");
+    let tc = text.text.as_ref().expect("text content");
+    assert_eq!(tc.content, "Hello");
+    assert!((tc.font_size_pt.unwrap() - 36.0).abs() < 1e-3);
+}
+
+#[test]
+fn enrich_can_be_disabled() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open_with(
+        &path,
+        &DocumentOpenOptions {
+            enrich_objects: false,
+            ..DocumentOpenOptions::default()
+        },
+    )
+    .expect("open");
+    assert_eq!(doc.object_count(), 0);
+}
+
+#[test]
+fn root_dat_is_cdrt_riff() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let mut archive = cdr_container::Archive::open(&path).expect("archive");
+    if !archive.contains("content/root.dat") {
+        return;
+    }
+    let bytes = archive.read("content/root.dat").expect("root.dat");
+    let riff = RiffFile::parse(&bytes).expect("riff");
+    assert_eq!(riff.root.id, "RIFF");
+    assert_eq!(riff.root.form_type.as_deref(), Some("CDRT"));
+    assert!(riff.root.node_count() >= 1);
+}

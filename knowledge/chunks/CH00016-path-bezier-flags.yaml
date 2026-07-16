@@ -1,0 +1,19 @@
+id: CH00016
+name: Path point flags → cubic Bézier
+fourcc: loda
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 90
+observed_in: 3
+fields:
+  - name: flag_hi
+    type: u8
+    note: "flag & 0xC0 — Move=00 Line=40 Curve=80 Control=C0 (Camelot cdrform.h)"
+  - name: attr_close
+    type: bit
+    note: "flag & 0x08 closes path (re02 0x0C/0x48)"
+notes: |
+  re16: 10 pts → Move + 3 CubicTo (C0,C0,94 / C0,C0,94 / C0,C0,84).
+  re17: Move + LineTo×3 (04,44,44,44).
+  Decoder: cdr_dat::path_commands; SVG uses C commands.

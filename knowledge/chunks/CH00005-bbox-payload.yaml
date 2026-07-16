@@ -1,0 +1,21 @@
+id: CH00005
+name: Bounding box leaf payload
+fourcc: bbox
+status: Hypothesis
+introduced: ZCF
+removed: null
+confidence: 55
+observed_in: 1
+fields:
+  - name: x1
+    type: i32_le
+  - name: y1
+    type: i32_le
+  - name: x2
+    type: i32_le
+  - name: y2
+    type: i32_le
+notes: |
+  Page-level bbox (dataFileList index for page1.dat, size=16) on test.cdr is four i32 values.
+  Units and Y-axis direction unconfirmed — do not treat as Verified page size.
+  Decoder: cdr_dat::decode_bbox (Hypothesis).

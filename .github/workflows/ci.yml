@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: CLI smoke (info/tree)
+        shell: bash
+        run: |
+          if [ -f samples/test.cdr ]; then
+            cargo run -p cdr -- info samples/test.cdr
+            cargo run -p cdr -- tree samples/test.cdr --json > /tmp/tree.json
+            cargo run -p cdr -- inspect "samples/test.cdr:content/root.dat" --hex-bytes 64
+            cargo run -p cdr -- preview samples/test.cdr --list
+          else
+            echo "No samples/test.cdr in CI checkout; skipping smoke"
+          fi

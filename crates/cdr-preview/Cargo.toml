@@ -1,0 +1,17 @@
+[package]
+name = "cdr-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Preview / thumbnail extraction for CorelDRAW documents"
+readme = "README.md"
+
+[dependencies]
+camino = { workspace = true }
+cdr-container = { workspace = true }
+cdr-core = { workspace = true }
+cdr-xml = { workspace = true }
+serde = { workspace = true }

@@ -1,0 +1,136 @@
+# cdr-rs
+
+**Production-grade open-source implementation of the CorelDRAW document format.**
+
+> `cdr-rs` is a production-grade, open-source implementation of the CorelDRAW
+> document format. Its long-term goal is to become the **reference library** for
+> reading, validating, editing, writing, and analyzing `*.cdr` files — with a
+> stable Rust API and language bindings for any programming language through a
+> C-compatible ABI.
+
+Not a one-off parser. Not a web editor. Not “CDR → SVG and we’re done.”
+Closer in spirit to `image`, `lopdf` / pdfium, and `serde`.
+
+## Mission (current)
+
+Build the best open library for **reading, analyzing, mutating and writing**
+CorelDRAW documents — **without CorelDRAW installed** (no COM, OLE, or app automation).
+
+Editors, web UIs, layout generators and multi-format engines are **future consumers**
+of this library. They are not the project until the library reaches maturity.
+
+## Non-goals (for now)
+
+- Web / desktop editor as a product
+- SVG/PDF as a substitute for real CDR understanding
+- Expanding into a universal vector engine before CDR round-trip works
+
+North-star (years later): a format-agnostic vector engine where `cdr-rs` is one
+plugin among AI/SVG/PDF/…. That only works if this library is rock-solid first.
+
+## Maturity levels
+
+| Level | Capability | Status |
+|------:|------------|--------|
+| 0 | Open container | **in progress** |
+| 1 | Read (pages, layers, objects, text, curves, bitmaps, styles, colors, fonts, metadata) | partial |
+| 2 | Mutate any object in the Document Graph | planned |
+| 3 | Write CDR back | planned |
+| 4 | Round-trip (open → save → binary-identical or Corel-indistinguishable) | **primary success metric** |
+| 5 | Broad CorelDRAW version compatibility | long-term |
+
+**Primary metric is not “how many objects we decode.”**  
+It is: open → save → Corel does not notice (ideally byte-identical).
+
+## Principles
+
+1. **Library first.** Features land in crates before CLI / GUI / bindings.
+2. **No CorelDRAW runtime.** Pure open implementation.
+3. **Unknown bytes survive.** Never drop unrecognized data; label confidence.
+4. **Round-trip over pretty exports.** Lossless CDR↔Document↔CDR before SVG toys.
+5. **C ABI next.** Rust API → `cdr-ffi` → Python / Go / Node / C# / …  
+6. **CLI is thin.** `cdr` / `cdr-lab` only call the library.
+
+## Status today
+
+**Phase 1–2:** ZCF/ZIP container, XML sidecars, RIFF tools, Document Graph stubs,
+research lab, inspector UI (research aid only).
+
+Object decoding and write-back are **not** done yet. Speculative parsing is never
+marked Verified.
+
+## Quick start (Windows)
+
+```powershell
+.\start.ps1
+# or with a sample:
+.\start.ps1 -Sample samples\test.cdr
+```
+
+### CLI
+
+```bash
+cargo build --release
+cargo run -p cdr -- info samples/test.cdr
+cargo run -p cdr -- tree samples/test.cdr --json
+cargo run -p cdr -- unpack samples/test.cdr
+cargo run -p cdr -- preview samples/test.cdr --all -o out-previews
+cargo run -p cdr -- inspect "samples/test.cdr:content/root.dat"
+
+cargo run -p cdr-lab -- scan samples/test.cdr:content/root.dat
+cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
+```
+
+`cdr-view` is a **research inspector**, not a product editor.
+
+## Architecture
+
+```text
+*.cdr
+  → cdr-container (ZIP/ZCF)
+  → cdr-xml / cdr-dat (sidecars + binary)
+  → cdr-model (Document Graph)
+  → (future) mutate + write-back
+  → (future) cdr-ffi → other languages
+```
+
+```text
+Python / Go / Node / C# / …
+        ↓
+     cdr-ffi (C ABI)     ← planned
+        ↓
+     cdr-model / parsers
+        ↓
+        *.cdr
+```
+
+## Crates
+
+| Crate | Role |
+|-------|------|
+| `cdr-core` | errors, IDs, hypotheses, `UnknownBytes` |
+| `cdr-container` | ZIP/ZCF, entry kinds, unpack |
+| `cdr-xml` | metadata / container / color |
+| `cdr-dat` | RIFF, BinaryReader, RE detectors |
+| `cdr-model` | Document Graph |
+| `cdr-preview` | thumbnails |
+| `cdr-export-json` | JSON dumps (research / tooling) |
+| `cdr-diff` | archive compare |
+| `cdr-research` | lab: scan / learn / event log |
+| `cdr` / `cdr-lab` | thin CLIs |
+| `cdr-view` | research UI |
+| `cdr-ffi` | **planned** — C ABI |
+
+## Documentation
+
+- [Architecture](docs/Architecture.md)
+- [Binary format notes](docs/BinaryFormat.md)
+- [Format notes](docs/FormatNotes.md)
+- [Reverse engineering](docs/ReverseEngineering.md)
+- [Roadmap](docs/Roadmap.md)
+- [Contributing](docs/Contributing.md)
+- [Knowledge base](knowledge/README.md)
+
+## License
+
+Apache-2.0 OR MIT

@@ -1,0 +1,17 @@
+[package]
+name = "cdr-export-json"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "JSON export for archives and Document Graphs"
+readme = "README.md"
+
+[dependencies]
+cdr-container = { workspace = true }
+cdr-core = { workspace = true }
+cdr-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
