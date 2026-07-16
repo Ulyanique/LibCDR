@@ -17,3 +17,5 @@ notes: |
   re02→re11: tx -850713 → -750713 (Δ +100000 = +10mm).
   re12: atan2(yx,xx)=45°, sx/sy match unrotated scales.
   Unit: 0.1 µm. Decoder: cdr_dat::decode_trfd.
+  Document Graph: Transform.rotation_deg / scale_x / scale_y from Matrix2d.
+  SVG preview: full matrix(a b c d e f) on shapes (re12 → ~45° linear part).

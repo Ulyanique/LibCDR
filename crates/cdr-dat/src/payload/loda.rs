@@ -12,6 +12,8 @@
 //! # Geometry chunk (Hypothesis)
 //!
 //! Prefer the **last** `09 00 00 00` marker (the first often collides with TOC).
+//! Grouped objects (`re10` / `re13` / `re24`) may use `0A` / `0B` instead — take the
+//! last such tag in the trailing half of the blob.
 //!
 //! - **path** (`type=3`): `u32 count` + `count × (i32 x, i32 y)` + `count` flag bytes
 //!   - high bits `flag & 0xC0` (Camelot/Xara): `00` move, `40` line, `80` curve, `C0` control
@@ -531,18 +533,33 @@ fn scale_cmyk100(v: u8) -> u8 {
     }
 }
 
-/// Prefer the last `09 00 00 00` — the first often aliases TOC bytes (`re02`).
+/// Locate the geometry section tag that precedes radii / path points.
+///
+/// - **Likely:** last `09 00 00 00` (standalone objects; first may alias TOC).
+/// - **Likely:** else last `0A` / `0B` in the trailing half (grouped objects).
 fn find_geometry_chunk(bytes: &[u8]) -> Option<&[u8]> {
-    let needle = [0x09u8, 0x00, 0x00, 0x00];
+    if let Some(at) = find_last_tag(bytes, &[0x09, 0x00, 0x00, 0x00]) {
+        return Some(&bytes[at..]);
+    }
+    let half = bytes.len() / 2;
+    for tag in [[0x0A, 0x00, 0x00, 0x00], [0x0B, 0x00, 0x00, 0x00]] {
+        if let Some(at) = find_last_tag(bytes, &tag).filter(|at| *at >= half) {
+            return Some(&bytes[at..]);
+        }
+    }
+    None
+}
+
+fn find_last_tag(bytes: &[u8], needle: &[u8; 4]) -> Option<usize> {
     let mut last = None;
     let mut i = 0usize;
     while i + 4 <= bytes.len() {
-        if bytes[i..i + 4] == needle {
+        if bytes[i..i + 4] == *needle {
             last = Some(i);
         }
         i += 1;
     }
-    last.map(|at| &bytes[at..])
+    last
 }
 
 fn parse_geometry(chunk: &[u8], kind: LodaObjectKind) -> LodaGeometry {
@@ -682,6 +699,31 @@ mod tests {
             extract_embedded_font_family(bytes).as_deref(),
             Some("Arial")
         );
+    }
+
+    #[test]
+    fn geometry_tag_0a_decodes_ellipse() {
+        // Trailing half must contain the tag (header-area 0A is ignored).
+        let mut bytes = vec![0u8; 64];
+        bytes[0..4].copy_from_slice(&64u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&2u32.to_le_bytes()); // ellipse
+        let at = 40usize;
+        bytes[at..at + 4].copy_from_slice(&0x0Au32.to_le_bytes());
+        bytes[at + 4..at + 8].copy_from_slice(&464_674i32.to_le_bytes());
+        bytes[at + 8..at + 12].copy_from_slice(&(-464_674i32).to_le_bytes());
+        bytes[at + 12..at + 16].copy_from_slice(&270_000_000i32.to_le_bytes());
+        bytes[at + 16..at + 20].copy_from_slice(&270_000_000i32.to_le_bytes());
+        let loda = decode_loda(&bytes).expect("decode");
+        assert_eq!(loda.object_kind, LodaObjectKind::Ellipse);
+        match loda.geometry {
+            Some(LodaGeometry::Ellipse { a, b, angle0, .. }) => {
+                assert_eq!(a, 464_674);
+                assert_eq!(b, -464_674);
+                assert_eq!(angle0, 270_000_000);
+            }
+            other => panic!("expected ellipse, got {other:?}"),
+        }
     }
 
     #[test]

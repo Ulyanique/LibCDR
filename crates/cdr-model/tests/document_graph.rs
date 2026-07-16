@@ -24,6 +24,37 @@ fn opens_document_graph() {
 }
 
 #[test]
+fn multipage_page2_has_rectangle() {
+    let path = sample("re25_page2.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    assert_eq!(doc.pages.len(), 2, "expected page1 + page2");
+    let page1 = doc.pages.iter().find(|p| p.index == Some(1)).expect("p1");
+    let page2 = doc.pages.iter().find(|p| p.index == Some(2)).expect("p2");
+    assert_eq!(
+        page1.layers.iter().map(|l| l.objects.len()).sum::<usize>(),
+        0,
+        "page1 should be empty"
+    );
+    let shape = page2
+        .layers
+        .iter()
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("page2 shape");
+    assert!(
+        matches!(
+            shape.geometry,
+            Some(cdr_model::ShapeGeometry::Rectangle { .. })
+        ),
+        "geom={:?}",
+        shape.geometry
+    );
+}
+
+#[test]
 fn group_has_two_children() {
     let path = sample("re13_group.cdr");
     if !path.exists() {
@@ -38,6 +69,49 @@ fn group_has_two_children() {
         .find(|o| o.kind == ObjectKind::Group)
         .expect("group");
     assert_eq!(group.children.len(), 2);
+}
+
+#[test]
+fn group_keeps_own_transform_not_childs() {
+    let path = sample("re13_group.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let group = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Group)
+        .expect("group");
+    let tx = group
+        .transform
+        .as_ref()
+        .and_then(|t| t.matrix.as_ref())
+        .map(|m| m.tx_mm())
+        .expect("group tx");
+    // Group container trfd.tx ≈ 35.095 mm (not a child bbox corner ≈ -40).
+    assert!(
+        (tx - 35.095).abs() < 0.01,
+        "group tx_mm={tx}, expected ~35.095"
+    );
+    assert!(
+        group.children.iter().all(|c| c.geometry.is_some()),
+        "both group children need geometry"
+    );
+    assert!(group.children.iter().any(|c| {
+        matches!(
+            c.geometry,
+            Some(cdr_model::ShapeGeometry::Ellipse { .. })
+        )
+    }));
+    assert!(group.children.iter().any(|c| {
+        matches!(
+            c.geometry,
+            Some(cdr_model::ShapeGeometry::Rectangle { .. })
+        )
+    }));
 }
 
 #[test]
@@ -69,6 +143,32 @@ fn bezier_path_has_cubic_commands() {
         }
         other => panic!("expected path, got {other:?}"),
     }
+}
+
+#[test]
+fn rotated_rect_exposes_45_degree_transform() {
+    let path = sample("re12_rect_rotated45.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    let xf = shape.transform.as_ref().expect("transform");
+    let rot = xf.rotation_deg().expect("rotation");
+    assert!(
+        (rot - 45.0).abs() < 1e-6,
+        "expected 45°, got {rot} (matrix={:?})",
+        xf.matrix
+    );
+    let sx = xf.scale_x().expect("sx");
+    let sy = xf.scale_y().expect("sy");
+    assert!(sx > 0.0 && sy > 0.0, "sx={sx} sy={sy}");
 }
 
 #[test]

@@ -36,6 +36,40 @@ impl Matrix2d {
     pub const IDENTITY: Self = Self {
         m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     };
+
+    /// Components as `(xx, xy, yx, yy, tx, ty)`.
+    pub fn components(&self) -> (f64, f64, f64, f64, f64, f64) {
+        let [xx, xy, yx, yy, tx, ty] = self.m;
+        (xx, xy, yx, yy, tx, ty)
+    }
+
+    /// Rotation angle in degrees from `atan2(yx, xx)` (**Likely**, matches `trfd`).
+    pub fn rotation_deg(&self) -> f64 {
+        let (xx, _xy, yx, _yy, _tx, _ty) = self.components();
+        yx.atan2(xx).to_degrees()
+    }
+
+    /// X scale `hypot(xx, yx)`.
+    pub fn scale_x(&self) -> f64 {
+        let (xx, _xy, yx, _yy, _tx, _ty) = self.components();
+        xx.hypot(yx)
+    }
+
+    /// Y scale `hypot(xy, yy)`.
+    pub fn scale_y(&self) -> f64 {
+        let (_xx, xy, _yx, yy, _tx, _ty) = self.components();
+        xy.hypot(yy)
+    }
+
+    /// Translation X in millimetres (page units / `10_000`).
+    pub fn tx_mm(&self) -> f64 {
+        self.m[4] / 10_000.0
+    }
+
+    /// Translation Y in millimetres (page units / `10_000`).
+    pub fn ty_mm(&self) -> f64 {
+        self.m[5] / 10_000.0
+    }
 }
 
 /// Object transform.
@@ -45,6 +79,23 @@ pub struct Transform {
     pub matrix: Option<Matrix2d>,
     /// Unknown raw transform bytes, if any.
     pub unknown: Option<cdr_core::UnknownBytes>,
+}
+
+impl Transform {
+    /// Rotation in degrees when a matrix is present (**Likely**).
+    pub fn rotation_deg(&self) -> Option<f64> {
+        self.matrix.as_ref().map(Matrix2d::rotation_deg)
+    }
+
+    /// X scale when a matrix is present.
+    pub fn scale_x(&self) -> Option<f64> {
+        self.matrix.as_ref().map(Matrix2d::scale_x)
+    }
+
+    /// Y scale when a matrix is present.
+    pub fn scale_y(&self) -> Option<f64> {
+        self.matrix.as_ref().map(Matrix2d::scale_y)
+    }
 }
 
 /// Flattened path drawing command (page units).

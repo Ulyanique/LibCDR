@@ -571,6 +571,44 @@ fn txsm_hello_ascii_and_privet_utf16() {
 }
 
 #[test]
+fn grouped_objects_decode_geometry_via_tag_0a_0b() {
+    let path = re_cdr("re13_group.cdr");
+    if !path.exists() {
+        return;
+    }
+    let mut archive = Archive::open(&path).unwrap();
+    let (root, list, owned, _) = load_streams(&mut archive);
+    let page = owned.get("page1.dat").unwrap();
+    let page_idx = list.iter().position(|n| n == "page1.dat").unwrap() as u32;
+    let riff = RiffFile::parse(&root).unwrap();
+    let inds = riff.indirections_with_list(&root, &list).unwrap();
+    let mut kinds = Vec::new();
+    for ind in inds
+        .iter()
+        .filter(|i| i.chunk_id.trim() == "loda" && i.record.stream_id == page_idx)
+    {
+        let loda = decode_loda(
+            &page[ind.record.offset as usize
+                ..ind.record.offset as usize + ind.record.size as usize],
+        )
+        .unwrap();
+        if matches!(
+            loda.object_kind,
+            LodaObjectKind::Ellipse | LodaObjectKind::Rectangle
+        ) {
+            assert!(
+                loda.geometry.is_some(),
+                "grouped {:?} missing geometry",
+                loda.object_kind
+            );
+            kinds.push(loda.object_kind);
+        }
+    }
+    assert!(kinds.contains(&LodaObjectKind::Ellipse));
+    assert!(kinds.contains(&LodaObjectKind::Rectangle));
+}
+
+#[test]
 fn group_move_shifts_all_trfd_by_10mm() {
     let a = re_cdr("re13_group.cdr");
     let b = re_cdr("re24_group_moved.cdr");

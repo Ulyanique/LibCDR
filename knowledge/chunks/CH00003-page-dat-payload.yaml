@@ -15,4 +15,5 @@ notes: |
   page*.dat and masterPage.dat are NOT RIFF.
   Resolve stream_id via dataFileList (page1 index varies: 2 without Bitmaps, 3 with).
   Page-level bbox at offset 0x10 is four i32 (Hypothesis) — see CH00005.
+  Multi-page: see CH00018 (re25 page2.dat).
   Remaining object blobs (loda, spid, obbx) still mostly opaque.

@@ -2,8 +2,10 @@
 //!
 //! # Layout (Likely — RE corpus)
 //!
-//! `root.dat` contains two `LIST page` forms: master/desktop (→ `masterPage.dat`)
-//! and content (→ `pageN.dat`). Drawable objects live under the content page:
+//! `root.dat` contains one `LIST page` per stream: master/desktop
+//! (`masterPage.dat`) plus content pages (`page1.dat`, `page2.dat`, …).
+//! Drawable objects live under content pages whose indirections vote for
+//! `pageN.dat` (master is skipped):
 //!
 //! ```text
 //! LIST page → LIST gobj → LIST layr (user layer)
@@ -11,7 +13,8 @@
 //!   └── LIST obj  (shape / text)
 //! ```
 //!
-//! Group move (`re13`→`re24`) shifts container + child `trfd.tx` equally (+10 mm).
+//! `re25`: page1 empty, page2 holds the rectangle. Group move (`re13`→`re24`)
+//! shifts container + child `trfd.tx` equally (+10 mm).
 
 use crate::geometry::{
     BoundingBox, CmykColor, Matrix2d, PathCommand, ShapeGeometry, Stroke, TextContent, Transform,
@@ -465,9 +468,19 @@ fn bbox_and_transform(
     list: &[String],
     streams: &StreamBuffers<'_>,
 ) -> (Option<BoundingBox>, Option<Transform>) {
+    // Scope to this node's own `lgob` so groups do not inherit nested child
+    // `bbox` / `trfd` via a deep walk (`re13` / `re24`).
+    let scope = chunk
+        .children
+        .iter()
+        .find(|c| {
+            c.id == "LIST" && c.form_type.as_deref().map(str::trim) == Some("lgob")
+        })
+        .unwrap_or(chunk);
+
     let mut bbox = None;
     let mut transform = None;
-    for child in chunk.walk() {
+    for child in scope.walk() {
         match child.id.trim() {
             "bbox" => {
                 if let Some(bytes) = slice_ind(child, list, streams) {

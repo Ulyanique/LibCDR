@@ -18,9 +18,10 @@ fields:
 notes: |
   type@16: 1=rect primitive, 2=ellipse, 3=path, 4=text.
   Prefer LAST marker 09 00 00 00 (first may be TOC collision).
+  Grouped objects may use tag 0A/0B in the trailing half instead (re10/re13/re24).
   - path: count + i32 points + flags (hi2: move/line/curve/control; see CH00016)
-  - ellipse: i32 a,b + micro-degree angles (re05)
-  - rect primitive: scales + 0202 tags; corner f64 (re18=0.1)
+  - ellipse: i32 a,b + micro-degree angles (re05; grouped re13 tag=0A)
+  - rect primitive: scales + 0202 tags; corner f64 (re18=0.1; grouped re13 tag=0B)
   - re02 rect is a closed 5-point path (type=3), not primitive
   - solid fill: ASCII CMYK100,USER,… in same loda (see CH00014)
   Decoder: cdr_dat::decode_loda.

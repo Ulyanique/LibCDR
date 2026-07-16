@@ -1,0 +1,17 @@
+id: CH00018
+name: Multi-page LIST page forms
+fourcc: page
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 1
+fields:
+  - name: stream_vote
+    type: indirection_majority
+    note: "Primary pageN.dat from size-16 stream_id counts under the LIST page"
+notes: |
+  root.dat has one LIST page per stream: masterPage.dat + page1.dat + page2.dat + …
+  Enrich skips master (basename must start with "page").
+  re25: three LIST page nodes; page1 empty; page2 has rectangle primitive.
+  SVG: <g id="page-N" data-page="N">; filter via SvgExportOptions.page_index / --page.

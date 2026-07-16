@@ -53,7 +53,7 @@ RIFF CDRT
 ├── LIST bmpt / bmp
 ├── LIST doc
 │   ├── mcfg, pref, ptrt, fntt/font, filt/filc/fild, otlt/outl, …
-└── LIST page
+└── LIST page   (one per stream: masterPage + page1 + page2 + …)
     ├── flgs, spid, bbox, obbx
     └── LIST gobj
         └── LIST layr
@@ -61,6 +61,9 @@ RIFF CDRT
                 ├── flgs, spid, bbox, obbx, usdn
                 └── LIST lgob / loda / ftil / trfl / trfd
 ```
+
+Content pages are selected by size-16 vote for `pageN.dat` (master skipped).
+`re25`: page1 empty, rectangle on page2 — SVG: `cdr export-svg --page 2`.
 
 Many leaf chunks declare `size=16` — **Verified** as
 `(stream_id, size, offset, reserved)` descriptors.
@@ -129,18 +132,21 @@ bytes confirmed vs `re04` Magenta. `stream_id` = `dataFileList` index (**Verifie
 - Page unit = 0.1 µm (`10000`/mm).
 - Object `bbox` on `re02`: 50×30 mm.
 - `trfd` @`0x28`: `xx,xy,tx,yx,yy,ty`; `atan2(yx,xx)` = rotation (`re12` → 45°).
+- Document Graph: `Transform::rotation_deg()` / `scale_x()` / `scale_y()`; SVG applies full matrix.
 - `re11` +10 mm X ⇒ `tx` +`100000`.
 - `re23` scale 200% ⇒ `sx=sy=2`.
 
 ### Object path chunk — Hypothesis
 
 Use the **last** `09 00 00 00` marker (first often collides with TOC when `section_count=9`).
+Grouped objects may use trailing-half tags `0A` / `0B` instead (`re13` ellipse/rect).
 
 - path: `u32 count` + points + flag bytes; `flag & 0xC0`:
   `00` move, `40` line, `80` curve knot, `C0` control (Camelot);
   cubic = two controls + curve (`re16` → 3× `C` in SVG)
 - ellipse: radii + micro-degree angles
 - rect primitive: scales + `0x0202` tags; corner radius `f64` (`re18` → `0.1`)
+- Group `bbox`/`trfd` must be read from the group's own `lgob` (not nested children).
 
 ### Text size (`stlt`) — Likely
 
@@ -168,7 +174,8 @@ Per-object stroke lives in ASCII JSON inside `loda`:
 
 Content `LIST page` (→ `pageN.dat`) nests drawables under `LIST layr`:
 `LIST grp` container (`loda type=0` + `trfd`) with child `LIST obj`.
-`re13`→`re24` move: container + all children `trfd.tx` +`100000` (+10 mm).
+`re13`→`re24` move: container + all children `trfd.tx` +`100000` (+10 mm)
+(child transforms are absolute page coords — do not also apply group matrix in SVG).
 Note: `re10` (two shapes) also has `LIST grp` — Corel wraps multi-object sets.
 
 ### Text (`txsm`) — Likely

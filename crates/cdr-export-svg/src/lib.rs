@@ -19,6 +19,8 @@ pub struct SvgExportOptions {
     pub default_stroke: String,
     /// Default stroke width in SVG user units (mm).
     pub default_stroke_width_mm: f64,
+    /// Optional 1-based page index (`pageN.dat`). `None` exports all pages.
+    pub page_index: Option<u32>,
 }
 
 impl Default for SvgExportOptions {
@@ -26,6 +28,7 @@ impl Default for SvgExportOptions {
         Self {
             default_stroke: "#222222".into(),
             default_stroke_width_mm: 0.2,
+            page_index: None,
         }
     }
 }
@@ -40,12 +43,21 @@ pub fn document_to_svg(doc: &Document, options: &SvgExportOptions) -> String {
     ));
     body.push('\n');
 
-    for page in &doc.pages {
+    for (pi, page) in doc.pages.iter().enumerate() {
+        let index = page.index.unwrap_or(pi as u32 + 1);
+        if options.page_index.is_some_and(|want| want != index) {
+            continue;
+        }
+        body.push_str(&format!(
+            r#"    <g id="page-{index}" data-page="{index}">"#
+        ));
+        body.push('\n');
         for layer in &page.layers {
             for obj in &layer.objects {
                 render_object(obj, options, &mut body);
             }
         }
+        body.push_str("    </g>\n");
     }
 
     body.push_str("  </g>\n");

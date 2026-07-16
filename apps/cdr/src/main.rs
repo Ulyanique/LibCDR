@@ -114,6 +114,9 @@ enum Commands {
         /// Output `.svg` path (default: `<file>.preview.svg`).
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// 1-based page index to export (`pageN.dat`). Omit to export all pages.
+        #[arg(long)]
+        page: Option<u32>,
     },
     /// Compare two `.cdr` archives.
     Diff {
@@ -168,7 +171,7 @@ fn main() -> Result<()> {
             all,
         } => cmd_preview(file, out, list, all),
         Commands::ExportJson { file, out } => cmd_export_json(file, out),
-        Commands::ExportSvg { file, out } => cmd_export_svg(file, out),
+        Commands::ExportSvg { file, out, page } => cmd_export_svg(file, out, page),
         Commands::Diff { left, right } => cmd_diff(left, right),
         Commands::Hex {
             target,
@@ -596,9 +599,15 @@ fn cmd_export_json(file: PathBuf, out: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_export_svg(file: PathBuf, out: Option<PathBuf>) -> Result<()> {
+fn cmd_export_svg(file: PathBuf, out: Option<PathBuf>, page: Option<u32>) -> Result<()> {
     let doc = Document::open(&file)?;
-    let svg = document_to_svg(&doc, &SvgExportOptions::default());
+    let svg = document_to_svg(
+        &doc,
+        &SvgExportOptions {
+            page_index: page,
+            ..SvgExportOptions::default()
+        },
+    );
     let path = out.unwrap_or_else(|| {
         let mut p = file.clone();
         p.set_extension("preview.svg");
