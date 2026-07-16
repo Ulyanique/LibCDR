@@ -8,9 +8,11 @@ mod fild;
 mod font;
 mod loda;
 mod outl;
+mod spnd;
 mod stlt;
 mod trfd;
 mod txsm;
+mod txtj;
 mod utf16;
 
 pub use bbox::{BBoxPayload, decode_bbox};
@@ -21,11 +23,13 @@ pub use loda::{
     PathCoordType, PathPoint, PointI32, decode_loda, extract_embedded_font_family, path_commands,
 };
 pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl};
+pub use spnd::{SpndPayload, decode_spnd_record};
 pub use stlt::{StltPayload, decode_stlt};
 pub use trfd::{
     AffineMatrix, TrfdPayload, UNITS_PER_INCH, UNITS_PER_MM, decode_trfd, units_to_mm,
 };
 pub use txsm::{TxsmEncoding, TxsmPayload, TxsmString, decode_txsm};
+pub use txtj::{TxtjPayload, decode_txtj};
 pub use utf16::extract_utf16le_strings;
 
 use crate::indirection::{IndirectedChunk, STREAM_IMMEDIATE, StreamTarget, slice_stream};
@@ -53,6 +57,10 @@ pub enum DecodedPayload {
     Stlt(StltPayload),
     /// Text story blob (`txsm`).
     Txsm(TxsmPayload),
+    /// Immediate text/style index (`spnd`).
+    Spnd(SpndPayload),
+    /// Text-adjacent UTF-16 code-unit table (`txtj`).
+    Txtj(TxtjPayload),
     /// Not decoded; raw slice kept for research.
     Raw {
         /// Chunk FourCC.
@@ -142,6 +150,17 @@ pub fn decode_payload(chunk_id: &str, bytes: &[u8]) -> (DecodedPayload, Confiden
             }
             Err(_) => raw(chunk_id, bytes, Confidence::Unknown),
         },
+        "txtj" => match decode_txtj(bytes) {
+            Ok(txtj) => {
+                let conf = if txtj.field == 81 && !txtj.code_units.is_empty() {
+                    Confidence::Hypothesis
+                } else {
+                    Confidence::Unknown
+                };
+                (DecodedPayload::Txtj(txtj), conf)
+            }
+            Err(_) => raw(chunk_id, bytes, Confidence::Unknown),
+        },
         _ => raw(chunk_id, bytes, Confidence::Unknown),
     }
 }
@@ -158,12 +177,29 @@ fn raw(chunk_id: &str, bytes: &[u8], confidence: Confidence) -> (DecodedPayload,
 }
 
 /// Decode every indirection that has a resolvable stream buffer.
+///
+/// Immediate `spnd` descriptors are decoded from the size-16 record itself
+/// (no stream slice).
 pub fn decode_indirected_chunks(
     chunks: &[IndirectedChunk],
     streams: &StreamBuffers<'_>,
 ) -> Vec<DecodedIndirection> {
     let mut out = Vec::new();
     for chunk in chunks {
+        if chunk.chunk_id.trim() == "spnd" {
+            if let Ok(spnd) = decode_spnd_record(&chunk.record) {
+                out.push(DecodedIndirection {
+                    chunk_id: chunk.chunk_id.clone(),
+                    chunk_offset: chunk.chunk_offset,
+                    stream_id: chunk.record.stream_id,
+                    size: chunk.record.size,
+                    offset: chunk.record.offset,
+                    confidence: Confidence::Hypothesis,
+                    payload: DecodedPayload::Spnd(spnd),
+                });
+            }
+            continue;
+        }
         let Some(bytes) = streams.slice_for(chunk) else {
             continue;
         };

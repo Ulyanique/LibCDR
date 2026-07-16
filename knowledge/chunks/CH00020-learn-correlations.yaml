@@ -17,4 +17,4 @@ notes: |
   cdr-lab learn computes precision/recall/lift for feature ↔ chunk/form.
   Observed (samples/): has_group ↔ form:grp (lift≈15);
   has_font_family ↔ chunk:txsm/font/txtj/spnd (lift≈7.7).
-  `txtj` / `spnd` are candidates for next text RE (Hypothesis).
+  Follow-up: `txtj` / `spnd` decoded (Hypothesis) — see CH00021.

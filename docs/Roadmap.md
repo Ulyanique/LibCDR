@@ -26,7 +26,9 @@
 - [x] Hex dump, entropy, string/float/matrix/offset detectors
 - [x] `cdr-lab` scan / compare / learn
 - [x] Resolve size-16 indirection records → payload streams (`IndirectionRecord`)
-- [ ] Decode payload blobs inside `data1.dat` / `page*.dat` (geometry, text, …)
+- [x] Decode core payloads: font / bbox / fild / outl / loda / trfd / stlt / txsm
+- [x] Text-adjacent `spnd` (immediate) + `txtj` table (Hypothesis — CH00021)
+- [ ] Broader payload coverage inside `data1.dat` / `page*.dat`
 - [ ] Declarative chunk IDL → codegen (from `knowledge/`)
 
 ## Success metric

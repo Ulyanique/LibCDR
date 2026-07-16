@@ -26,13 +26,13 @@ use crate::unknown_prop::UnknownProperty;
 use cdr_core::{LayerId, ObjectId, UnknownBytes};
 use cdr_dat::{
     Chunk, FillColor, LodaGeometry, LodaObjectKind, RiffFile, StreamBuffers, decode_bbox,
-    decode_font, decode_loda, decode_stlt, decode_trfd, decode_txsm, extract_embedded_font_family,
-    parse_data_file_list, path_commands, slice_stream,
+    decode_font, decode_loda, decode_spnd_record, decode_stlt, decode_trfd, decode_txsm,
+    decode_txtj, extract_embedded_font_family, parse_data_file_list, path_commands, slice_stream,
 };
 use std::collections::BTreeMap;
 
 /// Object-level FourCCs already lowered into typed fields.
-const OBJECT_CONSUMED: &[&str] = &["bbox", "trfd", "loda", "txsm", "stlt"];
+const OBJECT_CONSUMED: &[&str] = &["bbox", "trfd", "loda", "txsm", "stlt", "spnd", "txtj"];
 
 /// Max resolved payload bytes kept on an [`UnknownProperty`] (full `size` is retained).
 const UNKNOWN_PAYLOAD_CAP: usize = 256;
@@ -332,6 +332,9 @@ fn classify_object(
     let mut text_content: Option<String> = None;
     let mut local_font_size_pt = None;
     let mut local_font_family = None;
+    let mut spnd_value = None;
+    let mut txtj_field = None;
+    let mut txtj_code_unit_count = None;
     for child in chunk.walk() {
         match child.id.trim() {
             "loda" => {
@@ -404,6 +407,27 @@ fn classify_object(
                     }
                 }
             }
+            "spnd" => {
+                if let Some(ind) = child.indirection.as_ref() {
+                    if let Ok(spnd) = decode_spnd_record(ind) {
+                        if spnd_value.is_none() {
+                            spnd_value = Some(spnd.value);
+                        }
+                    }
+                }
+            }
+            "txtj" => {
+                if let Some(bytes) = slice_ind(child, list, streams) {
+                    if let Ok(txtj) = decode_txtj(bytes) {
+                        if txtj_field.is_none() {
+                            txtj_field = Some(txtj.field);
+                        }
+                        if txtj_code_unit_count.is_none() {
+                            txtj_code_unit_count = Some(txtj.code_unit_count() as u32);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -411,6 +435,9 @@ fn classify_object(
         content,
         font_size_pt: local_font_size_pt.or(doc_font_size_pt),
         font_family: local_font_family.or_else(|| doc_font_family.map(str::to_owned)),
+        spnd: spnd_value,
+        txtj_field,
+        txtj_code_unit_count,
     });
     ObjectProps {
         kind,

@@ -38,11 +38,12 @@ pub use indirection::{
 pub use payload::{
     AffineMatrix, BBoxPayload, DecodedIndirection, DecodedPayload, FildPayload, FillColor,
     FontPayload, LodaGeometry, LodaObjectKind, LodaOutline, LodaPayload, OUTLINE_UNITS_PER_POINT,
-    OutlPayload, PATH_ATTR_CLOSE, PathCommand, PathCoordType, PathPoint, PointI32, StltPayload,
-    StreamBuffers, TrfdPayload, TxsmEncoding, TxsmPayload, TxsmString, UNITS_PER_INCH, UNITS_PER_MM,
-    decode_bbox, decode_fild, decode_font, decode_indirected_chunks, decode_loda, decode_outl,
-    decode_payload, decode_stlt, decode_trfd, decode_txsm, extract_embedded_font_family,
-    extract_utf16le_strings, path_commands, units_to_mm,
+    OutlPayload, PATH_ATTR_CLOSE, PathCommand, PathCoordType, PathPoint, PointI32, SpndPayload,
+    StltPayload, StreamBuffers, TrfdPayload, TxsmEncoding, TxsmPayload, TxsmString, TxtjPayload,
+    UNITS_PER_INCH, UNITS_PER_MM, decode_bbox, decode_fild, decode_font, decode_indirected_chunks,
+    decode_loda, decode_outl, decode_payload, decode_spnd_record, decode_stlt, decode_trfd,
+    decode_txsm, decode_txtj, extract_embedded_font_family, extract_utf16le_strings, path_commands,
+    units_to_mm,
 };
 pub use reader::BinaryReader;
 pub use riff::{RiffFile, walk_riff};

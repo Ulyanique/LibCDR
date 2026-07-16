@@ -756,6 +756,14 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
         .iter()
         .filter(|d| matches!(d.payload, DecodedPayload::Txsm(_)))
         .collect();
+    let spnds: Vec<_> = decoded
+        .iter()
+        .filter(|d| matches!(d.payload, DecodedPayload::Spnd(_)))
+        .collect();
+    let txtjs: Vec<_> = decoded
+        .iter()
+        .filter(|d| matches!(d.payload, DecodedPayload::Txtj(_)))
+        .collect();
     let interesting_raw: Vec<_> = decoded
         .iter()
         .filter_map(|d| match &d.payload {
@@ -784,7 +792,7 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
 
     println!();
     println!(
-        "decoded payloads: {} (fonts={} bbox={} fild={} outl={} loda={} trfd={} stlt={} txsm={} raw_with_strings={})",
+        "decoded payloads: {} (fonts={} bbox={} fild={} outl={} loda={} trfd={} stlt={} txsm={} spnd={} txtj={} raw_with_strings={})",
         decoded.len(),
         fonts.len(),
         bboxes.len(),
@@ -794,6 +802,8 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
         trfds.len(),
         stlts.len(),
         txsms.len(),
+        spnds.len(),
+        txtjs.len(),
         interesting_raw.len()
     );
     for item in fonts
@@ -802,6 +812,8 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
         .chain(outls.iter())
         .chain(stlts.iter())
         .chain(txsms.iter())
+        .chain(spnds.iter())
+        .chain(txtjs.iter())
         .chain(trfds.iter())
         .chain(lodas.iter())
         .chain(bboxes.iter())
@@ -854,6 +866,21 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
             DecodedPayload::Txsm(txsm) => {
                 let texts: Vec<_> = txsm.strings.iter().map(|s| s.text.as_str()).collect();
                 println!("  txsm  strings={texts:?}  [{}]", item.confidence);
+            }
+            DecodedPayload::Spnd(spnd) => {
+                println!(
+                    "  spnd  value={} size={}  [{}]",
+                    spnd.value, spnd.declared_size, item.confidence
+                );
+            }
+            DecodedPayload::Txtj(txtj) => {
+                println!(
+                    "  txtj  header={:#x} field={} code_units={}  [{}]",
+                    txtj.header,
+                    txtj.field,
+                    txtj.code_unit_count(),
+                    item.confidence
+                );
             }
             DecodedPayload::Trfd(trfd) => {
                 if let Some(m) = &trfd.matrix {

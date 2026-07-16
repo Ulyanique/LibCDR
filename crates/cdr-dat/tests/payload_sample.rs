@@ -2,7 +2,8 @@ use cdr_container::Archive;
 use cdr_dat::{
     DecodedPayload, FillColor, LodaGeometry, LodaObjectKind, RiffFile, StreamBuffers, TxsmEncoding,
     decode_bbox, decode_fild, decode_font, decode_indirected_chunks, decode_loda, decode_outl,
-    decode_stlt, decode_trfd, decode_txsm, parse_data_file_list,
+    decode_spnd_record, decode_stlt, decode_trfd, decode_txsm, decode_txtj,
+    parse_data_file_list,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -530,6 +531,45 @@ fn loda_embed_cmyk100_fill() {
     );
     if let Some(size) = loda.geometry.as_ref().and_then(|g| g.rect_size_mm()) {
         assert!((size.0 - 50.0).abs() < 1.0 || (size.0 - 100.0).abs() < 1.0, "{size:?}");
+    }
+}
+
+#[test]
+fn spnd_immediate_and_txtj_table_on_text_samples() {
+    for name in ["re19_text_hello_only.cdr", "re20_text_size_diff.cdr"] {
+        let path = re_cdr(name);
+        if !path.exists() {
+            return;
+        }
+        let mut archive = Archive::open(&path).unwrap();
+        let (root, list, owned, _) = load_streams(&mut archive);
+        let page = owned.get("page1.dat").unwrap();
+        let riff = RiffFile::parse(&root).unwrap();
+        let inds = riff.indirections_with_list(&root, &list).unwrap();
+
+        let spnd = inds
+            .iter()
+            .find(|i| i.chunk_id.trim() == "spnd")
+            .expect("spnd");
+        let spnd_p = decode_spnd_record(&spnd.record).unwrap();
+        assert_eq!(spnd_p.value, 1, "{name}");
+        assert_eq!(spnd_p.declared_size, 4, "{name}");
+
+        let txtj = inds
+            .iter()
+            .find(|i| i.chunk_id.trim() == "txtj")
+            .expect("txtj");
+        let txtj_p = decode_txtj(
+            &page[txtj.record.offset as usize
+                ..txtj.record.offset as usize + txtj.record.size as usize],
+        )
+        .unwrap();
+        assert_eq!(txtj_p.field, 81, "{name}");
+        assert!(
+            txtj_p.code_unit_count() >= 200,
+            "{name}: expected large code-unit table, got {}",
+            txtj_p.code_unit_count()
+        );
     }
 }
 

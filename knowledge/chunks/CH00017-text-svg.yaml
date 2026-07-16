@@ -18,6 +18,7 @@ fields:
     note: '"font":"Arial" in loda/txsm JSON; fallback first font table record'
 notes: |
   re19 Hello 12pt Arial; re20 Hello 36pt. stlt lives under /doc/stlt (not under obj).
-  Object.text = TextContent { content, font_size_pt, font_family }.
+  Object.text = TextContent { content, font_size_pt, font_family, spnd, txtj_* }.
   SVG: g[trfd] > text[scale(1 -1)] to undo page Y-flip.
-  Decoders: cdr_dat::decode_txsm / decode_stlt / extract_embedded_font_family.
+  Decoders: cdr_dat::decode_txsm / decode_stlt / decode_spnd_record / decode_txtj
+  / extract_embedded_font_family. See CH00021 for txtj/spnd.

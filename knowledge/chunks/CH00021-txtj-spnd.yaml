@@ -1,0 +1,29 @@
+id: CH00021
+title: txtj table + immediate spnd on text objects
+fourcc: txtj
+confidence: Hypothesis
+status: observed
+samples:
+  - re19_text_hello_only.cdr
+  - re20_text_size_diff.cdr
+  - re09_text_cyrillic.cdr
+fields:
+  - name: spnd.value
+    type: u32
+    note: "Immediate descriptor offset; 1 on current artistic-text samples"
+  - name: spnd.size
+    type: u32
+    note: "Declared size=4 (immediate, no stream slice)"
+  - name: txtj.header
+    type: u32
+    note: "Varies per document (hash / id?)"
+  - name: txtj.field
+    type: u32
+    note: "81 (0x51) on current samples"
+  - name: txtj.code_units
+    type: utf16le[]
+    note: "Punctuation/class inventory — NOT the story string (see txsm / CH00012)"
+notes: |
+  Correlated with has_font_family in learn (CH00020).
+  Decoders: cdr_dat::decode_spnd_record / decode_txtj.
+  Document Graph: TextContent.spnd / txtj_field / txtj_code_unit_count.

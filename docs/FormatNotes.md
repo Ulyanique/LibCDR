@@ -67,7 +67,8 @@ Content pages are selected by size-16 vote for `pageN.dat` (master skipped).
 
 Unknown leaf chunks (`flgs`, `spid`, `obbx`, `ftil`, …) are preserved on
 `Page` / `Layer` / `Object.unknown` (`UnknownProperty`); typed fields skip
-`bbox` / `trfd` / `loda` / `txsm` / `stlt` on objects (see CH00019).
+`bbox` / `trfd` / `loda` / `txsm` / `stlt` / `spnd` / `txtj` on objects
+(see CH00019 / CH00021).
 
 Many leaf chunks declare `size=16` — **Verified** as
 `(stream_id, size, offset, reserved)` descriptors.
@@ -189,6 +190,19 @@ Text objects use `loda type=4` + sibling `txsm` (`re19`).
 Document Graph: `Object.text` (`content` + `font_size_pt` from doc-level `stlt`
 + `font_family` from `"font":"…"` in `loda`/`txsm`, fallback first `font` table);
 SVG preview: `<text>` with `scale(1 -1)` counter-flip inside the Y-up group.
+
+### Text `spnd` / `txtj` — Hypothesis
+
+Artistic text objects also carry:
+
+- **`spnd`** — immediate size-16 (`stream_id=0xFFFFFFFF`, `size=4`, value `1`
+  on `re19`/`re20`/`re09`). Likely a style / spread index.
+- **`txtj`** — page-stream blob: `u32 header` + `u32 field` (81) + UTF-16LE
+  code-unit table (~260 units). Not the story string (`txsm` still holds
+  `Hello` / `Привет`); looks like a punctuation / class inventory.
+
+Document Graph: `TextContent.spnd` / `txtj_field` / `txtj_code_unit_count`
+(see CH00021).
 
 ### Fill in object `loda` — Likely
 

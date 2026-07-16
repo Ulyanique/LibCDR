@@ -255,6 +255,13 @@ fn text_object_exposes_hello() {
     assert_eq!(tc.content, "Hello");
     assert!((tc.font_size_pt.unwrap() - 12.0).abs() < 1e-3);
     assert_eq!(tc.font_family.as_deref(), Some("Arial"));
+    assert_eq!(tc.spnd, Some(1));
+    assert_eq!(tc.txtj_field, Some(81));
+    assert!(tc.txtj_code_unit_count.unwrap_or(0) >= 200);
+    assert!(
+        !text.unknown.iter().any(|u| matches!(u.key.as_str(), "spnd" | "txtj")),
+        "spnd/txtj should be consumed into TextContent"
+    );
 }
 
 #[test]

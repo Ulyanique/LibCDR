@@ -216,6 +216,12 @@ pub struct TextContent {
     pub font_size_pt: Option<f64>,
     /// Font family when known (optional; preview may default).
     pub font_family: Option<String>,
+    /// Immediate `spnd` value (**Hypothesis**: style / spread index).
+    pub spnd: Option<u32>,
+    /// Second `u32` from `txtj` (81 on current artistic-text samples).
+    pub txtj_field: Option<u32>,
+    /// Number of UTF-16 code units in the `txtj` table (not the story string).
+    pub txtj_code_unit_count: Option<u32>,
 }
 
 impl TextContent {
