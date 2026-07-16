@@ -11,6 +11,7 @@ members = [
     "crates/cdr-export-svg",
     "crates/cdr-diff",
     "crates/cdr-research",
+    "crates/cdr-ffi",
     "apps/cdr",
     "apps/cdr-lab",
     "apps/cdr-view",
@@ -26,6 +27,7 @@ default-members = [
     "crates/cdr-export-svg",
     "crates/cdr-diff",
     "crates/cdr-research",
+    "crates/cdr-ffi",
     "apps/cdr",
     "apps/cdr-lab",
     "apps/cdr-view",
@@ -53,6 +55,7 @@ cdr-export-json = { path = "crates/cdr-export-json", version = "0.1.0" }
 cdr-export-svg = { path = "crates/cdr-export-svg", version = "0.1.0" }
 cdr-diff = { path = "crates/cdr-diff", version = "0.1.0" }
 cdr-research = { path = "crates/cdr-research", version = "0.1.0" }
+cdr-ffi = { path = "crates/cdr-ffi", version = "0.1.0" }
 
 anyhow = "1"
 camino = { version = "1", features = ["serde1"] }

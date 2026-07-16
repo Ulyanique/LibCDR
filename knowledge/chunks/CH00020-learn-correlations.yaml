@@ -1,0 +1,20 @@
+id: CH00020
+name: Learn chunk↔feature correlations
+fourcc: null
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 75
+observed_in: 46
+fields:
+  - name: features
+    type: document_graph
+    note: "has_text, has_group, has_font_family, has_rotation, …"
+  - name: symbols
+    type: string
+    note: "chunk:FourCC or form:LIST-type"
+notes: |
+  cdr-lab learn computes precision/recall/lift for feature ↔ chunk/form.
+  Observed (samples/): has_group ↔ form:grp (lift≈15);
+  has_font_family ↔ chunk:txsm/font/txtj/spnd (lift≈7.7).
+  `txtj` / `spnd` are candidates for next text RE (Hypothesis).

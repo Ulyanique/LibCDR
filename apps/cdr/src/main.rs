@@ -5,7 +5,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
-use cdr_container::{Archive, EntryKind, UnpackOptions, detect_entry_kind};
+use cdr_container::{
+    Archive, EntryKind, PackOptions, UnpackOptions, default_rewrite_destination, detect_entry_kind,
+    pack_directory, rewrite_archive,
+};
 use cdr_dat::{
     DecodedPayload, FillColor, HexDumpOptions, LodaGeometry, LodaObjectKind, RiffFile,
     StreamBuffers, decode_indirected_chunks, hex_dump, parse_data_file_list,
@@ -60,6 +63,22 @@ enum Commands {
         /// Destination directory (default: `<file>.unpacked`).
         #[arg(short, long)]
         out: Option<PathBuf>,
+    },
+    /// Rewrite a `.cdr` ZIP (payload round-trip; foundation for future edit/write).
+    Rewrite {
+        /// Source `.cdr` file.
+        file: PathBuf,
+        /// Output path (default: `<file>.rewritten.cdr`).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Pack an unpacked directory tree into a `.cdr` ZIP/ZCF archive.
+    Pack {
+        /// Directory containing `mimetype` and archive entries.
+        dir: PathBuf,
+        /// Output `.cdr` path.
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Dump archive info as JSON (or Document Graph with `--document`).
     Dump {
@@ -154,6 +173,8 @@ fn main() -> Result<()> {
         Commands::Info { file, json } => cmd_info(file, json),
         Commands::Tree { file, json, out } => cmd_tree(file, json, out),
         Commands::Unpack { file, out } => cmd_unpack(file, out),
+        Commands::Rewrite { file, out } => cmd_rewrite(file, out),
+        Commands::Pack { dir, out } => cmd_pack(dir, out),
         Commands::Dump {
             file,
             document,
@@ -393,6 +414,27 @@ fn cmd_tree(file: PathBuf, json: bool, out: Option<PathBuf>) -> Result<()> {
     } else {
         print!("{text}");
     }
+    Ok(())
+}
+
+fn cmd_rewrite(file: PathBuf, out: Option<PathBuf>) -> Result<()> {
+    let destination = out.unwrap_or_else(|| default_rewrite_destination(&file));
+    let report = rewrite_archive(&file, &destination)
+        .with_context(|| format!("rewrite {}", file.display()))?;
+    println!(
+        "wrote {}  ({} entries, mimetype stored+first)",
+        report.output, report.entries_written
+    );
+    Ok(())
+}
+
+fn cmd_pack(dir: PathBuf, out: PathBuf) -> Result<()> {
+    let report = pack_directory(&dir, &out, &PackOptions::default())
+        .with_context(|| format!("pack {}", dir.display()))?;
+    println!(
+        "wrote {}  ({} entries)",
+        report.output, report.entries_written
+    );
     Ok(())
 }
 

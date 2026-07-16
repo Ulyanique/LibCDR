@@ -318,6 +318,7 @@ fn build_pages(
                 spreads: Vec::new(),
                 data_path,
                 preview_path: Some(rf.full_path.clone()),
+                unknown: Vec::new(),
             });
         }
     }
@@ -345,6 +346,7 @@ fn build_pages(
                 spreads: Vec::new(),
                 data_path: Some(entry.path),
                 preview_path: None,
+                unknown: Vec::new(),
             });
         }
     }
@@ -360,6 +362,7 @@ fn build_pages(
             spreads: Vec::new(),
             data_path: None,
             preview_path: None,
+            unknown: Vec::new(),
         });
     }
 
@@ -379,6 +382,7 @@ fn default_layers(metadata: &Option<DocumentMetadata>) -> Vec<Layer> {
             visible: Some(true),
             locked: Some(false),
             objects: Vec::new(),
+            unknown: Vec::new(),
         })
         .collect()
 }

@@ -1,6 +1,7 @@
 //! Layers.
 
 use crate::object::Object;
+use crate::unknown_prop::UnknownProperty;
 use cdr_core::LayerId;
 use serde::{Deserialize, Serialize};
 
@@ -17,4 +18,7 @@ pub struct Layer {
     pub locked: Option<bool>,
     /// Objects directly on this layer.
     pub objects: Vec<Object>,
+    /// Preserved unknown layer-level chunks (`flgs`, layer `loda` extras, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<UnknownProperty>,
 }

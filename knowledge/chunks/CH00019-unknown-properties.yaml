@@ -1,0 +1,21 @@
+id: CH00019
+name: Unknown property preservation on Document Graph
+fourcc: null
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 80
+observed_in: 25
+fields:
+  - name: key
+    type: fourcc
+    note: "Leaf chunk id not lowered into a typed field"
+  - name: path
+    type: string
+    note: "Relative path under page/layer/obj (e.g. lgob/ftil)"
+notes: |
+  Object consumed FourCCs: bbox, trfd, loda, txsm, stlt.
+  Remaining leaves (flgs, spid, obbx, usdn, ftil, …) → Object.unknown.
+  Page/Layer keep all direct leaves (no typed mapping yet).
+  Groups skip nested obj/grp; children carry their own unknown lists.
+  Payload capped at 256 bytes in JSON; size field retains full length.

@@ -38,6 +38,9 @@ jobs:
       - name: Build
         run: cargo build --workspace
 
+      - name: Build FFI (cdylib)
+        run: cargo build -p cdr-ffi
+
       - name: Test
         run: cargo test --workspace
 
@@ -51,4 +54,17 @@ jobs:
             cargo run -p cdr -- preview samples/test.cdr --list
           else
             echo "No samples/test.cdr in CI checkout; skipping smoke"
+          fi
+
+      - name: FFI Python smoke
+        shell: bash
+        run: |
+          SAMPLE=""
+          if [ -f samples/re02_rect.cdr ]; then SAMPLE=samples/re02_rect.cdr
+          elif [ -f samples/test.cdr ]; then SAMPLE=samples/test.cdr
+          fi
+          if [ -n "$SAMPLE" ]; then
+            python bindings/python/example_info.py "$SAMPLE"
+          else
+            echo "No sample CDR for FFI smoke; skipping"
           fi

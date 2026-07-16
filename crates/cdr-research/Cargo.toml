@@ -15,6 +15,7 @@ cdr-container = { workspace = true }
 cdr-core = { workspace = true }
 cdr-dat = { workspace = true }
 cdr-diff = { workspace = true }
+cdr-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

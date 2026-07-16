@@ -231,7 +231,24 @@ fn main() -> Result<()> {
                 println!("mimetypes: {:?}", report.mimetypes);
                 println!("riff forms: {:?}", report.riff_forms);
                 println!("unique chunk ids: {}", report.chunk_ids.len());
+                println!("unique form types: {}", report.form_types.len());
+                println!("features: {}", report.features.len());
+                println!("correlations: {}", report.correlations.len());
                 println!("unique entry paths: {}", report.entry_paths.len());
+                if !report.correlations.is_empty() {
+                    println!("\ntop correlations:");
+                    for c in report.correlations.iter().take(12) {
+                        println!(
+                            "  {} ↔ {}  lift={:.2}  prec={:.0}%  both={}/{}",
+                            c.feature,
+                            c.symbol,
+                            c.lift,
+                            c.precision * 100.0,
+                            c.both,
+                            c.feature_docs
+                        );
+                    }
+                }
                 println!();
                 println!("{}", report.format_notes_markdown);
             }

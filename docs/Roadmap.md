@@ -38,6 +38,14 @@ open(CDR) → Document → write(CDR′)
 Prefer **byte-identical** or **Corel-indistinguishable** round-trips over
 feature checklists. SVG/PDF/web editor are explicitly deferred until Level 4.
 
+## Phase 0+ — Language bindings
+
+- [x] `cdr-ffi` cdylib/staticlib + `include/cdr.h`
+- [x] Open / summary / JSON / SVG / archive rewrite via C ABI
+- [x] Python ctypes smoke example
+- [ ] Packaged PyPI / npm / NuGet wrappers
+- [ ] cbindgen in CI (optional; header is hand-maintained for now)
+
 ## Near-term library track
 
 | Piece | Role |
@@ -45,7 +53,7 @@ feature checklists. SVG/PDF/web editor are explicitly deferred until Level 4.
 | `cdr-format` | Shared enums / FourCC / flags (meaning layer) |
 | split `cdr-dat-*` | reader / scanner / decoder / writer |
 | `cdr-version` | `VersionAdapter` per Corel generation |
-| `cdr-ffi` | C ABI → Python / Go / Node / C# / … |
+| `cdr-ffi` | C ABI → Python / Go / Node / C# / … (**scaffolded**) |
 | richer Document Graph | Spread → Group → Node → Geometry (read path) |
 | Research SQLite DB | corpus-wide chunk statistics |
 | `cargo fuzz` / criterion | robustness & performance |
@@ -60,14 +68,14 @@ is `plugins/cdr` beside SVG/PDF/AI. **Do not restructure the repo for this yet.*
 - [x] `Spread` placeholder on pages (API stability)
 - [x] Map layers/objects from `LIST page/gobj/layr/grp/obj` (`enrich_from_root`)
 - [x] Bounding boxes / transforms from `bbox` / `trfd` (Likely)
-- [ ] Preserve unknown properties on every node
+- [x] Preserve unknown properties on every node
 - [x] Sample tests: group children, text `Hello`, enrich opt-out
 
 ## Phase 4 — Research platform
 
 - [x] Event log API
 - [x] `knowledge/` YAML notes
-- [ ] Richer `learn` clustering (chunk ↔ feature correlation)
+- [x] Richer `learn` clustering (chunk ↔ feature correlation)
 - [ ] Auto-PR notes into `FormatNotes.md` (human review gate)
 - [ ] GUI explorer shows event log timeline
 
@@ -75,7 +83,8 @@ is `plugins/cdr` beside SVG/PDF/AI. **Do not restructure the repo for this yet.*
 
 - [x] SVG preview export (`cdr export-svg`) from Document Graph
 - [ ] PDF export
-- [ ] Lossless rewrite of unknown regions
+- [x] Container rewrite / pack (`cdr rewrite`, `cdr pack`) — ZIP payload round-trip
+- [ ] Lossless rewrite of unknown regions (DAT / Document Graph writer)
 - [ ] Partial write / edit API
 - [ ] Preflight rules for print shops
 

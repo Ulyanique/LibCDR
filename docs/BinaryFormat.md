@@ -16,6 +16,9 @@ Observed in all current `samples/*.cdr`.
 
 Standard ZIP local headers (`PK\x03\x04`). `mimetype` stored first (often uncompressed).
 
+Writer (`cdr rewrite` / `cdr pack`): keeps entry payloads; forces `mimetype` first +
+`CompressionMethod::Stored`. ZIP framing (timestamps / deflate bytes) may differ.
+
 ### `content/dataFileList.dat` — Verified
 
 Newline-separated list of basenames under `content/data/`:

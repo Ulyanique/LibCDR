@@ -48,16 +48,26 @@ It is: open → save → Corel does not notice (ideally byte-identical).
 2. **No CorelDRAW runtime.** Pure open implementation.
 3. **Unknown bytes survive.** Never drop unrecognized data; label confidence.
 4. **Round-trip over pretty exports.** Lossless CDR↔Document↔CDR before SVG toys.
-5. **C ABI next.** Rust API → `cdr-ffi` → Python / Go / Node / C# / …  
+5. **C ABI for every language.** Rust API → `cdr-ffi` → Python / Go / Node / C# / …  
 6. **CLI is thin.** `cdr` / `cdr-lab` only call the library.
 
 ## Status today
 
-**Phase 1–2:** ZCF/ZIP container, XML sidecars, RIFF tools, Document Graph stubs,
-research lab, inspector UI (research aid only).
+**Phase 1–2 + container write + FFI scaffold:** ZCF/ZIP container (read/rewrite/pack),
+XML sidecars, RIFF tools, Document Graph enrichment, research lab, `cdr-ffi` C ABI.
 
-Object decoding and write-back are **not** done yet. Speculative parsing is never
-marked Verified.
+Object decoding is partial; Document Graph → CDR writer is **not** done yet.
+Speculative parsing is never marked Verified.
+
+### Language bindings
+
+```bash
+cargo build -p cdr-ffi --release
+# header: include/cdr.h
+python bindings/python/example_info.py samples/re02_rect.cdr
+```
+
+See [docs/Ffi.md](docs/Ffi.md).
 
 ## Quick start (Windows)
 

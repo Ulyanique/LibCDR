@@ -9,6 +9,6 @@ mod report;
 mod scan;
 
 pub use events::{EventKind, EventLog, ResearchEvent, events_for_buffer};
-pub use learn::{LearnReport, learn_directory};
+pub use learn::{ChunkStat, FeatureCorrelation, LearnReport, SizeStats, learn_directory};
 pub use report::ResearchReport;
 pub use scan::{ScanOptions, ScanReport, scan_bytes, scan_dat_file};

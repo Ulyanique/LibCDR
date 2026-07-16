@@ -5,6 +5,9 @@
 //!
 //! This crate intentionally treats the document as an **archive of resources**,
 //! not as a decoded drawing.
+//!
+//! Writing starts at the container layer: [`rewrite_archive`] / [`pack_directory`]
+//! round-trip ZIP payloads (foundation for a future Document Graph writer).
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -13,6 +16,7 @@ mod archive;
 mod entry;
 mod filetype;
 mod mimetype;
+mod pack;
 mod tree;
 mod unpack;
 
@@ -20,5 +24,8 @@ pub use archive::{Archive, ArchiveInfo, ArchiveStatistics, ClassifiedEntry};
 pub use entry::ArchiveEntry;
 pub use filetype::{EntryKind, detect_entry_kind};
 pub use mimetype::{EXPECTED_MIMETYPES, MimeType};
+pub use pack::{
+    PackOptions, PackReport, default_rewrite_destination, pack_directory, rewrite_archive,
+};
 pub use tree::{ArchiveTree, TreeNode};
 pub use unpack::UnpackOptions;

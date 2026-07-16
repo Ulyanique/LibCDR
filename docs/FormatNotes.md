@@ -65,6 +65,10 @@ RIFF CDRT
 Content pages are selected by size-16 vote for `pageN.dat` (master skipped).
 `re25`: page1 empty, rectangle on page2 — SVG: `cdr export-svg --page 2`.
 
+Unknown leaf chunks (`flgs`, `spid`, `obbx`, `ftil`, …) are preserved on
+`Page` / `Layer` / `Object.unknown` (`UnknownProperty`); typed fields skip
+`bbox` / `trfd` / `loda` / `txsm` / `stlt` on objects (see CH00019).
+
 Many leaf chunks declare `size=16` — **Verified** as
 `(stream_id, size, offset, reserved)` descriptors.
 

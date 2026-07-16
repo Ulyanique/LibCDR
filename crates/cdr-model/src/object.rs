@@ -2,7 +2,8 @@
 
 use crate::geometry::{BoundingBox, CmykColor, ShapeGeometry, Stroke, TextContent, Transform};
 use crate::style::StyleRef;
-use cdr_core::{ObjectId, UnknownBytes};
+use crate::unknown_prop::UnknownProperty;
+use cdr_core::ObjectId;
 use serde::{Deserialize, Serialize};
 
 /// High-level object classification.
@@ -48,8 +49,9 @@ pub struct Object {
     pub style: Option<StyleRef>,
     /// Child objects for groups.
     pub children: Vec<Object>,
-    /// Preserved unknown properties / payloads.
-    pub unknown: Vec<UnknownBytes>,
+    /// Preserved unknown properties / payloads (not yet typed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<UnknownProperty>,
     /// Optional source chunk FourCC that produced this object.
     pub source_chunk: Option<String>,
 }

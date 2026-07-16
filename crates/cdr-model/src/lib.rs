@@ -29,6 +29,7 @@ mod page;
 mod resource;
 mod spread;
 mod style;
+mod unknown_prop;
 
 pub use document::{Document, DocumentOpenOptions};
 pub use enrich::{enrich_from_root, parse_list_bytes};
@@ -42,3 +43,4 @@ pub use page::Page;
 pub use resource::{Resource, ResourceKind};
 pub use spread::Spread;
 pub use style::StyleRef;
+pub use unknown_prop::UnknownProperty;

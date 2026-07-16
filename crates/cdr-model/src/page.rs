@@ -3,6 +3,7 @@
 use crate::geometry::BoundingBox;
 use crate::layer::Layer;
 use crate::spread::Spread;
+use crate::unknown_prop::UnknownProperty;
 use cdr_core::PageId;
 use serde::{Deserialize, Serialize};
 
@@ -26,4 +27,7 @@ pub struct Page {
     pub data_path: Option<String>,
     /// Preview image path inside the archive, if any.
     pub preview_path: Option<String>,
+    /// Preserved unknown page-level chunks (`flgs`, `spid`, `obbx`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<UnknownProperty>,
 }

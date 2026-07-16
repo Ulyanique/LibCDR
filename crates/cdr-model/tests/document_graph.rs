@@ -11,6 +11,44 @@ fn sample(name: &str) -> PathBuf {
 }
 
 #[test]
+fn object_preserves_unknown_properties() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    let keys: Vec<&str> = shape.unknown.iter().map(|u| u.key.as_str()).collect();
+    assert!(keys.contains(&"spid"), "keys={keys:?}");
+    assert!(keys.contains(&"flgs"), "keys={keys:?}");
+    assert!(keys.contains(&"obbx"), "keys={keys:?}");
+    assert!(keys.contains(&"ftil") || keys.iter().any(|k| k.contains("ftil")), "keys={keys:?}");
+    // Typed fields must not be duplicated into unknown.
+    assert!(!keys.contains(&"bbox"), "keys={keys:?}");
+    assert!(!keys.contains(&"trfd"), "keys={keys:?}");
+    assert!(!keys.contains(&"loda"), "keys={keys:?}");
+    assert!(shape.unknown.iter().all(|u| u.size > 0));
+}
+
+#[test]
+fn page_preserves_unknown_leaves() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let page = doc.pages.first().expect("page");
+    let keys: Vec<&str> = page.unknown.iter().map(|u| u.key.as_str()).collect();
+    assert!(keys.contains(&"flgs") || keys.contains(&"spid"), "keys={keys:?}");
+}
+
+#[test]
 fn opens_document_graph() {
     let path = sample("re02_rect.cdr");
     if !path.exists() {

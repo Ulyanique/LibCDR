@@ -27,6 +27,9 @@ cargo run -p cdr-lab -- floats file.cdr:content/data/page1.dat
 cargo run -p cdr-lab -- matrices file.cdr:content/data/page1.dat
 cargo run -p cdr-lab -- compare a.cdr b.cdr
 cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
+
+`learn` extracts Document Graph features (`has_text`, `has_group`, …) and
+reports chunk/form ↔ feature correlations (precision / recall / lift).
 ```
 
 ## Differential method (recommended)

@@ -10,13 +10,13 @@ Slogan: *Modern Rust toolkit for reading, analyzing, editing and understanding C
 ## Layering
 
 ```text
-apps/cdr, apps/cdr-lab
-        ↓
-cdr-model / cdr-research / cdr-export-* / cdr-diff / cdr-preview
-        ↓
-cdr-container   cdr-xml   cdr-dat
-        ↓
-cdr-core
+Python / Go / Node / C# / …     apps/cdr, cdr-lab, cdr-view
+        ↓  C ABI                          ↓
+     cdr-ffi ──────────────────→ cdr-model / export-* / research / …
+                                        ↓
+                              cdr-container   cdr-xml   cdr-dat
+                                        ↓
+                                     cdr-core
 ```
 
 ### Rules
@@ -26,6 +26,17 @@ cdr-core
 3. **No speculative decoding presented as fact.**
 4. **Unknown bytes are first-class data.**
 5. **Document Graph is the interchange core** — exporters never talk to ZIP/RIFF directly when avoidable.
+
+## Write path (staged)
+
+```text
+1. Container rewrite / pack     ← cdr-container (done: payload round-trip)
+2. DAT / unknown passthrough    ← preserve undecoded regions
+3. Document Graph → CDR writer  ← edit / merge pages / batch
+4. Importers (SVG/PDF/…) → Graph → CDR
+```
+
+CLI today: `cdr rewrite in.cdr -o out.cdr`, `cdr pack <dir> -o out.cdr`.
 
 ## Document Graph
 

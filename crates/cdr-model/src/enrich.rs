@@ -22,13 +22,20 @@ use crate::geometry::{
 use crate::layer::Layer;
 use crate::object::{Object, ObjectKind};
 use crate::page::Page;
-use cdr_core::{LayerId, ObjectId};
+use crate::unknown_prop::UnknownProperty;
+use cdr_core::{LayerId, ObjectId, UnknownBytes};
 use cdr_dat::{
     Chunk, FillColor, LodaGeometry, LodaObjectKind, RiffFile, StreamBuffers, decode_bbox,
     decode_font, decode_loda, decode_stlt, decode_trfd, decode_txsm, extract_embedded_font_family,
     parse_data_file_list, path_commands, slice_stream,
 };
 use std::collections::BTreeMap;
+
+/// Object-level FourCCs already lowered into typed fields.
+const OBJECT_CONSUMED: &[&str] = &["bbox", "trfd", "loda", "txsm", "stlt"];
+
+/// Max resolved payload bytes kept on an [`UnknownProperty`] (full `size` is retained).
+const UNKNOWN_PAYLOAD_CAP: usize = 256;
 
 /// Enrich page layers/objects from `content/root.dat` + data streams.
 pub fn enrich_from_root(
@@ -61,6 +68,9 @@ pub fn enrich_from_root(
         }) else {
             continue;
         };
+
+        // Page leaves are not yet mapped to typed `Page` fields.
+        page.unknown = collect_unknown_props(page_chunk, data_file_list, &streams, true, &[]);
 
         let mut next_layer = 1u64;
         let mut next_object = 1u64;
@@ -109,6 +119,8 @@ pub fn enrich_from_root(
                 visible: Some(true),
                 locked: Some(false),
                 objects,
+                // Layer name is best-effort; keep raw layer chunks for round-trip.
+                unknown: collect_unknown_props(layr, data_file_list, &streams, true, &[]),
             });
             next_layer += 1;
         }
@@ -267,7 +279,7 @@ fn lower_node(
                 text: None,
                 style: None,
                 children,
-                unknown: Vec::new(),
+                unknown: collect_unknown_props(chunk, list, streams, true, OBJECT_CONSUMED),
                 source_chunk: Some("grp".into()),
             })
         }
@@ -288,7 +300,7 @@ fn lower_node(
                 text: props.text,
                 style: None,
                 children: Vec::new(),
-                unknown: Vec::new(),
+                unknown: collect_unknown_props(chunk, list, streams, true, OBJECT_CONSUMED),
                 source_chunk: Some("obj".into()),
             })
         }
@@ -460,6 +472,122 @@ fn to_shape_geometry(geom: &LodaGeometry) -> Option<ShapeGeometry> {
             ry: f64::from(b.abs()),
         }),
         LodaGeometry::Unknown { .. } => None,
+    }
+}
+
+/// Collect leaf chunks that are not represented by typed fields.
+///
+/// When `skip_nested_drawables` is set, nested `LIST obj` / `LIST grp` are
+/// skipped (they become their own graph nodes).
+fn collect_unknown_props(
+    chunk: &Chunk,
+    list: &[String],
+    streams: &StreamBuffers<'_>,
+    skip_nested_drawables: bool,
+    consumed: &[&str],
+) -> Vec<UnknownProperty> {
+    let mut out = Vec::new();
+    collect_unknown_into(
+        chunk,
+        list,
+        streams,
+        "",
+        skip_nested_drawables,
+        consumed,
+        &mut out,
+    );
+    out
+}
+
+fn collect_unknown_into(
+    chunk: &Chunk,
+    list: &[String],
+    streams: &StreamBuffers<'_>,
+    path_prefix: &str,
+    skip_nested_drawables: bool,
+    consumed: &[&str],
+    out: &mut Vec<UnknownProperty>,
+) {
+    for child in &chunk.children {
+        if child.id == "LIST" {
+            let form = child.form_type.as_deref().map(str::trim).unwrap_or("");
+            if skip_nested_drawables && matches!(form, "obj" | "grp" | "gobj" | "layr") {
+                continue;
+            }
+            let next = if path_prefix.is_empty() {
+                form.to_owned()
+            } else {
+                format!("{path_prefix}/{form}")
+            };
+            collect_unknown_into(child, list, streams, &next, false, consumed, out);
+            continue;
+        }
+
+        let key = child.id.trim().to_owned();
+        if key.is_empty() || consumed.contains(&key.as_str()) {
+            continue;
+        }
+        let path = if path_prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{path_prefix}/{key}")
+        };
+        out.push(property_from_chunk(child, &key, &path, list, streams));
+    }
+}
+
+fn property_from_chunk(
+    chunk: &Chunk,
+    key: &str,
+    path: &str,
+    list: &[String],
+    streams: &StreamBuffers<'_>,
+) -> UnknownProperty {
+    if let Some(ind) = chunk.indirection.as_ref() {
+        let stream = list.get(ind.stream_id as usize).cloned();
+        let resolved = slice_ind(chunk, list, streams);
+        let (data, size) = match resolved {
+            Some(bytes) => {
+                let size = bytes.len() as u64;
+                let capped = bytes.len().min(UNKNOWN_PAYLOAD_CAP);
+                (bytes[..capped].to_vec(), size)
+            }
+            None => {
+                // Keep the 16-byte descriptor when the stream slice is unavailable.
+                let size = u64::from(ind.size.max(16));
+                (Vec::new(), size)
+            }
+        };
+        let label = match (&stream, ind.offset) {
+            (Some(s), off) => format!("UNKNOWN_{key}@{s}+0x{off:X}_len{size}"),
+            (None, off) => format!("UNKNOWN_{key}@0x{off:X}_len{size}"),
+        };
+        return UnknownProperty {
+            key: key.to_owned(),
+            path: path.to_owned(),
+            stream,
+            offset: Some(u64::from(ind.offset)),
+            size,
+            bytes: UnknownBytes {
+                label,
+                offset: Some(u64::from(ind.offset)),
+                data,
+            },
+        };
+    }
+
+    // Immediate / non-indirected leaf: preserve declared size only (no payload copy here).
+    UnknownProperty {
+        key: key.to_owned(),
+        path: path.to_owned(),
+        stream: None,
+        offset: Some(chunk.data_offset),
+        size: chunk.data_len,
+        bytes: UnknownBytes {
+            label: format!("UNKNOWN_{key}@0x{:X}_len{}", chunk.data_offset, chunk.data_len),
+            offset: Some(chunk.data_offset),
+            data: Vec::new(),
+        },
     }
 }
 
