@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/cdr-codegen",
     "crates/cdr-core",
     "crates/cdr-container",
     "crates/cdr-xml",
@@ -17,6 +18,7 @@ members = [
     "apps/cdr-view",
 ]
 default-members = [
+    "crates/cdr-codegen",
     "crates/cdr-core",
     "crates/cdr-container",
     "crates/cdr-xml",

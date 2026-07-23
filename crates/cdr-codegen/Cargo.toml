@@ -1,0 +1,16 @@
+[package]
+name = "cdr-codegen"
+version = "0.1.0"
+edition = "2024"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Build-time code generator for CDR binary chunks from declarative YAML schemas"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_yaml = "0.9"
+quote = "1.0"
+proc-macro2 = "1.0"
+syn = { version = "2.0", features = ["full", "extra-traits"] }
