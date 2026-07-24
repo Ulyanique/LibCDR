@@ -1,10 +1,7 @@
-//! Build-time code generator for CDR binary chunks from declarative YAML schemas.
-
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use serde::{Deserialize, Serialize};
 
-/// Represents a declarative chunk schema from YAML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkSchema {
     pub name: String,
@@ -33,15 +30,108 @@ pub enum FieldType {
     Guid,
     Indirection,
     Bitfield,
-    /// An array of bytes of given length
     Bytes(usize),
 }
 
-/// Generates Rust code for decoding a chunk.
 pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
-    let _name = &schema.name;
-    // Basic scaffold for code generation
+    let struct_name = format_ident!("{}Payload", title_case(&schema.name));
+
+    let mut fields_def = Vec::new();
+    let mut decode_stmts = Vec::new();
+    let mut encode_stmts = Vec::new();
+    let mut field_names = Vec::new();
+    let mut offset = 0usize;
+
+    for field in &schema.fields {
+        let field_name = format_ident!("{}", field.name);
+        field_names.push(field_name.clone());
+
+        let (rust_type, size, decode_expr, encode_expr) = match field.field_type {
+            FieldType::I32 => (
+                quote! { i32 },
+                4,
+                quote! { i32::from_le_bytes(bytes[#offset..#offset+4].try_into().unwrap_or([0; 4])) },
+                quote! { out[#offset..#offset+4].copy_from_slice(&self.#field_name.to_le_bytes()); }
+            ),
+            FieldType::U32 => (
+                quote! { u32 },
+                4,
+                quote! { u32::from_le_bytes(bytes[#offset..#offset+4].try_into().unwrap_or([0; 4])) },
+                quote! { out[#offset..#offset+4].copy_from_slice(&self.#field_name.to_le_bytes()); }
+            ),
+            _ => unimplemented!("FieldType not yet implemented in code generator"),
+        };
+
+        let doc = match &field.description {
+            Some(d) => quote! { #[doc = #d] },
+            None => quote! {},
+        };
+
+        fields_def.push(quote! {
+            #doc
+            pub #field_name: #rust_type
+        });
+
+        decode_stmts.push(quote! {
+            let #field_name = #decode_expr;
+        });
+
+        encode_stmts.push(encode_expr);
+
+        offset += size;
+    }
+
+    let struct_doc = match &schema.description {
+        Some(d) => quote! { #[doc = #d] },
+        None => quote! {},
+    };
+
+    let total_size = offset;
+    let encode_size = offset;
+    let chunk_name = &schema.name;
+
     quote! {
-        // Implementation will go here
+        #struct_doc
+        #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+        pub struct #struct_name {
+            #( #fields_def, )*
+            /// Entire original payload.
+            pub raw: cdr_core::UnknownBytes,
+        }
+
+        pub fn decode(bytes: &[u8]) -> cdr_core::Result<#struct_name> {
+            if bytes.len() != #total_size {
+                return Err(cdr_core::Error::binary(
+                    0,
+                    format!("{} payload must be {} bytes, got {}", #chunk_name, #total_size, bytes.len()),
+                ));
+            }
+
+            #( #decode_stmts )*
+
+            Ok(#struct_name {
+                #( #field_names, )*
+                raw: cdr_core::UnknownBytes::at(0, bytes.to_vec()),
+            })
+        }
+
+
+        impl #struct_name {
+            #[doc = "Encodes the payload into bytes."]
+            pub fn encode(&self) -> [u8; #encode_size] {
+                let mut out = [0u8; #encode_size];
+                #( #encode_stmts )*
+                out
+            }
+        }
+
+    }
+}
+
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
     }
 }
