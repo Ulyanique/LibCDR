@@ -1,0 +1,30 @@
+name: trfd
+description: Transform descriptor payload (96 bytes)
+fields:
+  - name: declared_size
+    field_type: u32
+    description: Declared size (usually 96)
+  - name: reserved1
+    field_type: !bytes 36
+    description: Reserved padding to offset 0x28 (40 bytes total - 4 for size)
+  - name: xx
+    field_type: f64
+    description: Matrix xx (scale X)
+  - name: xy
+    field_type: f64
+    description: Matrix xy (shear Y)
+  - name: tx
+    field_type: f64
+    description: Translation X
+  - name: yx
+    field_type: f64
+    description: Matrix yx (shear X)
+  - name: yy
+    field_type: f64
+    description: Matrix yy (scale Y)
+  - name: ty
+    field_type: f64
+    description: Translation Y
+  - name: reserved2
+    field_type: !bytes 8
+    description: Tail padding (96 - 40 - 48 = 8 bytes)

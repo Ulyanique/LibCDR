@@ -120,7 +120,7 @@ pub fn decode_payload(chunk_id: &str, bytes: &[u8]) -> (DecodedPayload, Confiden
         },
         "trfd" => match decode_trfd(bytes) {
             Ok(trfd) => {
-                let conf = if trfd.matrix.is_some() {
+                let conf = if trfd.matrix().is_some() {
                     Confidence::Likely
                 } else {
                     Confidence::Hypothesis

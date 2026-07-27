@@ -714,7 +714,7 @@ fn decode_trfd_ref(
     let bytes = streams.by_path.get(&stream)?;
     let slice = slice_stream(ind, bytes).ok()?;
     let t = decode_trfd(slice).ok()?;
-    let m = t.matrix?;
+    let m = t.matrix()?;
     Some((
         Transform {
             matrix: Some(Matrix2d {

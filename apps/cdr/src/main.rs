@@ -987,7 +987,7 @@ fn print_decoded_payloads(decoded: &[cdr_dat::DecodedIndirection]) {
                 );
             }
             DecodedPayload::Trfd(trfd) => {
-                if let Some(m) = &trfd.matrix {
+                if let Some(m) = trfd.matrix() {
                     println!(
                         "  trfd  tx={:.3}mm ty={:.3}mm rot={:.2}° sx={:.4} sy={:.4}  [{}]",
                         m.tx_mm(),

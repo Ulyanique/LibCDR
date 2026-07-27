@@ -59,6 +59,25 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                 quote! { u32::from_le_bytes(bytes[#offset..#offset+4].try_into().unwrap_or([0; 4])) },
                 quote! { out[#offset..#offset+4].copy_from_slice(&self.#field_name.to_le_bytes()); }
             ),
+            FieldType::F64 => (
+                quote! { f64 },
+                8,
+                quote! { f64::from_le_bytes(bytes[#offset..#offset+8].try_into().unwrap_or([0; 8])) },
+                quote! { out[#offset..#offset+8].copy_from_slice(&self.#field_name.to_le_bytes()); }
+            ),
+            FieldType::Bytes(size) => {
+                let size_tokens = quote! { #size };
+                (
+                    quote! { ::std::vec::Vec<u8> },
+                    size,
+                    quote! { bytes[#offset..#offset+#size_tokens].to_vec() },
+                    quote! {
+                        let b_slice = self.#field_name.as_slice();
+                        let cp_len = ::std::cmp::min(b_slice.len(), #size_tokens);
+                        out[#offset..#offset+cp_len].copy_from_slice(&b_slice[..cp_len]);
+                    }
+                )
+            },
             _ => unimplemented!("FieldType not yet implemented in code generator"),
         };
 
@@ -92,20 +111,22 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
 
     quote! {
         #struct_doc
-        #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+        #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
         pub struct #struct_name {
             #( #fields_def, )*
             /// Entire original payload.
             pub raw: cdr_core::UnknownBytes,
         }
 
+
         pub fn decode(bytes: &[u8]) -> cdr_core::Result<#struct_name> {
-            if bytes.len() != #total_size {
+            if bytes.len() < #total_size {
                 return Err(cdr_core::Error::binary(
                     0,
-                    format!("{} payload must be {} bytes, got {}", #chunk_name, #total_size, bytes.len()),
+                    format!("{} payload must be at least {} bytes, got {}", #chunk_name, #total_size, bytes.len()),
                 ));
             }
+
 
             #( #decode_stmts )*
 
@@ -115,7 +136,6 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
             })
         }
 
-
         impl #struct_name {
             #[doc = "Encodes the payload into bytes."]
             pub fn encode(&self) -> [u8; #encode_size] {
@@ -124,7 +144,6 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                 out
             }
         }
-
     }
 }
 
