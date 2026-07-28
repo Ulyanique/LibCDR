@@ -1,0 +1,15 @@
+name: outl_header
+description: Outline descriptor header (28 bytes)
+fields:
+  - name: outline_id
+    field_type: u32
+    description: Record id
+  - name: type_tag
+    field_type: u32
+    description: Type tag (often 0x0B)
+  - name: guid_size
+    field_type: u32
+    description: GUID size (usually 16)
+  - name: guid
+    field_type: !bytes 16
+    description: GUID payload

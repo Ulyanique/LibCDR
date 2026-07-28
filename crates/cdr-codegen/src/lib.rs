@@ -148,9 +148,11 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
 }
 
 fn title_case(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-    }
+    s.split('_').map(|part| {
+        let mut c = part.chars();
+        match c.next() {
+            None => String::new(),
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        }
+    }).collect()
 }
