@@ -1,0 +1,12 @@
+name: fild_header
+description: Fill descriptor header (12 bytes)
+fields:
+  - name: fill_id
+    field_type: u32
+    description: Record id
+  - name: type_tag
+    field_type: u32
+    description: Type tag (often 0x0960)
+  - name: guid_size
+    field_type: u32
+    description: GUID size (usually 16)

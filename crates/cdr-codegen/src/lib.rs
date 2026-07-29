@@ -109,6 +109,7 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
     let encode_size = offset;
     let chunk_name = &schema.name;
 
+
     quote! {
         #struct_doc
         #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
@@ -118,7 +119,6 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
             pub raw: cdr_core::UnknownBytes,
         }
 
-
         pub fn decode(bytes: &[u8]) -> cdr_core::Result<#struct_name> {
             if bytes.len() < #total_size {
                 return Err(cdr_core::Error::binary(
@@ -126,7 +126,6 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                     format!("{} payload must be at least {} bytes, got {}", #chunk_name, #total_size, bytes.len()),
                 ));
             }
-
 
             #( #decode_stmts )*
 
@@ -136,9 +135,11 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
             })
         }
 
+        #[allow(dead_code)]
         impl #struct_name {
             #[doc = "Encodes the payload into bytes."]
             pub fn encode(&self) -> [u8; #encode_size] {
+
                 let mut out = [0u8; #encode_size];
                 #( #encode_stmts )*
                 out

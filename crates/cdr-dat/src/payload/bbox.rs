@@ -65,7 +65,9 @@ pub fn patch_bbox_translate(bytes: &mut [u8], dx_units: i32, dy_units: i32) -> R
     bbox.y1 = bbox.y1.saturating_add(dy_units);
     bbox.x2 = bbox.x2.saturating_add(dx_units);
     bbox.y2 = bbox.y2.saturating_add(dy_units);
-    bytes[0..bbox.encode().len()].copy_from_slice(&bbox.encode());
+    let enc = bbox.encode();
+    let cp_len = std::cmp::min(bytes.len(), enc.len());
+    bytes[0..cp_len].copy_from_slice(&enc[0..cp_len]);
     Ok(())
 }
 
