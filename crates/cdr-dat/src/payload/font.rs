@@ -13,9 +13,12 @@
 //! next  UTF-16LE PostScript / full name (remaining bytes)
 //! ```
 
+
 use super::utf16::read_utf16le_z;
 use cdr_core::{Error, Result, UnknownBytes};
 use serde::{Deserialize, Serialize};
+
+include!(concat!(env!("OUT_DIR"), "/font_header_generated.rs"));
 
 /// Decoded font table record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +50,10 @@ pub fn decode_font(bytes: &[u8]) -> Result<FontPayload> {
         ));
     }
 
-    let font_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
-    let name_slot_bytes = u32::from_le_bytes(bytes[4..8].try_into().unwrap_or([0; 4]));
+    let header = decode(bytes)?;
+
+    let font_id = header.font_id;
+    let name_slot_bytes = header.name_slot_bytes;
     if name_slot_bytes == 0 || name_slot_bytes > 512 || name_slot_bytes % 2 != 0 {
         return Err(Error::binary(
             4,
@@ -60,7 +65,7 @@ pub fn decode_font(bytes: &[u8]) -> Result<FontPayload> {
         return Err(Error::binary(0, "font payload truncated before name slot"));
     }
 
-    let style_bytes = bytes[8..18].to_vec();
+    let style_bytes = header.style_bytes;
     let family = read_utf16le_z(bytes, 18, slot);
 
     let gap = 6usize;
