@@ -1,0 +1,15 @@
+name: bbox
+description: Bounding box payload decoder (4 little-endian i32 coordinates)
+fields:
+  - name: x1
+    field_type: i32
+    description: First corner X
+  - name: y1
+    field_type: i32
+    description: First corner Y
+  - name: x2
+    field_type: i32
+    description: Second corner X
+  - name: y2
+    field_type: i32
+    description: Second corner Y

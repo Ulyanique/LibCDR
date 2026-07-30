@@ -1,0 +1,12 @@
+name: font_header
+description: Font descriptor header (18 bytes)
+fields:
+  - name: font_id
+    field_type: u32
+    description: Raw identifier / flags
+  - name: name_slot_bytes
+    field_type: u32
+    description: Declared string slot size in bytes (usually 64)
+  - name: style_bytes
+    field_type: !bytes 10
+    description: 10-byte style block

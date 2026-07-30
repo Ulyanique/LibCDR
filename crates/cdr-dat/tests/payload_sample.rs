@@ -281,8 +281,8 @@ fn trfd_rotation_is_45_degrees() {
             ..trfd.record.offset as usize + trfd.record.size as usize],
     )
     .unwrap()
-    .matrix
-    .expect("matrix");
+    .matrix()
+        .expect("matrix");
     assert!((m.rotation_deg() - 45.0).abs() < 1e-6, "rot={}", m.rotation_deg());
 }
 
@@ -395,8 +395,8 @@ fn trfd_scale_is_2x() {
             ..trfd.record.offset as usize + trfd.record.size as usize],
     )
     .unwrap()
-    .matrix
-    .expect("matrix");
+    .matrix()
+        .expect("matrix");
     assert!((m.scale_x() - 2.0).abs() < 1e-6);
     assert!((m.scale_y() - 2.0).abs() < 1e-6);
 }
@@ -670,7 +670,7 @@ fn group_move_shifts_all_trfd_by_10mm() {
                         ..i.record.offset as usize + i.record.size as usize],
                 )
                 .unwrap()
-                .matrix
+                .matrix()
                 .unwrap()
                 .tx
             })
@@ -682,7 +682,7 @@ fn group_move_shifts_all_trfd_by_10mm() {
     assert!(ta.len() >= 3);
     for (a, b) in ta.iter().zip(tb.iter()) {
         assert!(
-            ((b - a) - 100_000.0).abs() < 1.0,
+            ((*b - *a) - 100_000.0).abs() < 1.0,
             "Δtx={} units",
             b - a
         );
@@ -726,7 +726,7 @@ fn trfd_tx_shifts_10mm_on_move() {
                 ..trfd.record.offset as usize + trfd.record.size as usize],
         )
         .unwrap();
-        p.matrix.expect("matrix").tx
+        p.matrix().expect("matrix").tx
     };
     let delta = tx(&b_path) - tx(&a_path);
     assert!((delta - 100_000.0).abs() < 1.0, "delta={delta}");

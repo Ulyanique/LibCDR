@@ -9,9 +9,12 @@
 //! - `1764` → `0.5 pt` (`re02_rect`)
 //! - `14111` → `4.0 pt` (`re15_outline_thick`)
 
+
 use super::fild::FillColor;
-use cdr_core::{Error, Result, UnknownBytes};
+use cdr_core::{Result, UnknownBytes};
 use serde::{Deserialize, Serialize};
+
+include!(concat!(env!("OUT_DIR"), "/outl_header_generated.rs"));
 
 /// Units per typographic point (Hypothesis/Likely from RE corpus).
 pub const OUTLINE_UNITS_PER_POINT: f64 = 254_000.0 / 72.0;
@@ -39,19 +42,13 @@ pub struct OutlPayload {
 
 /// Decode an `outl` payload blob.
 pub fn decode_outl(bytes: &[u8]) -> Result<OutlPayload> {
-    if bytes.len() < 28 {
-        return Err(Error::binary(
-            0,
-            format!("outl payload too small: {} bytes", bytes.len()),
-        ));
-    }
+    let header = decode(bytes)?;
 
-    let outline_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
-    let type_tag = u32::from_le_bytes(bytes[4..8].try_into().unwrap_or([0; 4]));
-    let guid_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap_or([0; 4]));
-    let guid = if guid_size == 16 && bytes.len() >= 28 {
+    let guid = if header.guid_size == 16 && bytes.len() >= 28 {
         let mut g = [0u8; 16];
-        g.copy_from_slice(&bytes[12..28]);
+        let slice = header.guid.as_slice();
+        let cp_len = std::cmp::min(slice.len(), 16);
+        g[..cp_len].copy_from_slice(&slice[..cp_len]);
         Some(g)
     } else {
         None
@@ -67,8 +64,8 @@ pub fn decode_outl(bytes: &[u8]) -> Result<OutlPayload> {
     });
 
     Ok(OutlPayload {
-        outline_id,
-        type_tag,
+        outline_id: header.outline_id,
+        type_tag: header.type_tag,
         guid,
         width_raw,
         width_pt,
@@ -78,7 +75,6 @@ pub fn decode_outl(bytes: &[u8]) -> Result<OutlPayload> {
     })
 }
 
-/// Locate width after the `01 00 00 00 82 00 00 00 …` stroke block.
 fn find_width(bytes: &[u8]) -> (Option<u32>, Option<u32>) {
     const NEEDLE: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x82, 0x00, 0x00, 0x00];
     let mut i = 0usize;

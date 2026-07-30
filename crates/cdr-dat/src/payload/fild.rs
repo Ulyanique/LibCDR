@@ -15,8 +15,11 @@
 //! Cyan vs Magenta on equal-sized records differs by GUID + the C/M channel
 //! bytes (`FF 00 00 00` vs `00 FF 00 00`).
 
-use cdr_core::{Error, Result, UnknownBytes};
+
+use cdr_core::{Result, UnknownBytes};
 use serde::{Deserialize, Serialize};
+
+include!(concat!(env!("OUT_DIR"), "/fild_header_generated.rs"));
 
 /// Solid / empty fill payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,24 +57,17 @@ pub enum FillColor {
 
 /// Decode a `fild` payload blob.
 pub fn decode_fild(bytes: &[u8]) -> Result<FildPayload> {
-    if bytes.len() < 12 {
-        return Err(Error::binary(
-            0,
-            format!("fild payload too small: {} bytes", bytes.len()),
-        ));
-    }
+    let header = decode(bytes)?;
 
-    let fill_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
-    let type_tag = u32::from_le_bytes(bytes[4..8].try_into().unwrap_or([0; 4]));
-    let guid_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap_or([0; 4]));
 
-    let guid = if guid_size == 16 && bytes.len() >= 28 {
+    let guid = if header.guid_size == 16 && bytes.len() >= 28 {
         let mut g = [0u8; 16];
         g.copy_from_slice(&bytes[12..28]);
         Some(g)
     } else {
         None
     };
+
 
     let color = if bytes.len() <= 48 {
         Some(FillColor::None)
@@ -85,8 +81,8 @@ pub fn decode_fild(bytes: &[u8]) -> Result<FildPayload> {
     };
 
     Ok(FildPayload {
-        fill_id,
-        type_tag,
+        fill_id: header.fill_id,
+        type_tag: header.type_tag,
         guid,
         color,
         raw: UnknownBytes::at(0, bytes.to_vec()),

@@ -17,25 +17,18 @@
 //!
 //! Page unit = 0.1 µm (`10_000` / mm, `254_000` / inch).
 
-use cdr_core::{Error, Result, UnknownBytes};
+
+#[allow(unused_imports)]
+use cdr_core::{Result, Error, UnknownBytes};
 use serde::{Deserialize, Serialize};
+
+include!(concat!(env!("OUT_DIR"), "/trfd_generated.rs"));
 
 /// Page units per millimetre (10 units/µm × 1000).
 pub const UNITS_PER_MM: f64 = 10_000.0;
 
 /// Page units per inch (matches outline width unit system).
 pub const UNITS_PER_INCH: f64 = 254_000.0;
-
-/// Decoded transform payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TrfdPayload {
-    /// Declared size at offset 0 (usually 96).
-    pub declared_size: u32,
-    /// Six doubles starting at `0x28`, when present.
-    pub matrix: Option<AffineMatrix>,
-    /// Entire original payload.
-    pub raw: UnknownBytes,
-}
 
 /// Affine matrix extracted from `trfd`.
 ///
@@ -88,6 +81,8 @@ impl AffineMatrix {
 }
 
 /// Decode a `trfd` blob.
+
+/// Decode a `trfd` blob.
 pub fn decode_trfd(bytes: &[u8]) -> Result<TrfdPayload> {
     if bytes.len() < 16 {
         return Err(Error::binary(
@@ -95,34 +90,49 @@ pub fn decode_trfd(bytes: &[u8]) -> Result<TrfdPayload> {
             format!("trfd payload too small: {} bytes", bytes.len()),
         ));
     }
-    let declared_size = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
-    let matrix = if bytes.len() >= 0x28 + 48 {
-        let mut vals = [0.0f64; 6];
-        for (i, slot) in vals.iter_mut().enumerate() {
-            let o = 0x28 + i * 8;
-            *slot = f64::from_le_bytes(bytes[o..o + 8].try_into().unwrap_or([0; 8]));
+
+    // Pad short payloads to 96 bytes so generated decoder doesn't fail
+    let padded = if bytes.len() < 96 {
+        let mut p = vec![0u8; 96];
+        let len = std::cmp::min(bytes.len(), 96);
+        p[..len].copy_from_slice(&bytes[..len]);
+        p
+    } else {
+        bytes.to_vec()
+    };
+
+    let mut trfd = decode(&padded)?;
+
+    // Fix up raw
+    trfd.raw = UnknownBytes::at(0, bytes.to_vec());
+
+    Ok(trfd)
+}
+
+impl TrfdPayload {
+    /// Extracts the affine matrix if valid.
+    pub fn matrix(&self) -> Option<AffineMatrix> {
+        // If raw was shorter than 0x28 + 48 = 88 bytes, then matrix isn't present
+        if self.raw.data.len() < 88 {
+            return None;
         }
+        let vals = [
+
+            self.xx, self.xy, self.tx, self.yx, self.yy, self.ty
+        ];
         if vals.iter().any(|v| v.is_finite()) {
             Some(AffineMatrix {
-                xx: vals[0],
-                xy: vals[1],
-                tx: vals[2],
-                yx: vals[3],
-                yy: vals[4],
-                ty: vals[5],
+                xx: self.xx,
+                xy: self.xy,
+                tx: self.tx,
+                yx: self.yx,
+                yy: self.yy,
+                ty: self.ty,
             })
         } else {
             None
         }
-    } else {
-        None
-    };
-
-    Ok(TrfdPayload {
-        declared_size,
-        matrix,
-        raw: UnknownBytes::at(0, bytes.to_vec()),
-    })
+    }
 }
 
 /// Convert page units to millimetres.
@@ -140,23 +150,16 @@ pub const TRFD_MATRIX_OFFSET: usize = 0x28;
 
 /// Patch the affine matrix into an existing `trfd` blob (preserves header/tail).
 pub fn patch_trfd_matrix(bytes: &mut [u8], matrix: &AffineMatrix) -> Result<()> {
-    let end = TRFD_MATRIX_OFFSET + 48;
-    if bytes.len() < end {
-        return Err(Error::binary(
-            0,
-            format!(
-                "trfd payload too small to patch matrix: {} bytes (need {end})",
-                bytes.len()
-            ),
-        ));
-    }
-    let vals = [
-        matrix.xx, matrix.xy, matrix.tx, matrix.yx, matrix.yy, matrix.ty,
-    ];
-    for (i, v) in vals.iter().enumerate() {
-        let o = TRFD_MATRIX_OFFSET + i * 8;
-        bytes[o..o + 8].copy_from_slice(&v.to_le_bytes());
-    }
+    let mut trfd = decode_trfd(bytes)?;
+    trfd.xx = matrix.xx;
+    trfd.xy = matrix.xy;
+    trfd.tx = matrix.tx;
+    trfd.yx = matrix.yx;
+    trfd.yy = matrix.yy;
+    trfd.ty = matrix.ty;
+    let enc = trfd.encode();
+    let cp_len = std::cmp::min(bytes.len(), enc.len());
+    bytes[0..cp_len].copy_from_slice(&enc[0..cp_len]);
     Ok(())
 }
 
@@ -213,7 +216,7 @@ mod tests {
         let bytes = encode_trfd(&m, None).unwrap();
         assert_eq!(bytes.len(), 96);
         let decoded = decode_trfd(&bytes).unwrap();
-        let got = decoded.matrix.expect("matrix");
+        let got = decoded.matrix().expect("matrix");
         assert!((got.tx - m.tx).abs() < 1e-9);
         assert!((got.ty - m.ty).abs() < 1e-9);
         assert!((got.xx - 1.0).abs() < 1e-9);

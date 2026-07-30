@@ -36,7 +36,7 @@ pub use indirection::{
     resolve_stream_target_with_list, slice_stream, validate_against_stream,
 };
 pub use payload::{
-    AffineMatrix, BBoxPayload, DecodedIndirection, DecodedPayload, FildPayload, FillColor,
+    AffineMatrix, BboxPayload, DecodedIndirection, DecodedPayload, FildPayload, FillColor,
     FontPayload, LodaGeometry, LodaObjectKind, LodaOutline, LodaPayload, OUTLINE_UNITS_PER_POINT,
     OutlPayload, PATH_ATTR_CLOSE, PathCommand, PathCoordType, PathPoint, PointI32, SpndPayload,
     StltPayload, StreamBuffers, TrfdPayload, TxsmEncoding, TxsmPayload, TxsmString, TxtjPayload,

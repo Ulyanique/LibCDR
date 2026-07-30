@@ -9,6 +9,10 @@ authors.workspace = true
 description = "Binary DAT / RIFF infrastructure and reverse-engineering helpers"
 readme = "README.md"
 
+[build-dependencies]
+cdr-codegen = { path = "../cdr-codegen" }
+serde_yaml = "0.9"
+
 [dependencies]
 cdr-core = { workspace = true }
 serde = { workspace = true }

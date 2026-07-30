@@ -15,7 +15,7 @@ mod txsm;
 mod txtj;
 mod utf16;
 
-pub use bbox::{BBoxPayload, decode_bbox, encode_bbox, patch_bbox_translate};
+pub use bbox::{BboxPayload, decode_bbox, encode_bbox, patch_bbox_translate};
 pub use fild::{FildPayload, FillColor, decode_fild};
 pub use font::{FontPayload, decode_font};
 pub use loda::{
@@ -45,7 +45,7 @@ pub enum DecodedPayload {
     /// Font table record (`font`).
     Font(FontPayload),
     /// Axis-aligned box as four `i32` values (`bbox`).
-    BBox(BBoxPayload),
+    BBox(BboxPayload),
     /// Fill descriptor (`fild`).
     Fild(FildPayload),
     /// Outline / stroke descriptor (`outl`).
@@ -120,7 +120,7 @@ pub fn decode_payload(chunk_id: &str, bytes: &[u8]) -> (DecodedPayload, Confiden
         },
         "trfd" => match decode_trfd(bytes) {
             Ok(trfd) => {
-                let conf = if trfd.matrix.is_some() {
+                let conf = if trfd.matrix().is_some() {
                     Confidence::Likely
                 } else {
                     Confidence::Hypothesis
