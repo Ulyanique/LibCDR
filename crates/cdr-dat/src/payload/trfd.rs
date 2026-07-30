@@ -81,7 +81,6 @@ impl AffineMatrix {
 }
 
 /// Decode a `trfd` blob.
-
 /// Decode a `trfd` blob.
 pub fn decode_trfd(bytes: &[u8]) -> Result<TrfdPayload> {
     if bytes.len() < 16 {
