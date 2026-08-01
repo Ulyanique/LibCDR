@@ -35,7 +35,15 @@ impl TxtjPayload {
 
     /// Unique code points (sorted).
     pub fn unique_code_units(&self) -> Vec<u16> {
-        let mut set: Vec<u16> = self.code_units.iter().copied().collect();
+        // [ОБУЧЕНИЕ/ИСПРАВЛЕНИЕ БАГА]
+        // Изначально здесь было: `let mut set: Vec<u16> = self.code_units.iter().copied().collect();`
+        // Линтер Clippy подсказал, что это неоптимально (предупреждение `iter_cloned_collect`).
+        // Метод `to_vec()` работает быстрее, так как он использует оптимизированное
+        // копирование блоков памяти под капотом (например, `memcpy` в C), вместо
+        // итерации по одному элементу и выделения памяти на ходу.
+        // Как делать не нужно: собирать вектор через итератор примитивов (копируемых типов),
+        // если есть метод `to_vec()`.
+        let mut set: Vec<u16> = self.code_units.to_vec();
         set.sort_unstable();
         set.dedup();
         set

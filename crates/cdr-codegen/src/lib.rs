@@ -46,31 +46,50 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
         let field_name = format_ident!("{}", field.name);
         field_names.push(field_name.clone());
 
+        // [ОБУЧЕНИЕ/ИСПРАВЛЕНИЕ БАГА]
+        // Ранее код генерировался так: `#offset..#offset+4`, что при offset = 0
+        // разворачивалось в `0usize..0usize+4`. Компилятор Rust и линтер Clippy
+        // ругались на бессмысленную операцию сложения (identity_op: x + 0 = x).
+        // Как делать не нужно: оставлять вычисления на этап генерации кода, если
+        // мы можем вычислить это во время генерации (compile-time of the generator).
+        // Правильно: вычисляем `offset_end` заранее и подставляем константу.
+        // Это делает сгенерированный код более чистым и читаемым!
+
         let (rust_type, size, decode_expr, encode_expr) = match field.field_type {
-            FieldType::I32 => (
-                quote! { i32 },
-                4,
-                quote! { i32::from_le_bytes(bytes[#offset..#offset+4].try_into().unwrap_or([0; 4])) },
-                quote! { out[#offset..#offset+4].copy_from_slice(&self.#field_name.to_le_bytes()); }
-            ),
-            FieldType::U32 => (
-                quote! { u32 },
-                4,
-                quote! { u32::from_le_bytes(bytes[#offset..#offset+4].try_into().unwrap_or([0; 4])) },
-                quote! { out[#offset..#offset+4].copy_from_slice(&self.#field_name.to_le_bytes()); }
-            ),
-            FieldType::F64 => (
-                quote! { f64 },
-                8,
-                quote! { f64::from_le_bytes(bytes[#offset..#offset+8].try_into().unwrap_or([0; 8])) },
-                quote! { out[#offset..#offset+8].copy_from_slice(&self.#field_name.to_le_bytes()); }
-            ),
+            FieldType::I32 => {
+                let offset_end = offset + 4;
+                (
+                    quote! { i32 },
+                    4,
+                    quote! { i32::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 4])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
+            FieldType::U32 => {
+                let offset_end = offset + 4;
+                (
+                    quote! { u32 },
+                    4,
+                    quote! { u32::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 4])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
+            FieldType::F64 => {
+                let offset_end = offset + 8;
+                (
+                    quote! { f64 },
+                    8,
+                    quote! { f64::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 8])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
             FieldType::Bytes(size) => {
+                let offset_end = offset + size;
                 let size_tokens = quote! { #size };
                 (
                     quote! { ::std::vec::Vec<u8> },
                     size,
-                    quote! { bytes[#offset..#offset+#size_tokens].to_vec() },
+                    quote! { bytes[#offset..#offset_end].to_vec() },
                     quote! {
                         let b_slice = self.#field_name.as_slice();
                         let cp_len = ::std::cmp::min(b_slice.len(), #size_tokens);
