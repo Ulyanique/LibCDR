@@ -458,7 +458,7 @@ fn surgical_trfd_translate_matches_re11() {
         .and_then(|t| t.matrix.as_ref())
         .map(|m| m.tx_mm())
         .expect("tx0");
-    let bbox0 = shape.bbox.clone().expect("bbox0");
+    let bbox0 = shape.bbox.expect("bbox0");
 
     doc.translate_object_mm(id, 10.0, 0.0).expect("translate");
     let tx1 = doc
@@ -468,7 +468,7 @@ fn surgical_trfd_translate_matches_re11() {
         .map(|m| m.tx_mm())
         .expect("tx1");
     assert!((tx1 - tx0 - 10.0).abs() < 1e-6, "tx0={tx0} tx1={tx1}");
-    let bbox1 = doc.find_object(id).and_then(|o| o.bbox.clone()).expect("bbox1");
+    let bbox1 = doc.find_object(id).and_then(|o| o.bbox).expect("bbox1");
     assert!((bbox1.x - bbox0.x - 10.0).abs() < 1e-6);
 
     doc.write(&dst).expect("write");
