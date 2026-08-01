@@ -8,6 +8,8 @@ use cdr_dat::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+type PayloadSample = (Vec<u8>, Vec<String>, BTreeMap<String, Vec<u8>>, Vec<u8>);
+
 fn test_cdr() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/test.cdr")
 }
@@ -18,7 +20,7 @@ fn re_cdr(name: &str) -> PathBuf {
 
 fn load_streams(
     archive: &mut Archive,
-) -> (Vec<u8>, Vec<String>, BTreeMap<String, Vec<u8>>, Vec<u8>) {
+) -> PayloadSample {
     let root = archive.read("content/root.dat").unwrap();
     let list_text = archive.read("content/dataFileList.dat").unwrap();
     let list = parse_data_file_list(&String::from_utf8_lossy(&list_text));
