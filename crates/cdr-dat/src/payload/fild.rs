@@ -99,6 +99,12 @@ pub fn decode_fild(bytes: &[u8]) -> Result<FildPayload> {
 ///
 /// Validated on `re03` (Cyan `ff000000`) → `re04`-style Magenta (`00ff0000`)
 /// and cyan↔yellow patching with `research/python/payload_roundtrip.py`.
+///
+/// # Scope
+///
+/// `fild` records under `/doc/filt/...` are **shared style resources**. For the
+/// appearance of a single object, edit the object's own `loda` inline `CMYK100`
+/// fill instead (see `knowledge/CH00029`).
 pub fn patch_fild_cmyk(bytes: &mut [u8], cmyk: [u8; 4]) -> Result<()> {
     const NEEDLE: &[u8] = &[0x01, 0x0C, 0x00, 0x00];
     let mut i = 0usize;

@@ -60,3 +60,18 @@ python3 research/python/payload_roundtrip.py 'samples/re*.cdr' \
 
 Validated on the corpus: `fild` cyan→magenta/yellow patch, `outl` width
 `1764→4000` and color `00ffff00→ff000000` all round-trip in place.
+
+### `python/patch_loda_fill_outline.py`
+
+Per-object fill/stroke live as inline ASCII **inside the object's `loda`**
+(page stream), not in the doc-level `fild`/`outl` (shared style resources).
+This prototype patches the inline `CMYK100,USER,C,M,Y,K` fill and the
+`"outline":{"width":...}` JSON, enforcing digit-width preservation so the write
+round-trips byte-identically.
+
+```bash
+python3 research/python/patch_loda_fill_outline.py 'samples/re03_rect_fill_c100.cdr' --fill 200,0,0,0
+python3 research/python/patch_loda_fill_outline.py 'samples/re02_rect.cdr' --width 1764
+```
+
+See knowledge/CH00029 for the ownership model.

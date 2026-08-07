@@ -110,6 +110,12 @@ fn find_width(bytes: &[u8]) -> (Option<u32>, Option<u32>) {
 /// `u32` + `u16`, preserving the rest of the record. Width is in page units
 /// (`pt = raw * 72 / 254000`). Mirror of `research/python/payload_roundtrip.py`
 /// `patch_outl_width`, which round-trips on `re02` (`1764` → `4000`).
+///
+/// # Scope
+///
+/// `outl` records under `/doc/otlt/...` are **shared style resources**. For the
+/// stroke of a single object, edit the object's own `loda` inline `"outline"`
+/// JSON instead (see `knowledge/CH00029`).
 pub fn patch_outl_width(bytes: &mut [u8], width_raw: u32) -> Result<()> {
     const NEEDLE: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x82, 0x00, 0x00, 0x00];
     let mut i = 0usize;

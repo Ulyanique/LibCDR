@@ -1,0 +1,39 @@
+id: CH00029
+title: Object fill/stroke live in object loda, not doc-level fild/outl
+fourcc: null
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 8
+samples:
+  - re02_rect.cdr
+  - re03_rect_fill_c100.cdr
+  - re15_outline_thick.cdr
+  - re21_outline_red.cdr
+tools:
+  - path: research/python/patch_loda_fill_outline.py
+    note: "Patches object loda inline fill / outline and proves round-trip"
+notes: |
+  Corrected ownership model for fill and stroke:
+
+  - Per-object appearance is stored as inline ASCII **inside the object's own
+    `loda` payload** (page stream, e.g. content/data/page1.dat):
+    - fill: `CMYK100,USER,C,M,Y,K,<alpha>,<guid>,...` (channels 0..=255) or
+      `CMYK,USER,0..100,...`.
+    - stroke: JSON `"outline":{"color":"CMYK,...","width":"<raw>"}` — width is
+      the same raw page unit used by outl (pt = raw*72/254000).
+  - The document-level `fild` (under `/doc/filt/filc/fild`) and `outl`
+    (under `/doc/otlt/outl`) are **shared style resources**. Patching them
+    changes the shared style, not necessarily a single object's appearance.
+
+  Implication for the typed DAT writer: per-object fill/stroke edits must patch
+  the object's `loda` inline ASCII (variable length). A byte-identical round-trip
+  requires preserving the digit width of the edited numbers
+  (research/python/patch_loda_fill_outline.py enforces this). Fixed-length
+  patch helpers in cdr-dat (patch_fild_cmyk / patch_outl_width /
+  patch_outl_color) apply to the doc-level style resources.
+
+  Confidence: Likely — ownership verified across re02/re03/re15/re21 by
+  locating CMYK100/outline strings in object loda and absent from shared
+  resource linkage.

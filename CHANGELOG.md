@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`research/python/decode_loda.py`) validating `loda` geometry decode across
   the corpus (re02 closed-path rect, re18 rect primitive, re16 bézier, re17
   polyline, re05 ellipse); new knowledge chunk CH00028.
+- Fill/stroke ownership study: per-object fill/stroke live as inline ASCII in
+  the object's `loda` (page stream), while doc-level `fild`/`outl` are shared
+  style resources. Documented in CH00029; Python prototype
+  (`research/python/patch_loda_fill_outline.py`) patches the loda inline values
+  with digit-width preservation and proves round-trip. cdr-dat patch helpers
+  scoped to the shared style resources.
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

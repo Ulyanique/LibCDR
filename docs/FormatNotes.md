@@ -310,3 +310,22 @@ Patch offsets:
 Rust: `patch_fild_cmyk`, `patch_outl_width`, `patch_outl_color` in `cdr-dat`,
 mirroring the existing `patch_trfd_matrix` / `patch_bbox_translate`. See CH00027.
 This is the foundation for a Level-3/4 typed DAT/RIFF writer.
+
+### Fill / stroke ownership — Likely (corrected)
+
+Locating where a single object's fill and stroke actually live revealed a subtle
+point:
+
+- The **per-object** fill and stroke are inline ASCII **inside the object's own
+  `loda` payload** (page stream):
+  - fill: `CMYK100,USER,C,M,Y,K,...` (0..=255) or `CMYK,USER,0..100,...`
+  - stroke: JSON `"outline":{"color":"CMYK,...","width":"<raw>"}`
+- The document-level `fild` (`/doc/filt/filc/fild`) and `outl` (`/doc/otlt/outl`)
+  are **shared style resources**, not single-object appearance.
+
+Implication: per-object fill/stroke edits must patch the object's `loda` inline
+ASCII. Because that is variable-length, a byte-identical round-trip requires
+preserving the digit width of edited numbers — demonstrated by
+`research/python/patch_loda_fill_outline.py` (re03 fill 255→200, re02 width
+1764). The fixed-length `patch_fild_cmyk` / `patch_outl_*` helpers in `cdr-dat`
+apply to the shared style resources. See CH00029.
