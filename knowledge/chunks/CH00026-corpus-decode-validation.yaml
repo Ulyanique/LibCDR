@@ -1,0 +1,41 @@
+id: CH00026
+title: Corpus fill/outline decode validation (standalone Python tool)
+fourcc: null
+status: Verified
+introduced: ZCF
+removed: null
+confidence: 90
+observed_in: 8
+samples:
+  - re02_rect.cdr
+  - re03_rect_fill_c100.cdr
+  - re04_rect_fill_m100.cdr
+  - re15_outline_thick.cdr
+  - re16_curve_bezier.cdr
+  - re21_outline_red.cdr
+  - re22_no_fill.cdr
+  - re11_rect_moved.cdr
+tools:
+  - path: research/python/decode_payloads.py
+    note: "Resolves size-16 indirections against dataFileList.dat and decodes fild/outl slices"
+notes: |
+  A standalone, dependency-free Python tool (research/python/decode_payloads.py)
+  resolves size-16 indirection records to content/data/ streams and decodes
+  fild / outl payloads, independent of the Rust implementation.
+
+  Validated corpus results (cross-check of cdr_dat::decode_fild / decode_outl):
+
+  Fill (fild solid CMYK, 0..=255/CMYK100):
+    re03 (Cyan 100) -> ff000000
+    re04 (Magenta 100) -> 00ff0000
+    re22 (no fill) -> none
+
+  Outline (outl width, pt = raw * 72 / 254000):
+    re02 / re11 / re12 -> 1764 = 0.5 pt
+    re15 -> 14111 = 4.0 pt
+    re16 / re22 -> 762 hairline
+    re21 -> 10000 = 2.83 pt, red stroke 00ffff00
+
+  These corroborate CH00006, CH00007 and CH00011 and underpin their Verified
+  status. Story-string extraction is intentionally left to the Rust
+  cdr_dat::decode_txsm (byte-run heuristics are unreliable on the length-prefix).

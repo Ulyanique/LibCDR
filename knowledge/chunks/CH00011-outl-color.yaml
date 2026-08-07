@@ -1,15 +1,18 @@
 id: CH00011
 title: outl stroke CMYK
 fourcc: outl
-confidence: Hypothesis
-status: observed
+status: Verified
+confidence: 88
 samples:
   - re21_outline_red.cdr
   - re02_rect.cdr
+  - re22_no_fill.cdr
 fields:
   - name: color_cmyk
     type: u8[4]
     note: "After 01 0C 00 00 color header; red = 00 FF FF 00"
 notes: |
   Parallel to fild solid CMYK packing. Width remains independent (find_width).
+  Re-validated with the standalone corpus tool: re21 red stroke → 00ffff00
+  (C0 M255 Y255 K0). Promoted from Hypothesis.
   Decoder: cdr_dat::decode_outl color field.

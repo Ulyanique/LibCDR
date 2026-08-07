@@ -1,11 +1,11 @@
 id: CH00006
 name: Fill descriptor (fild)
 fourcc: fild
-status: Likely
+status: Verified
 introduced: ZCF
 removed: null
-confidence: 82
-observed_in: 3
+confidence: 92
+observed_in: 5
 fields:
   - name: fill_id
     type: u32_le
@@ -20,4 +20,7 @@ fields:
 notes: |
   Differential: re03 C100 vs re04 M100 — same 121-byte record; GUID differs;
   channel bytes FF000000 vs 00FF0000. Short ~46-byte fild = no solid color (re02).
+  Solid CMYK decode re-validated with the standalone corpus tool
+  (research/python/decode_payloads.py): re03→ff000000, re04→00ff0000,
+  re22 (no fill)→none.
   Decoder: cdr_dat::decode_fild.

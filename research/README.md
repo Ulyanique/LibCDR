@@ -32,3 +32,16 @@ vs. immediate records. Useful for quick differential checks between samples.
 ```bash
 python3 research/python/analyze_cdr.py 'samples/re02_rect.cdr' [--detailed]
 ```
+
+### `python/decode_payloads.py`
+
+Resolves size-16 indirection records against `content/dataFileList.dat`, then
+decodes the referenced `fild` / `outl` payload slices. Used to cross-check
+`cdr_dat::decode_fild` / `decode_outl` across the corpus (see CH00026).
+
+```bash
+python3 research/python/decode_payloads.py 'samples/re*.cdr'
+```
+
+Story-string (`txsm`) extraction is intentionally not attempted here — the
+authoritative decoder is `cdr_dat::decode_txsm`.

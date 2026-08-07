@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Knowledge chunk CH00025 documenting the CoreVersion → RIFF form-letter mapping
   and the distinct CorelDRAW X7 container layout (`content/riffData.cdr`, no
   `content/data/`). Form-type version letter promoted to **Verified** in CH00001.
+- Corpus re-validation of fill/outline decoders via a standalone Python tool
+  (`research/python/decode_payloads.py`): promoted `fild` (CH00006) and `outl`
+  (CH00007) to **Verified**, and `outl` stroke CMYK (CH00011) from Hypothesis to
+  **Verified**; new knowledge chunk CH00026.
 
 ## [0.1.0] - 2026-07-16
 

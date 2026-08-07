@@ -269,3 +269,24 @@ X7 (`CDRF`) stores the RIFF stream in `content/riffData.cdr` and has **no**
 Added `cdr_dat::format_version` (`FormatVersion`, `form_type_for_core_version`,
 `core_version_for_form_type`) + `RiffFile::format_version()`. Documented in
 `knowledge/chunks/CH00025-format-version.yaml`.
+
+## 2026-08-07 — Corpus re-validation of fill / outline decoders (Verified)
+
+Built a standalone Python tool (`research/python/decode_payloads.py`) that
+resolves size-16 indirections against `dataFileList.dat` and decodes `fild` /
+`outl` slices independently of the Rust implementation.
+
+### Solid fill (fild) — Verified
+- `re03` (Cyan 100) → `ff000000`
+- `re04` (Magenta 100) → `00ff0000`
+- `re22` (no fill) → `none`
+
+### Outline (outl) — Verified
+- width `pt = raw * 72 / 254000`: `re02/re11/re12` → `1764` = 0.5 pt,
+  `re15` → `14111` = 4.0 pt, `re16/re22` → `762` hairline,
+  `re21` → `10000` = 2.83 pt.
+- stroke CMYK: `re21` red → `00ffff00` (C0 M255 Y255 K0).
+
+Promoted `fild` (CH00006), `outl` (CH00007) to **Verified** and `outl` color
+(CH00011) from Hypothesis to **Verified**. See CH00026. Story-string decoding is
+left to the authoritative `cdr_dat::decode_txsm`.
