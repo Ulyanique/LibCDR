@@ -290,3 +290,23 @@ resolves size-16 indirections against `dataFileList.dat` and decodes `fild` /
 Promoted `fild` (CH00006), `outl` (CH00007) to **Verified** and `outl` color
 (CH00011) from Hypothesis to **Verified**. See CH00026. Story-string decoding is
 left to the authoritative `cdr_dat::decode_txsm`.
+
+### Typed DAT writer (patch model) — Verified
+
+Built a corpus-validated prototype (`research/python/payload_roundtrip.py`) that
+patches `fild` / `outl` payloads **in place** (decode → modify known field bytes
+→ encode, preserving header/tail). Full-stream test: patching `outl` width inside
+`data1.dat` then re-decoding the patched stream gives `1764 → 4000`
+(0.5 pt → 1.13 pt); the record is otherwise byte-identical.
+
+Patch offsets:
+- **fild** solid CMYK: after `01 0C 00 00` + `00 11 00 05 00 00 00 00 00`, trailed
+  by `07 10`. re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
+- **outl** width: after `01 00 00 00 82 00 00 00` + `u32` + `u16`, with trailing
+  scale `u32` (=100). re02 `1764` ↔ re15 `14111`.
+- **outl** stroke color: after `01 0C 00 00 … 00 05`. re21 red `00ffff00` ↔ cyan
+  `ff000000`.
+
+Rust: `patch_fild_cmyk`, `patch_outl_width`, `patch_outl_color` in `cdr-dat`,
+mirroring the existing `patch_trfd_matrix` / `patch_bbox_translate`. See CH00027.
+This is the foundation for a Level-3/4 typed DAT/RIFF writer.

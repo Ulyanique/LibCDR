@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`research/python/decode_payloads.py`): promoted `fild` (CH00006) and `outl`
   (CH00007) to **Verified**, and `outl` stroke CMYK (CH00011) from Hypothesis to
   **Verified**; new knowledge chunk CH00026.
+- `cdr-codegen`: implemented the full set of fixed-size field types in the
+  generated decoders/encoders (U8, U16, F32, Cmyk, Guid, Bitfield, Indirection,
+  Utf16) — previously these hit `unimplemented!`.
+- `cdr-container`: `ContainerLayout` (modern vs CorelDRAW X7 legacy) detection
+  on `Archive`, `has_riff_data_cdr` / `has_data_file_list` / `data_file_list`
+  helpers, layout fields in `ArchiveInfo`, and `content/riffData.cdr` classified
+  as RIFF in `filetype`.
+- Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
+  `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
+  validated offsets) + corpus-validated Python prototype
+  (`research/python/payload_roundtrip.py`); new knowledge chunk CH00027.
 
 ## [0.1.0] - 2026-07-16
 

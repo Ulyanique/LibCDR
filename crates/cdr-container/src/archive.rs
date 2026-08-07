@@ -15,6 +15,45 @@ use std::path::Path;
 use tracing::{debug, info};
 use zip::ZipArchive;
 
+/// Corel ZIP container layout, distinguished by how the RIFF stream and the
+/// payload streams are laid out (see `knowledge/chunks/CH00025`).
+///
+/// # Verified
+///
+/// - **Modern** (`CDRG`+, CorelDRAW X8 / 2017 / … / 2026): RIFF in
+///   `content/root.dat`; payload streams under `content/data/`, resolved via
+///   `content/dataFileList.dat` (size-16 indirection model).
+/// - **Legacy** (`CDRF`, CorelDRAW X7 / CoreVersion 1500): RIFF in
+///   `content/riffData.cdr`; **no** `content/data/` directory and **no**
+///   `content/dataFileList.dat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerLayout {
+    /// `content/root.dat` + `content/data/` + `content/dataFileList.dat`.
+    Modern,
+    /// `content/riffData.cdr`, no `content/data/` (CorelDRAW X7 / CoreVersion 1500).
+    Legacy,
+    /// Layout not yet recognized.
+    Unknown,
+}
+
+impl ContainerLayout {
+    /// Stable short label for CLI / JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::Legacy => "legacy_x7",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for ContainerLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Opened Corel ZIP container.
 pub struct Archive {
     path: Utf8PathBuf,
@@ -126,6 +165,9 @@ impl Archive {
             xml_files: self.entries.iter().filter(|e| e.is_xml()).count(),
             preview_files: self.entries.iter().filter(|e| e.is_preview()).count(),
             has_root_dat: self.contains("content/root.dat"),
+            has_riff_data_cdr: self.contains("content/riffData.cdr"),
+            has_data_file_list: self.contains("content/dataFileList.dat"),
+            layout: self.container_layout(),
             has_metadata: self.contains("META-INF/metadata.xml"),
             has_thumbnail: self.contains("previews/thumbnail.png"),
             kind_counts: self
@@ -153,6 +195,42 @@ impl Archive {
                 .map(|e| e.path.clone()),
             largest_entry_size: self.entries.iter().map(|e| e.size).max().unwrap_or(0),
         }
+    }
+
+    /// Detect the container layout from entry structure.
+    pub fn container_layout(&self) -> ContainerLayout {
+        if self.contains("content/root.dat") {
+            ContainerLayout::Modern
+        } else if self.contains("content/riffData.cdr") {
+            ContainerLayout::Legacy
+        } else {
+            ContainerLayout::Unknown
+        }
+    }
+
+    /// Returns `true` when `content/riffData.cdr` is present (CorelDRAW X7 layout).
+    pub fn has_riff_data_cdr(&self) -> bool {
+        self.contains("content/riffData.cdr")
+    }
+
+    /// Returns `true` when `content/dataFileList.dat` is present (modern layout).
+    pub fn has_data_file_list(&self) -> bool {
+        self.contains("content/dataFileList.dat")
+    }
+
+    /// Parse `content/dataFileList.dat` (newline-separated basenames under
+    /// `content/data/`). Returns an empty vec when absent (legacy layout).
+    pub fn data_file_list(&mut self) -> Result<Vec<String>> {
+        if !self.has_data_file_list() {
+            return Ok(Vec::new());
+        }
+        let text = self.read_text("content/dataFileList.dat")?;
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Returns `true` if an entry exists at `path`.
@@ -258,6 +336,12 @@ pub struct ArchiveInfo {
     pub preview_files: usize,
     /// Whether `content/root.dat` exists.
     pub has_root_dat: bool,
+    /// Whether `content/riffData.cdr` exists (CorelDRAW X7 layout).
+    pub has_riff_data_cdr: bool,
+    /// Whether `content/dataFileList.dat` exists (modern layout).
+    pub has_data_file_list: bool,
+    /// Detected container layout.
+    pub layout: ContainerLayout,
     /// Whether metadata XML exists.
     pub has_metadata: bool,
     /// Whether a thumbnail exists.

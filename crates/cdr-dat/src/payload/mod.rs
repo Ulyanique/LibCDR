@@ -6,6 +6,7 @@
 mod bbox;
 mod fild;
 mod font;
+mod indirection_proxy;
 mod loda;
 mod outl;
 mod spnd;
@@ -16,13 +17,13 @@ mod txtj;
 mod utf16;
 
 pub use bbox::{BboxPayload, decode_bbox, encode_bbox, patch_bbox_translate};
-pub use fild::{FildPayload, FillColor, decode_fild};
+pub use fild::{FildPayload, FillColor, decode_fild, patch_fild_cmyk};
 pub use font::{FontPayload, decode_font};
 pub use loda::{
     LodaGeometry, LodaObjectKind, LodaOutline, LodaPayload, PATH_ATTR_CLOSE, PathCommand,
     PathCoordType, PathPoint, PointI32, decode_loda, extract_embedded_font_family, path_commands,
 };
-pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl};
+pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl, patch_outl_color, patch_outl_width};
 pub use spnd::{SpndPayload, decode_spnd_record};
 pub use stlt::{StltPayload, decode_stlt};
 pub use trfd::{

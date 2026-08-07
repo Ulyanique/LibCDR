@@ -45,3 +45,18 @@ python3 research/python/decode_payloads.py 'samples/re*.cdr'
 
 Story-string (`txsm`) extraction is intentionally not attempted here — the
 authoritative decoder is `cdr_dat::decode_txsm`.
+
+### `python/payload_roundtrip.py`
+
+Typed-DAT-writer prototype: patches `fild` / `outl` payloads **in place**
+(decode → modify known field bytes → encode, preserving header/tail). Mirrors
+the surgical-edit model of the Rust `patch_trfd_matrix` / `patch_bbox_translate`
+and the new `patch_fild_cmyk` / `patch_outl_width` / `patch_outl_color`.
+
+```bash
+python3 research/python/payload_roundtrip.py 'samples/re*.cdr' \
+  --fill 0,255,255,0 --outl-width 3000 --outl-color 255,0,0,0
+```
+
+Validated on the corpus: `fild` cyan→magenta/yellow patch, `outl` width
+`1764→4000` and color `00ffff00→ff000000` all round-trip in place.
