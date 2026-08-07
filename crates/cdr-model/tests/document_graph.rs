@@ -238,6 +238,84 @@ fn stroke_from_outline_on_object() {
 }
 
 #[test]
+fn set_fill_cmyk_patches_object_loda_and_persists() {
+    let path = sample("re03_rect_fill_c100.cdr");
+    if !path.exists() {
+        return;
+    }
+    let dst = temp_written("re03.fill2.cdr");
+    let _ = std::fs::remove_file(&dst);
+    let mut doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert!(shape.loda_ref.is_some(), "loda_ref required for fill patch");
+    assert_eq!(shape.fill, Some(cdr_model::CmykColor { c: 255, m: 0, y: 0, k: 0 }));
+    let id = shape.id;
+
+    doc.set_fill_cmyk(id, 200, 0, 0, 0).expect("set fill");
+    assert_eq!(
+        doc.find_object(id).and_then(|o| o.fill),
+        Some(cdr_model::CmykColor { c: 200, m: 0, y: 0, k: 0 })
+    );
+    doc.write(&dst).expect("write");
+
+    let again = Document::open(&dst).expect("reopen");
+    let filled = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert_eq!(
+        filled.fill,
+        Some(cdr_model::CmykColor { c: 200, m: 0, y: 0, k: 0 }),
+        "patched fill persisted through write"
+    );
+}
+
+#[test]
+fn set_outline_width_patches_object_loda() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let dst = temp_written("re02.width.cdr");
+    let _ = std::fs::remove_file(&dst);
+    let mut doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert!(shape.loda_ref.is_some(), "loda_ref required for width patch");
+    let id = shape.id;
+    let w0 = shape.stroke.as_ref().and_then(|s| s.width_pt).expect("w0");
+
+    doc.set_outline_width_pt(id, w0).expect("set width (same digit width)");
+    doc.write(&dst).expect("write");
+
+    let again = Document::open(&dst).expect("reopen");
+    let w1 = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .and_then(|o| o.stroke.as_ref())
+        .and_then(|s| s.width_pt)
+        .expect("w1");
+    assert!((w1 - w0).abs() < 1e-6, "w0={w0} w1={w1}");
+}
+
+#[test]
 fn text_object_exposes_hello() {
     let path = sample("re19_text_hello_only.cdr");
     if !path.exists() {

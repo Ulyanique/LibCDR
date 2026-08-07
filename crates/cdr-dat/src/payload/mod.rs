@@ -22,6 +22,7 @@ pub use font::{FontPayload, decode_font};
 pub use loda::{
     LodaGeometry, LodaObjectKind, LodaOutline, LodaPayload, PATH_ATTR_CLOSE, PathCommand,
     PathCoordType, PathPoint, PointI32, decode_loda, extract_embedded_font_family, path_commands,
+    patch_loda_fill_cmyk, patch_loda_outline_width,
 };
 pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl, patch_outl_color, patch_outl_width};
 pub use spnd::{SpndPayload, decode_spnd_record};

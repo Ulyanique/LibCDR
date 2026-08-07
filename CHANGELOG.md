@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`research/python/patch_loda_fill_outline.py`) patches the loda inline values
   with digit-width preservation and proves round-trip. cdr-dat patch helpers
   scoped to the shared style resources.
+- Per-object edit API: `cdr-dat::patch_loda_fill_cmyk` /
+  `patch_loda_outline_width` (object `loda` inline fill / outline width), new
+  `Object::loda_ref` populated during enrichment, and `Document::set_fill_cmyk`
+  / `set_outline_width_pt` that patch the object's own `loda` and persist
+  through `Document::write`. Integration tests added.
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

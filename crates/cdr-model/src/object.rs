@@ -74,4 +74,7 @@ pub struct Object {
     /// Locator for the object's `bbox` blob (kept in sync on translate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox_ref: Option<PayloadRef>,
+    /// Locator for the object's own `loda` blob (per-object fill / stroke edits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loda_ref: Option<PayloadRef>,
 }

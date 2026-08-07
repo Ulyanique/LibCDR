@@ -267,6 +267,7 @@ fn lower_node(
                 }
             }
             let loc = bbox_and_transform(chunk, list, streams);
+            let loda_ref = loda_ref_for(chunk, list);
             Some(Object {
                 id,
                 name: Some("Group".into()),
@@ -283,6 +284,7 @@ fn lower_node(
                 source_chunk: Some("grp".into()),
                 trfd_ref: loc.trfd_ref,
                 bbox_ref: loc.bbox_ref,
+                loda_ref,
             })
         }
         "obj" => {
@@ -290,6 +292,7 @@ fn lower_node(
             *next_id += 1;
             let props = classify_object(chunk, list, streams, doc_font_size_pt, doc_font_family);
             let loc = bbox_and_transform(chunk, list, streams);
+            let loda_ref = loda_ref_for(chunk, list);
             Some(Object {
                 id,
                 name: props.name,
@@ -306,6 +309,7 @@ fn lower_node(
                 source_chunk: Some("obj".into()),
                 trfd_ref: loc.trfd_ref,
                 bbox_ref: loc.bbox_ref,
+                loda_ref,
             })
         }
         _ => None,
@@ -627,6 +631,43 @@ struct BBoxAndTransform {
     transform: Option<Transform>,
     bbox_ref: Option<PayloadRef>,
     trfd_ref: Option<PayloadRef>,
+}
+
+/// Build a [`PayloadRef`] from a size-16 indirection chunk, if it resolves to a
+/// numbered data stream.
+fn payload_ref_for(chunk: &Chunk, list: &[String]) -> Option<PayloadRef> {
+    let ind = chunk.indirection.as_ref()?;
+    if ind.stream_id == STREAM_IMMEDIATE {
+        return None;
+    }
+    let basename = list.get(ind.stream_id as usize)?;
+    Some(PayloadRef {
+        stream: format!("content/data/{basename}"),
+        offset: u64::from(ind.offset),
+        size: ind.size,
+    })
+}
+
+/// Locate the object's own `loda` payload ref (surgical per-object edits).
+///
+/// The object's `loda` lives under its own `lgob` scope; the first resolvable
+/// `loda` child with a real stream slice is used. Groups keep their own ref, not
+/// a nested child's.
+fn loda_ref_for(chunk: &Chunk, list: &[String]) -> Option<PayloadRef> {
+    let scope = chunk
+        .children
+        .iter()
+        .find(|c| c.id == "LIST" && c.form_type.as_deref().map(str::trim) == Some("lgob"))
+        .unwrap_or(chunk);
+    for child in scope.walk() {
+        if child.id.trim() != "loda" {
+            continue;
+        }
+        if let Some(r) = payload_ref_for(child, list) {
+            return Some(r);
+        }
+    }
+    None
 }
 
 fn bbox_and_transform(

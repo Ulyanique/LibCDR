@@ -398,6 +398,85 @@ pub fn decode_loda(bytes: &[u8]) -> Result<LodaPayload> {
     })
 }
 
+/// Patch the inline `CMYK100,USER,C,M,Y,K,<alpha>,<guid>,…` fill of an object
+/// `loda` blob **in place** (channels 0..=255).
+///
+/// # Byte-identical round-trip
+///
+/// The fill is variable-length ASCII. To keep the stream byte-identical apart
+/// from the edited values, each channel's digit count must be preserved. Returns
+/// [`Error`] if a new channel needs a different number of digits (callers can
+/// then fall back to a length-prefix-aware writer). Validated on `re03`:
+/// `255,0,0,0 → 200,0,0,0` (`research/python/patch_loda_fill_outline.py`).
+///
+/// See `knowledge/CH00029` — object appearance lives in the object's `loda`,
+/// not the doc-level `fild`.
+pub fn patch_loda_fill_cmyk(bytes: &mut [u8], cmyk: [u8; 4]) -> Result<()> {
+    const PREFIX: &[u8] = b"CMYK100,USER,";
+    let at = bytes
+        .windows(PREFIX.len())
+        .position(|w| w == PREFIX)
+        .ok_or_else(|| Error::binary(0, "no CMYK100 fill found in loda payload"))?;
+    // Parse the four comma-separated channel fields after the prefix.
+    let mut field = 0usize;
+    let mut seg_start = at + PREFIX.len();
+    for i in at + PREFIX.len()..=bytes.len() {
+        let at_comma = i == bytes.len() || bytes[i] == b',';
+        if at_comma {
+            let seg = &bytes[seg_start..i];
+            if field < 4 {
+                let new = cmyk[field].to_string();
+                if seg.len() != new.len() {
+                    return Err(Error::binary(
+                        0,
+                        format!(
+                            "CMYK100 channel {field} digit width must be preserved: {} → {}",
+                            seg.len(),
+                            new.len()
+                        ),
+                    ));
+                }
+                bytes[seg_start..i].copy_from_slice(new.as_bytes());
+            }
+            field += 1;
+            seg_start = i + 1;
+        }
+    }
+    Ok(())
+}
+
+/// Patch the inline outline width `"width":"<raw>"` of an object `loda` blob
+/// **in place**. Width is in the same raw page units as `outl`
+/// (`pt = raw * 72 / 254000`).
+///
+/// # Byte-identical round-trip
+///
+/// Requires preserving the digit width of the width string. Validated on `re02`
+/// (`1764` kept as-is). See `knowledge/CH00029`.
+pub fn patch_loda_outline_width(bytes: &mut [u8], width_raw: u32) -> Result<()> {
+    const KEY: &[u8] = b"\"width\":\"";
+    let start = bytes
+        .windows(KEY.len())
+        .position(|w| w == KEY)
+        .ok_or_else(|| Error::binary(0, "no outline width found in loda payload"))?
+        + KEY.len();
+    let end_rel = bytes[start..]
+        .iter()
+        .position(|&b| b == b'"')
+        .ok_or_else(|| Error::binary(0, "unterminated outline width in loda"))?;
+    let end = start + end_rel;
+    let old = &bytes[start..end];
+    let new = width_raw.to_string();
+    if old.len() != new.len() {
+        return Err(Error::binary(
+            0,
+            format!("outline width digit width must be preserved: {} → {}", old.len(), new.len()),
+        ));
+    }
+    bytes[start..end].copy_from_slice(new.as_bytes());
+    Ok(())
+}
+
 /// Parse `CMYK100,USER,C,M,Y,K,…` ASCII embedded in object `loda`.
 fn extract_cmyk100_fill(bytes: &[u8]) -> Option<FillColor> {
     const PREFIX: &[u8] = b"CMYK100,USER,";
@@ -699,6 +778,33 @@ mod tests {
             extract_embedded_font_family(bytes).as_deref(),
             Some("Arial")
         );
+    }
+
+    #[test]
+    fn patch_loda_fill_preserves_digit_width() {
+        let mut blob = b"CMYK100,USER,255,0,0,0,100,00000000-0000-0000-0000-000000000000".to_vec();
+        let tail = blob[blob.len() - 8..].to_vec();
+        patch_loda_fill_cmyk(&mut blob, [200, 0, 0, 0]).unwrap();
+        let s = String::from_utf8_lossy(&blob);
+        assert!(s.contains("CMYK100,USER,200,0,0,0"), "got {s}");
+        // tail preserved
+        assert_eq!(&blob[blob.len() - 8..], tail.as_slice());
+        assert_eq!(extract_cmyk100_fill(&blob), Some(FillColor::Cmyk { c: 200, m: 0, y: 0, k: 0 }));
+    }
+
+    #[test]
+    fn patch_loda_fill_rejects_digit_width_change() {
+        // 255 has 3 digits; cannot shrink to 1 digit ("0") without resizing.
+        let mut blob = b"CMYK100,USER,255,0,0,0,100".to_vec();
+        assert!(patch_loda_fill_cmyk(&mut blob, [0, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn patch_loda_outline_width_roundtrips() {
+        let mut blob = br#"{"outline":{"color":"CMYK,USER,0,0,0,100","width":"1764"}}"#.to_vec();
+        patch_loda_outline_width(&mut blob, 2000).unwrap();
+        let s = String::from_utf8_lossy(&blob);
+        assert!(s.contains("\"width\":\"2000\""), "got {s}");
     }
 
     #[test]
