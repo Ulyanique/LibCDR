@@ -14,6 +14,7 @@ use cdr_dat::{
     AffineMatrix, OUTLINE_UNITS_PER_POINT, RiffFile, mm_to_units, patch_bbox_translate,
     patch_loda_fill_cmyk, patch_loda_outline_width, patch_trfd_matrix,
 };
+use cdr_version::{FileGeneration, VersionAdapter};
 use cdr_xml::{ColorInfo, ContainerInfo, DocumentMetadata};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -456,6 +457,41 @@ impl Document {
         self.metadata
             .as_ref()
             .and_then(|m| m.app_version.as_deref().or(m.core_version.as_deref()))
+    }
+
+    /// The per-generation format adapter for this document, derived from
+    /// `cdr:CoreVersion` (falls back to the modern layout when unknown).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cdr_version::FileGeneration;
+    /// # fn f(doc: &cdr_model::Document) {
+    /// let gen = doc.generation();
+    /// let _ = gen.as_str();
+    /// let adapter = doc.adapter();
+    /// let _ = adapter.riff_entry_path();
+    /// # }
+    /// ```
+    pub fn generation(&self) -> FileGeneration {
+        self.core_version_u32()
+            .map(FileGeneration::from_core_version)
+            .unwrap_or(FileGeneration::Modern)
+    }
+
+    /// Boxed [`VersionAdapter`] for this document's generation.
+    pub fn adapter(&self) -> Box<dyn VersionAdapter> {
+        self.core_version_u32()
+            .map(cdr_version::adapter_for_core_version)
+            .unwrap_or_else(|| Box::new(cdr_version::UnknownAdapter))
+    }
+
+    /// `cdr:CoreVersion` parsed as `u32`, if present.
+    pub fn core_version_u32(&self) -> Option<u32> {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.core_version.as_deref())
+            .and_then(|s| s.parse().ok())
     }
 
     /// Iterate pages.

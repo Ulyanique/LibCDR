@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Object::loda_ref` populated during enrichment, and `Document::set_fill_cmyk`
   / `set_outline_width_pt` that patch the object's own `loda` and persist
   through `Document::write`. Integration tests added.
+- `cdr-model` integrates `cdr-version`: `Document::generation()` /
+  `adapter()` / `core_version_u32()` derive the per-generation format adapter
+  from `cdr:CoreVersion`; cdr-version types re-exported from `cdr_model`.
+- Corpus cross-check of `stlt`/`spnd`/`trfd` decoders
+  (`research/python/crosscheck_payloads.py`): re19=12pt, re20=36pt, spnd=1,
+  re12 rot=45°, re23 scale=2.0 — consistent with existing notes.
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

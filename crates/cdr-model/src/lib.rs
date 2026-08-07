@@ -34,6 +34,7 @@ mod write_context;
 
 pub use cdr_container::PackReport;
 pub use cdr_core::ObjectId;
+pub use cdr_version::{FileGeneration, VersionAdapter, adapter_for_core_version};
 pub use document::{Document, DocumentOpenOptions, DocumentWriteMode, DocumentWriteOptions};
 pub use write_context::ArchiveWriteContext;
 pub use enrich::{enrich_from_root, parse_list_bytes};

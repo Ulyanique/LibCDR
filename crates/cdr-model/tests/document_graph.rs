@@ -396,6 +396,21 @@ fn root_dat_is_cdrt_riff() {
     assert!(riff.root.node_count() >= 1);
 }
 
+#[test]
+fn document_exposes_generation_and_adapter() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    assert_eq!(doc.core_version_u32(), Some(2600));
+    assert_eq!(doc.generation(), cdr_model::FileGeneration::Modern);
+    let adapter = doc.adapter();
+    assert_eq!(adapter.riff_entry_path(), "content/root.dat");
+    assert!(adapter.has_stream_indirections());
+    assert_eq!(adapter.format_revision().as_deref(), Some("CDRT"));
+}
+
 fn temp_written(name: &str) -> PathBuf {
     let mut dir = std::env::temp_dir();
     dir.push(format!("cdr-rs-doc-write-{}-{}", std::process::id(), name));
