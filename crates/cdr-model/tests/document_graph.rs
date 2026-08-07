@@ -238,6 +238,31 @@ fn stroke_from_outline_on_object() {
 }
 
 #[test]
+fn object_exposes_flags_usdn_obbx() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    // flgs is an immediate u32 bit-flag chunk on objects.
+    assert!(shape.flags.is_some(), "flags={:?}", shape.flags);
+    assert_eq!(shape.flags.unwrap() & 0xFF_0000_00, 0x08_00_00_00);
+    // usdn is an immediate sequential id.
+    assert!(shape.usdn.is_some(), "usdn={:?}", shape.usdn);
+    // obbx (tight + loose boxes) should exist and be non-degenerate.
+    let obbx = shape.obbx.expect("obbx");
+    assert!(obbx.tight.width > 0.0, "tight={:?}", obbx.tight);
+    assert!(obbx.loose.width > 0.0, "loose={:?}", obbx.loose);
+}
+
+#[test]
 fn set_fill_cmyk_patches_object_loda_and_persists() {
     let path = sample("re03_rect_fill_c100.cdr");
     if !path.exists() {

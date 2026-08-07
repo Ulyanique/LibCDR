@@ -75,3 +75,23 @@ python3 research/python/patch_loda_fill_outline.py 'samples/re02_rect.cdr' --wid
 ```
 
 See knowledge/CH00029 for the ownership model.
+
+### `python/coverage_map.py`
+
+Builds the **modern-CDR coverage map** (`docs/ModernCoverage.md`): inventories
+every leaf FourCC and LIST type across modern (`CDRT`) samples and classifies
+each as DECODED / PARTIAL / UNKNOWN to drive the 100%-coverage effort.
+
+```bash
+python3 research/python/coverage_map.py 'samples/*.cdr' > coverage_report.txt
+```
+
+### `python/dump_unknown.py`
+
+Dumps the still-undecoded leaf chunks (default: `flgs`/`spid`/`obbx`/`usdn`/
+`ftil`/`bmp`/`lnkt`) per object subtree, resolving size-16 indirections, so
+their structure can be reverse-engineered.
+
+```bash
+python3 research/python/dump_unknown.py 'samples/re02_rect.cdr' --fourcc obbx
+```

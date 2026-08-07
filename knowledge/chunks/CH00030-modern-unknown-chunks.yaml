@@ -1,0 +1,42 @@
+id: CH00030
+title: Modern CDR previously-unknown leaf chunks (flgs/spid/usdn/obbx/ftil)
+fourcc: null
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 25
+samples:
+  - re02_rect.cdr
+  - re03_rect_fill_c100.cdr
+  - re05_ellipse.cdr
+  - re18_rect_rounded.cdr
+  - test.cdr
+tools:
+  - path: research/python/coverage_map.py
+    note: "Inventories all modern leaf FourCCs / LIST types and flags gaps"
+  - path: research/python/dump_unknown.py
+    note: "Dumps undecoded chunks per object subtree"
+notes: |
+  Initial reverse-engineering of the modern-CDR coverage gaps. Structural
+  findings:
+
+  - flgs: immediate u32 bit-flags at page / layer / object level
+    (e.g. object flgs = 0x08000200). Semantics per level not yet decoded.
+  - spid: size-16 indirection resolving to a 16-byte GUID-like object id
+    (unique per object; not a reference index). Cross-ref vs bmp/lnkt TBD.
+  - usdn: immediate u32 sequential id, decrementing per object in reverse
+    document order (11, 10, 9, 8, … on re02). Likely a per-page object ordinal
+    or "user defined serial".
+  - obbx: 32 bytes = two 4×i32 bounding boxes. First 16 bytes equal the object's
+    `bbox` exactly; second pair is a slightly inset box (control-point / loose
+    bounds). Compare `bbox` (tight) vs `obbx` (tight+loose).
+  - ftil: 48 bytes = 6×f64 affine transform, identity on the sample corpus
+    (1,0,0,0,1,0). Likely the fill pattern/gradient transform (doc-level, shared
+    style) — distinct from the inline loda fill.
+
+  Bitmap/link tables (bmp / lnkt) appear only in rich samples (test.cdr) and are
+  not yet studied.
+
+  These are the primary gaps for reaching 100% coverage of modern CDR
+  (see docs/ModernCoverage.md).

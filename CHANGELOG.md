@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Integration test opens the X7 sample, verifies generation = X7, CDRF form and
   riffData.cdr summary. (X7 object enrichment remains unsupported — the legacy
   `cmpr` compressed LIST layout is a separate track.)
+- Modern-CDR coverage: added `docs/ModernCoverage.md` (live inventory + gap
+  list) and `research/python/coverage_map.py` + `dump_unknown.py`. Reverse-
+  engineered the previously-unknown leaf chunks `flgs` (immediate u32 flags),
+  `spid` (16-byte id), `usdn` (sequential id), `obbx` (two 4×i32 boxes: tight +
+  loose) and `ftil` (6×f64 fill transform). New `cdr-dat::payload::object_meta`
+  decoders and typed `Object::flags` / `usdn` / `obbx` on the Document Graph.
+  New knowledge chunk CH00030. Coverage by chunk kind: 17/22 decoded (77%).
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

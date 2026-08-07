@@ -140,6 +140,7 @@ Python / Go / Node / C# / …
 
 - [Architecture](docs/Architecture.md)
 - [Binary format notes](docs/BinaryFormat.md)
+- [Modern CDR coverage map](docs/ModernCoverage.md)
 - [Format notes](docs/FormatNotes.md)
 - [Reverse engineering](docs/ReverseEngineering.md)
 - [Roadmap](docs/Roadmap.md)

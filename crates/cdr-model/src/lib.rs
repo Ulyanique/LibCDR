@@ -39,8 +39,8 @@ pub use document::{Document, DocumentOpenOptions, DocumentWriteMode, DocumentWri
 pub use write_context::ArchiveWriteContext;
 pub use enrich::{enrich_from_root, parse_list_bytes};
 pub use geometry::{
-    BoundingBox, CmykColor, Matrix2d, PathCommand, Point, ShapeGeometry, Stroke, TextContent,
-    Transform,
+    BoundingBox, BoundingBoxExtras, CmykColor, Matrix2d, PathCommand, Point, ShapeGeometry, Stroke,
+    TextContent, Transform,
 };
 pub use layer::Layer;
 pub use object::{Object, ObjectKind, PayloadRef};

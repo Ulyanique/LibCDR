@@ -1,6 +1,6 @@
 //! Drawable / structural objects.
 
-use crate::geometry::{BoundingBox, CmykColor, ShapeGeometry, Stroke, TextContent, Transform};
+use crate::geometry::{BoundingBox, BoundingBoxExtras, CmykColor, ShapeGeometry, Stroke, TextContent, Transform};
 use crate::style::StyleRef;
 use crate::unknown_prop::UnknownProperty;
 use cdr_core::ObjectId;
@@ -77,4 +77,13 @@ pub struct Object {
     /// Locator for the object's own `loda` blob (per-object fill / stroke edits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loda_ref: Option<PayloadRef>,
+    /// Raw `flgs` bit-flags when decoded (page/layer/object).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<u32>,
+    /// `usdn` sequential id when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usdn: Option<u32>,
+    /// Decoded `obbx` (tight + loose bounding boxes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obbx: Option<BoundingBoxExtras>,
 }
