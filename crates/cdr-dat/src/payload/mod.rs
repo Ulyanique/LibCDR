@@ -26,8 +26,9 @@ pub use loda::{
     patch_loda_fill_cmyk, patch_loda_outline_width,
 };
 pub use object_meta::{
-    BboxQuad, FillTransform, FlagsPayload, ObBoxes, SpriteIdPayload, UsdnPayload, decode_fill_transform,
-    decode_flags, decode_obbx, decode_sprite_id, decode_usdn,
+    BitmapsHeader, BboxQuad, FillTransform, FlagsPayload, LinkRecord, ObBoxes, SpriteIdPayload,
+    UsdnPayload, decode_fill_transform, decode_flags, decode_link_record, decode_obbx,
+    decode_sprite_id, decode_usdn, parse_bitmaps_header,
 };
 pub use outl::{OUTLINE_UNITS_PER_POINT, OutlPayload, decode_outl, patch_outl_color, patch_outl_width};
 pub use spnd::{SpndPayload, decode_spnd_record};

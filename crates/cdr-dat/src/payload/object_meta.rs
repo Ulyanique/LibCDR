@@ -133,6 +133,62 @@ pub fn decode_fill_transform(bytes: &[u8]) -> Result<FillTransform> {
     })
 }
 
+/// Decoded `lnkt` (linked-resource) record — structural (Likely).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRecord {
+    /// Declared record length (first `u32`).
+    pub total_size: u32,
+    /// Raw remaining header fields (semantics not yet decoded).
+    pub header: Vec<u32>,
+    /// Raw bytes for round-trip safety.
+    pub raw: UnknownBytes,
+}
+
+/// Decode a `lnkt` record (size-16 indirection target in `data1.dat`).
+pub fn decode_link_record(bytes: &[u8]) -> Result<LinkRecord> {
+    if bytes.len() < 4 {
+        return Err(cdr_core::Error::binary(0, "lnkt record too small"));
+    }
+    let total_size = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let mut header = Vec::new();
+    let mut i = 4;
+    while i + 4 <= bytes.len() && header.len() < 8 {
+        header.push(u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()));
+        i += 4;
+    }
+    Ok(LinkRecord {
+        total_size,
+        header,
+        raw: UnknownBytes::at(0, bytes.to_vec()),
+    })
+}
+
+/// Parsed header of `content/data/Bitmaps.dat` (container, Likely).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitmapsHeader {
+    /// Number of embedded bitmaps.
+    pub bitmap_count: u32,
+    /// Version / flags field.
+    pub version: u32,
+    /// Unknown field.
+    pub unknown: u32,
+    /// Total data size (file length - 8 on the sample corpus).
+    pub total_data_size: u32,
+}
+
+/// Parse the `Bitmaps.dat` container header (first 16 bytes).
+pub fn parse_bitmaps_header(bytes: &[u8]) -> Result<BitmapsHeader> {
+    if bytes.len() < 16 {
+        return Err(cdr_core::Error::binary(0, "Bitmaps.dat header too small"));
+    }
+    Ok(BitmapsHeader {
+        bitmap_count: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+        version: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        unknown: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        total_data_size: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +234,29 @@ mod tests {
         assert!(decode_obbx(&[0; 8]).is_err());
         assert!(decode_sprite_id(&[0; 4]).is_err());
         assert!(decode_fill_transform(&[0; 4]).is_err());
+    }
+
+    #[test]
+    fn decode_link_record_parses_header() {
+        let mut b = vec![0u8; 52];
+        b[0..4].copy_from_slice(&0x34u32.to_le_bytes());
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[8..12].copy_from_slice(&0x0cu32.to_le_bytes());
+        let lr = decode_link_record(&b).unwrap();
+        assert_eq!(lr.total_size, 0x34);
+        assert_eq!(lr.header[0], 1);
+        assert_eq!(lr.header[1], 0x0c);
+    }
+
+    #[test]
+    fn parse_bitmaps_header_counts() {
+        let mut b = vec![0u8; 32];
+        b[0..4].copy_from_slice(&7u32.to_le_bytes());
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[12..16].copy_from_slice(&9_285_626u32.to_le_bytes());
+        let h = parse_bitmaps_header(&b).unwrap();
+        assert_eq!(h.bitmap_count, 7);
+        assert_eq!(h.version, 1);
+        assert_eq!(h.total_data_size, 9_285_626);
     }
 }

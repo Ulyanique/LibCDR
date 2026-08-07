@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loose) and `ftil` (6×f64 fill transform). New `cdr-dat::payload::object_meta`
   decoders and typed `Object::flags` / `usdn` / `obbx` on the Document Graph.
   New knowledge chunk CH00030. Coverage by chunk kind: 17/22 decoded (77%).
+- Bitmap/link table study: `bmp` resolves to the whole `Bitmaps.dat` stream,
+  `lnkt` to a 52-byte record in `data1.dat`. Parsed `Bitmaps.dat` container
+  header (`parse_bitmaps_header`: bitmap_count/version/total_data_size) and
+  `lnkt` record (`decode_link_record`) in `object_meta`; Corel raster pixel
+  decode deferred. New knowledge chunk CH00031.
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

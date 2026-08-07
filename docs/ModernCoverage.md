@@ -39,8 +39,8 @@ Confidence labels follow the project conventions
 | `mcfg` | Partial | Document config block |
 | `pref` | Partial | Preferences block |
 | `ptrt` | Partial | Pointer/registry block |
-| `bmp ` | Partial (test.cdr) | Bitmap table — structure TBD |
-| `lnkt` | Partial (test.cdr) | Link table — structure TBD |
+| `bmp ` | Identified | Indirection to the whole `Bitmaps.dat` stream; container header parsed, pixel decode deferred (CH00031) |
+| `lnkt` | Identified | 52-byte linked-resource record in `data1.dat`; semantics TBD (CH00031) |
 
 ## LIST form types (modern)
 
@@ -69,13 +69,18 @@ Confidence labels follow the project conventions
    rotation/curve samples to prove).
 5. `ftil` — fill transform semantics; distinguish from inline loda fill
    (identity on corpus; non-identity appears for gradient/pattern fills).
-6. `bmp ` / `lnkt` (test.cdr) — bitmap and link tables (needs rich samples).
+6. `bmp ` / `lnkt` (test.cdr) — bitmap/link tables: container header parsed
+   (bitmap_count, total_data_size) and `bmp` = whole `Bitmaps.dat` stream
+   resolved; Corel raster pixel decode deferred (CH00031).
 7. `mcfg`/`pref`/`ptrt` — document config/preferences/pointer blocks.
 8. Deeper `loda` coverage (embedded bitmap fills, gradients, patterns).
 
 ### Coverage status (2026-08-07)
 
-- Leaf FourCC kinds: **17/22 decoded (77%)**, 4 partial, 1 unknown (`bmp`).
+- Leaf FourCC kinds: **17/22 decoded (77%)**; `bmp`/`lnkt`/`mcfg`/`pref`/`ptrt`
+  are structurally identified (container headers / indirections resolved) but
+  not fully decoded. The only chunk whose payload semantics are entirely
+  unknown is the Corel raster **bitmap pixel data** inside `Bitmaps.dat`.
 - The `flgs`/`spid`/`usdn`/`obbx`/`ftil` chunks are now typed on the
   Document Graph (`Object::flags` / `usdn` / `obbx`), with `cdr-dat`
   decoders in `object_meta.rs` (see CH00030).
