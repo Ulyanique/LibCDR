@@ -1,0 +1,39 @@
+id: CH00027
+title: Patch-based typed DAT writer (fild / outl)
+fourcc: null
+status: Verified
+introduced: ZCF
+removed: null
+confidence: 90
+observed_in: 8
+samples:
+  - re02_rect.cdr
+  - re03_rect_fill_c100.cdr
+  - re15_outline_thick.cdr
+  - re21_outline_red.cdr
+tools:
+  - path: research/python/payload_roundtrip.py
+    note: "Patches fild/outl in place and re-decodes to prove round-trip"
+  - path: crates/cdr-dat/src/payload/fild.rs
+    note: "patch_fild_cmyk"
+  - path: crates/cdr-dat/src/payload/outl.rs
+    note: "patch_outl_width / patch_outl_color"
+notes: |
+  The typed DAT writer follows the surgical-edit model already used for bbox /
+  trfd (encode_bbox / patch_trfd_matrix): decode the referenced stream slice,
+  modify only the known field bytes, and write the record back in place. The
+  rest of the record (GUID, header, tail) is preserved, so the stream is
+  byte-identical apart from the edited field.
+
+  Patch offsets (verified with research/python/payload_roundtrip.py):
+
+  - fild solid CMYK: 4 channel bytes after 01 0C 00 00 + 00 11 00 05 00 00 00 00 00,
+    trailed by 07 10. re03 Cyan ff000000 patched to Magenta 00ff0000 / yellow.
+  - outl width: 4 bytes after 01 00 00 00 82 00 00 00 + u32 + u16; scale u32 (=100)
+    follows. re02 width 1764 patched to 4000; re-decodes 0.5pt -> 1.13pt.
+  - outl stroke color: 4 bytes after 01 0C 00 00 .. 00 05. re21 red 00ffff00
+    patched to cyan ff000000.
+
+  Rust: patch_fild_cmyk / patch_outl_width / patch_outl_color in cdr-dat
+  (mirrors of the Python offsets). Together with the existing bbox/trfd patches
+  this is the foundation of a Level-3/4 typed DAT writer.

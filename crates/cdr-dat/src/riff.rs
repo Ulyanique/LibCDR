@@ -82,6 +82,14 @@ impl RiffFile {
         crate::indirection::collect_indirections(&self.root, data)
     }
 
+    /// Resolve the `cdr:CoreVersion` from the root form type (e.g. `CDRT` → `2600`).
+    ///
+    /// Uses the corpus-verified [`crate::core_version_for_form_type`] mapping.
+    /// Returns `None` for non-`CDR*` forms or unknown revision letters.
+    pub fn format_version(&self) -> Option<u32> {
+        self.root.form_type.as_deref().and_then(crate::core_version_for_form_type)
+    }
+
     /// Collect indirections, resolving streams via `dataFileList` basenames.
     pub fn indirections_with_list(
         &self,

@@ -17,6 +17,7 @@
 mod chunk;
 mod detect;
 mod entropy;
+mod format_version;
 mod hex;
 mod indirection;
 mod payload;
@@ -24,6 +25,9 @@ mod reader;
 mod riff;
 
 pub use chunk::{Chunk, ChunkKind};
+pub use format_version::{
+    FormatVersion, core_version_for_form_type, form_type_for_core_version,
+};
 pub use detect::{
     Detection, DetectionKind, detect_floats, detect_matrices, detect_offsets, detect_strings,
     scan_all,

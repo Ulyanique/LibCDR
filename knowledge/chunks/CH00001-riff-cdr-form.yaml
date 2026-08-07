@@ -5,7 +5,7 @@ status: Verified
 introduced: ZCF
 removed: null
 confidence: 100
-observed_in: 15
+observed_in: 16
 fields:
   - name: magic
     type: fourcc
@@ -14,7 +14,10 @@ fields:
     type: u32_le
   - name: form_type
     type: fourcc
-    note: "CDRH..CDRT revision letter encodes format generation (Likely)"
+    note: "CDRF..CDRT; the revision letter is a format-generation counter selected by cdr:CoreVersion (see CH00025)"
 notes: |
-  Present in content/root.dat across the current corpus.
-  Fourth character of form type varies by sample generation.
+  Present in content/root.dat (v16+) and content/riffData.cdr (v15) across the
+  corpus. The fourth character of the form type is **Verified** to encode the
+  file-format generation, driven by the cdr:CoreVersion metadata value.
+  See knowledge/chunks/CH00025-format-version.yaml for the full mapping and
+  cdr_dat::format_version.

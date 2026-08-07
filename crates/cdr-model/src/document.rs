@@ -1,6 +1,6 @@
 //! Document Graph root and loader.
 
-use crate::geometry::BoundingBox;
+use crate::geometry::{BoundingBox, CmykColor};
 use crate::layer::Layer;
 use crate::page::Page;
 use crate::resource::{Resource, ResourceKind};
@@ -11,8 +11,10 @@ use cdr_container::{Archive, PackReport, pack_entries, read_zip_entries, rewrite
 use cdr_core::{Error, LayerId, ObjectId, PageId, ResourceId, Result};
 use crate::object::PayloadRef;
 use cdr_dat::{
-    AffineMatrix, RiffFile, mm_to_units, patch_bbox_translate, patch_trfd_matrix,
+    AffineMatrix, OUTLINE_UNITS_PER_POINT, RiffFile, mm_to_units, patch_bbox_translate,
+    patch_loda_fill_cmyk, patch_loda_outline_width, patch_trfd_matrix,
 };
+use cdr_version::{FileGeneration, VersionAdapter};
 use cdr_xml::{ColorInfo, ContainerInfo, DocumentMetadata};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -147,12 +149,19 @@ impl Document {
 
         let mut riff_summaries = Vec::new();
         if options.parse_riff {
-            let dat_paths: Vec<String> = archive
+            // Include the primary RIFF stream (content/root.dat or, for CorelDRAW
+            // X7 / CDRF, content/riffData.cdr) plus any other .dat entries.
+            let mut dat_paths: Vec<String> = archive
                 .entries()
                 .iter()
                 .filter(|e| e.is_dat())
                 .map(|e| e.path.clone())
                 .collect();
+            if let Some(riff) = archive.riff_entry_path()
+                && !dat_paths.iter().any(|p| p == riff)
+            {
+                dat_paths.push(riff.to_owned());
+            }
             for path in dat_paths {
                 match archive.read(&path) {
                     Ok(bytes) => match RiffFile::parse_named(&bytes, Some(path.clone())) {
@@ -364,6 +373,53 @@ impl Document {
         Ok(())
     }
 
+    /// Set the per-object solid fill (0..=255 / CMYK100) by patching the object's
+    /// own `loda` inline `CMYK100,USER,C,M,Y,K,…` fill in place.
+    ///
+    /// The object's appearance lives in its `loda` (see `knowledge/CH00029`), not
+    /// the doc-level `fild` (shared style). Requires the new channel digit widths
+    /// to match the existing ones for a byte-identical round-trip
+    /// ([`patch_loda_fill_cmyk`] errors otherwise). Updates [`Object::fill`] on
+    /// success.
+    pub fn set_fill_cmyk(&mut self, id: ObjectId, c: u8, m: u8, y: u8, k: u8) -> Result<()> {
+        let loda_ref = self
+            .find_object(id)
+            .ok_or_else(|| Error::msg(format!("object {id} not found")))?
+            .loda_ref
+            .clone()
+            .ok_or_else(|| Error::msg(format!("object {id} has no loda_ref (cannot patch fill)")))?;
+        self.patch_stream_range(&loda_ref, |slice| patch_loda_fill_cmyk(slice, [c, m, y, k]))?;
+        if let Some(obj) = self.find_object_mut(id) {
+            obj.fill = Some(CmykColor { c, m, y, k });
+        }
+        Ok(())
+    }
+
+    /// Set the per-object outline width (in points) by patching the object's own
+    /// `loda` inline `"outline":{"width":<raw>}` value in place.
+    ///
+    /// Width is converted to page units via [`OUTLINE_UNITS_PER_POINT`]. Requires
+    /// preserving the digit width of the width string for a byte-identical
+    /// round-trip. Updates [`Object::stroke`] width on success.
+    pub fn set_outline_width_pt(&mut self, id: ObjectId, width_pt: f64) -> Result<()> {
+        let loda_ref = self
+            .find_object(id)
+            .ok_or_else(|| Error::msg(format!("object {id} not found")))?
+            .loda_ref
+            .clone()
+            .ok_or_else(|| {
+                Error::msg(format!("object {id} has no loda_ref (cannot patch width)"))
+            })?;
+        let raw = (width_pt * OUTLINE_UNITS_PER_POINT).round() as u32;
+        self.patch_stream_range(&loda_ref, |slice| patch_loda_outline_width(slice, raw))?;
+        if let Some(obj) = self.find_object_mut(id) {
+            if let Some(s) = obj.stroke.as_mut() {
+                s.width_pt = Some(width_pt);
+            }
+        }
+        Ok(())
+    }
+
     fn patch_stream_range(
         &mut self,
         loc: &PayloadRef,
@@ -408,6 +464,41 @@ impl Document {
         self.metadata
             .as_ref()
             .and_then(|m| m.app_version.as_deref().or(m.core_version.as_deref()))
+    }
+
+    /// The per-generation format adapter for this document, derived from
+    /// `cdr:CoreVersion` (falls back to the modern layout when unknown).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cdr_version::FileGeneration;
+    /// # fn f(doc: &cdr_model::Document) {
+    /// let gen = doc.generation();
+    /// let _ = gen.as_str();
+    /// let adapter = doc.adapter();
+    /// let _ = adapter.riff_entry_path();
+    /// # }
+    /// ```
+    pub fn generation(&self) -> FileGeneration {
+        self.core_version_u32()
+            .map(FileGeneration::from_core_version)
+            .unwrap_or(FileGeneration::Modern)
+    }
+
+    /// Boxed [`VersionAdapter`] for this document's generation.
+    pub fn adapter(&self) -> Box<dyn VersionAdapter> {
+        self.core_version_u32()
+            .map(cdr_version::adapter_for_core_version)
+            .unwrap_or_else(|| Box::new(cdr_version::UnknownAdapter))
+    }
+
+    /// `cdr:CoreVersion` parsed as `u32`, if present.
+    pub fn core_version_u32(&self) -> Option<u32> {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.core_version.as_deref())
+            .and_then(|s| s.parse().ok())
     }
 
     /// Iterate pages.

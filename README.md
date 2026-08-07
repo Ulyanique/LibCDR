@@ -125,6 +125,7 @@ Python / Go / Node / C# / …
 | `cdr-core` | errors, IDs, hypotheses, `UnknownBytes` |
 | `cdr-container` | ZIP/ZCF, entry kinds, unpack |
 | `cdr-xml` | metadata / container / color |
+| `cdr-version` | per-generation format adapters (X7 vs modern layout) |
 | `cdr-dat` | RIFF, BinaryReader, RE detectors |
 | `cdr-model` | Document Graph |
 | `cdr-preview` | thumbnails |
@@ -139,11 +140,13 @@ Python / Go / Node / C# / …
 
 - [Architecture](docs/Architecture.md)
 - [Binary format notes](docs/BinaryFormat.md)
+- [Modern CDR coverage map](docs/ModernCoverage.md)
 - [Format notes](docs/FormatNotes.md)
 - [Reverse engineering](docs/ReverseEngineering.md)
 - [Roadmap](docs/Roadmap.md)
 - [Contributing](docs/Contributing.md)
 - [Knowledge base](knowledge/README.md)
+- [Project analysis](docs/ProjectAnalysis.md) (state + format findings snapshot)
 
 ## License
 

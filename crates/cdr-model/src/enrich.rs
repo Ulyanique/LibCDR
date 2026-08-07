@@ -25,9 +25,10 @@ use crate::page::Page;
 use crate::unknown_prop::UnknownProperty;
 use cdr_core::{LayerId, ObjectId, UnknownBytes};
 use cdr_dat::{
-    Chunk, FillColor, LodaGeometry, LodaObjectKind, RiffFile, StreamBuffers, decode_bbox,
-    decode_font, decode_loda, decode_spnd_record, decode_stlt, decode_trfd, decode_txsm,
-    decode_txtj, extract_embedded_font_family, parse_data_file_list, path_commands, slice_stream,
+    Chunk, FillColor, LodaGeometry, LodaObjectKind, RiffFile, STREAM_IMMEDIATE, StreamBuffers,
+    decode_bbox, decode_font, decode_loda, decode_obbx, decode_spnd_record, decode_stlt,
+    decode_trfd, decode_txsm, decode_txtj, extract_embedded_font_family, parse_data_file_list,
+    path_commands, slice_stream,
 };
 use std::collections::BTreeMap;
 
@@ -267,6 +268,8 @@ fn lower_node(
                 }
             }
             let loc = bbox_and_transform(chunk, list, streams);
+            let loda_ref = loda_ref_for(chunk, list);
+            let meta = object_meta_for(chunk, list, streams);
             Some(Object {
                 id,
                 name: Some("Group".into()),
@@ -283,6 +286,10 @@ fn lower_node(
                 source_chunk: Some("grp".into()),
                 trfd_ref: loc.trfd_ref,
                 bbox_ref: loc.bbox_ref,
+                loda_ref,
+                flags: meta.flags,
+                usdn: meta.usdn,
+                obbx: meta.obbx,
             })
         }
         "obj" => {
@@ -290,6 +297,8 @@ fn lower_node(
             *next_id += 1;
             let props = classify_object(chunk, list, streams, doc_font_size_pt, doc_font_family);
             let loc = bbox_and_transform(chunk, list, streams);
+            let loda_ref = loda_ref_for(chunk, list);
+            let meta = object_meta_for(chunk, list, streams);
             Some(Object {
                 id,
                 name: props.name,
@@ -306,6 +315,10 @@ fn lower_node(
                 source_chunk: Some("obj".into()),
                 trfd_ref: loc.trfd_ref,
                 bbox_ref: loc.bbox_ref,
+                loda_ref,
+                flags: meta.flags,
+                usdn: meta.usdn,
+                obbx: meta.obbx,
             })
         }
         _ => None,
@@ -627,6 +640,88 @@ struct BBoxAndTransform {
     transform: Option<Transform>,
     bbox_ref: Option<PayloadRef>,
     trfd_ref: Option<PayloadRef>,
+}
+
+/// Build a [`PayloadRef`] from a size-16 indirection chunk, if it resolves to a
+/// numbered data stream.
+fn payload_ref_for(chunk: &Chunk, list: &[String]) -> Option<PayloadRef> {
+    let ind = chunk.indirection.as_ref()?;
+    if ind.stream_id == STREAM_IMMEDIATE {
+        return None;
+    }
+    let basename = list.get(ind.stream_id as usize)?;
+    Some(PayloadRef {
+        stream: format!("content/data/{basename}"),
+        offset: u64::from(ind.offset),
+        size: ind.size,
+    })
+}
+
+/// Locate the object's own `loda` payload ref (surgical per-object edits).
+///
+/// The object's `loda` lives under its own `lgob` scope; the first resolvable
+/// `loda` child with a real stream slice is used. Groups keep their own ref, not
+/// a nested child's.
+fn loda_ref_for(chunk: &Chunk, list: &[String]) -> Option<PayloadRef> {
+    let scope = chunk
+        .children
+        .iter()
+        .find(|c| c.id == "LIST" && c.form_type.as_deref().map(str::trim) == Some("lgob"))
+        .unwrap_or(chunk);
+    for child in scope.walk() {
+        if child.id.trim() != "loda" {
+            continue;
+        }
+        if let Some(r) = payload_ref_for(child, list) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// Decoded per-object metadata from `flgs`/`usdn`/`obbx`.
+#[derive(Default)]
+struct ObjectMeta {
+    flags: Option<u32>,
+    usdn: Option<u32>,
+    obbx: Option<BoundingBoxExtras>,
+}
+
+/// Collect typed metadata from the object's direct leaves (`flgs` immediate,
+/// `usdn` immediate, `obbx` 32-byte resolved slice).
+fn object_meta_for(chunk: &Chunk, list: &[String], streams: &StreamBuffers<'_>) -> ObjectMeta {
+    let mut out = ObjectMeta::default();
+    for child in chunk.walk() {
+        match child.id.trim() {
+            "flgs" => {
+                if let Some(ind) = child.indirection.as_ref()
+                    && ind.is_immediate()
+                {
+                    out.flags = Some(ind.offset);
+                }
+            }
+            "usdn" => {
+                if let Some(ind) = child.indirection.as_ref()
+                    && ind.is_immediate()
+                {
+                    out.usdn = Some(ind.offset);
+                }
+            }
+            "obbx" => {
+                if out.obbx.is_none()
+                    && let Some(bytes) = slice_ind(child, list, streams)
+                    && let Ok(obbx) = decode_obbx(&bytes)
+                {
+                    out.obbx = Some(BoundingBoxExtras::from_quads(
+                        [obbx.tight.x1, obbx.tight.y1, obbx.tight.x2, obbx.tight.y2],
+                        [obbx.loose.x1, obbx.loose.y1, obbx.loose.x2, obbx.loose.y2],
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn bbox_and_transform(

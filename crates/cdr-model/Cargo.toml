@@ -14,6 +14,7 @@ camino = { workspace = true }
 cdr-container = { workspace = true }
 cdr-core = { workspace = true }
 cdr-dat = { workspace = true }
+cdr-version = { workspace = true }
 cdr-xml = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }

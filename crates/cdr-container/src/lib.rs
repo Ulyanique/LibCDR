@@ -20,7 +20,7 @@ mod pack;
 mod tree;
 mod unpack;
 
-pub use archive::{Archive, ArchiveInfo, ArchiveStatistics, ClassifiedEntry};
+pub use archive::{Archive, ArchiveInfo, ArchiveStatistics, ClassifiedEntry, ContainerLayout};
 pub use entry::ArchiveEntry;
 pub use filetype::{EntryKind, detect_entry_kind};
 pub use mimetype::{EXPECTED_MIMETYPES, MimeType};

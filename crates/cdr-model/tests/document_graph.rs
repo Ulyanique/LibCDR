@@ -238,6 +238,109 @@ fn stroke_from_outline_on_object() {
 }
 
 #[test]
+fn object_exposes_flags_usdn_obbx() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    // flgs is an immediate u32 bit-flag chunk on objects.
+    assert!(shape.flags.is_some(), "flags={:?}", shape.flags);
+    assert_eq!(shape.flags.unwrap() & 0xFF_0000_00, 0x08_00_00_00);
+    // usdn is an immediate sequential id.
+    assert!(shape.usdn.is_some(), "usdn={:?}", shape.usdn);
+    // obbx (tight + loose boxes) should exist and be non-degenerate.
+    let obbx = shape.obbx.expect("obbx");
+    assert!(obbx.tight.width > 0.0, "tight={:?}", obbx.tight);
+    assert!(obbx.loose.width > 0.0, "loose={:?}", obbx.loose);
+}
+
+#[test]
+fn set_fill_cmyk_patches_object_loda_and_persists() {
+    let path = sample("re03_rect_fill_c100.cdr");
+    if !path.exists() {
+        return;
+    }
+    let dst = temp_written("re03.fill2.cdr");
+    let _ = std::fs::remove_file(&dst);
+    let mut doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert!(shape.loda_ref.is_some(), "loda_ref required for fill patch");
+    assert_eq!(shape.fill, Some(cdr_model::CmykColor { c: 255, m: 0, y: 0, k: 0 }));
+    let id = shape.id;
+
+    doc.set_fill_cmyk(id, 200, 0, 0, 0).expect("set fill");
+    assert_eq!(
+        doc.find_object(id).and_then(|o| o.fill),
+        Some(cdr_model::CmykColor { c: 200, m: 0, y: 0, k: 0 })
+    );
+    doc.write(&dst).expect("write");
+
+    let again = Document::open(&dst).expect("reopen");
+    let filled = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert_eq!(
+        filled.fill,
+        Some(cdr_model::CmykColor { c: 200, m: 0, y: 0, k: 0 }),
+        "patched fill persisted through write"
+    );
+}
+
+#[test]
+fn set_outline_width_patches_object_loda() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let dst = temp_written("re02.width.cdr");
+    let _ = std::fs::remove_file(&dst);
+    let mut doc = Document::open(&path).expect("open");
+    let shape = doc
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .expect("shape");
+    assert!(shape.loda_ref.is_some(), "loda_ref required for width patch");
+    let id = shape.id;
+    let w0 = shape.stroke.as_ref().and_then(|s| s.width_pt).expect("w0");
+
+    doc.set_outline_width_pt(id, w0).expect("set width (same digit width)");
+    doc.write(&dst).expect("write");
+
+    let again = Document::open(&dst).expect("reopen");
+    let w1 = again
+        .pages
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .flat_map(|l| l.objects.iter())
+        .find(|o| o.kind == ObjectKind::Shape)
+        .and_then(|o| o.stroke.as_ref())
+        .and_then(|s| s.width_pt)
+        .expect("w1");
+    assert!((w1 - w0).abs() < 1e-6, "w0={w0} w1={w1}");
+}
+
+#[test]
 fn text_object_exposes_hello() {
     let path = sample("re19_text_hello_only.cdr");
     if !path.exists() {
@@ -316,6 +419,49 @@ fn root_dat_is_cdrt_riff() {
     assert_eq!(riff.root.id, "RIFF");
     assert_eq!(riff.root.form_type.as_deref(), Some("CDRT"));
     assert!(riff.root.node_count() >= 1);
+}
+
+#[test]
+fn document_exposes_generation_and_adapter() {
+    let path = sample("re02_rect.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open");
+    assert_eq!(doc.core_version_u32(), Some(2600));
+    assert_eq!(doc.generation(), cdr_model::FileGeneration::Modern);
+    let adapter = doc.adapter();
+    assert_eq!(adapter.riff_entry_path(), "content/root.dat");
+    assert!(adapter.has_stream_indirections());
+    assert_eq!(adapter.format_revision().as_deref(), Some("CDRT"));
+}
+
+#[test]
+fn opens_coreldraw_x7_legacy_layout() {
+    // CorelDRAW X7 (CoreVersion 1500, CDRF) stores the RIFF stream at
+    // content/riffData.cdr with no content/data/ + dataFileList.dat.
+    let path = sample("Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open X7");
+    assert_eq!(doc.core_version_u32(), Some(1500));
+    assert_eq!(doc.generation(), cdr_model::FileGeneration::X7);
+    let adapter = doc.adapter();
+    assert_eq!(adapter.riff_entry_path(), "content/riffData.cdr");
+    assert!(!adapter.has_stream_indirections());
+    assert_eq!(adapter.format_revision().as_deref(), Some("CDRF"));
+    // riffData.cdr should appear in the RIFF summaries.
+    assert!(
+        doc.riff_summaries
+            .iter()
+            .any(|s| s.path == "content/riffData.cdr" && s.form_type.as_deref() == Some("CDRF")),
+        "riff_summaries={:?}",
+        doc.riff_summaries
+            .iter()
+            .map(|s| (&s.path, &s.form_type))
+            .collect::<Vec<_>>()
+    );
 }
 
 fn temp_written(name: &str) -> PathBuf {

@@ -5,6 +5,79 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `cdr-dat::format_version`: corpus-verified `cdr:CoreVersion` ↔ RIFF form-type
+  mapping (`CDRF`..`CDRT`), `FormatVersion` enum, `form_type_for_core_version`,
+  `core_version_for_form_type`, and `RiffFile::format_version()`.
+- Knowledge chunk CH00025 documenting the CoreVersion → RIFF form-letter mapping
+  and the distinct CorelDRAW X7 container layout (`content/riffData.cdr`, no
+  `content/data/`). Form-type version letter promoted to **Verified** in CH00001.
+- Corpus re-validation of fill/outline decoders via a standalone Python tool
+  (`research/python/decode_payloads.py`): promoted `fild` (CH00006) and `outl`
+  (CH00007) to **Verified**, and `outl` stroke CMYK (CH00011) from Hypothesis to
+  **Verified**; new knowledge chunk CH00026.
+- `cdr-codegen`: implemented the full set of fixed-size field types in the
+  generated decoders/encoders (U8, U16, F32, Cmyk, Guid, Bitfield, Indirection,
+  Utf16) — previously these hit `unimplemented!`.
+- `cdr-container`: `ContainerLayout` (modern vs CorelDRAW X7 legacy) detection
+  on `Archive`, `has_riff_data_cdr` / `has_data_file_list` / `data_file_list`
+  helpers, layout fields in `ArchiveInfo`, and `content/riffData.cdr` classified
+  as RIFF in `filetype`.
+- New crate `cdr-version`: `FileGeneration` buckets, `VersionAdapter` trait with
+  `X7Adapter` / `ModernAdapter` / `UnknownAdapter`, and
+  `generation_for_core_version` / `adapter_for_core_version` dispatch (wired
+  into the workspace).
+- Object geometry study: independent Python cross-check
+  (`research/python/decode_loda.py`) validating `loda` geometry decode across
+  the corpus (re02 closed-path rect, re18 rect primitive, re16 bézier, re17
+  polyline, re05 ellipse); new knowledge chunk CH00028.
+- Fill/stroke ownership study: per-object fill/stroke live as inline ASCII in
+  the object's `loda` (page stream), while doc-level `fild`/`outl` are shared
+  style resources. Documented in CH00029; Python prototype
+  (`research/python/patch_loda_fill_outline.py`) patches the loda inline values
+  with digit-width preservation and proves round-trip. cdr-dat patch helpers
+  scoped to the shared style resources.
+- Per-object edit API: `cdr-dat::patch_loda_fill_cmyk` /
+  `patch_loda_outline_width` (object `loda` inline fill / outline width), new
+  `Object::loda_ref` populated during enrichment, and `Document::set_fill_cmyk`
+  / `set_outline_width_pt` that patch the object's own `loda` and persist
+  through `Document::write`. Integration tests added.
+- `cdr-model` integrates `cdr-version`: `Document::generation()` /
+  `adapter()` / `core_version_u32()` derive the per-generation format adapter
+  from `cdr:CoreVersion`; cdr-version types re-exported from `cdr_model`.
+- Corpus cross-check of `stlt`/`spnd`/`trfd` decoders
+  (`research/python/crosscheck_payloads.py`): re19=12pt, re20=36pt, spnd=1,
+  re12 rot=45°, re23 scale=2.0 — consistent with existing notes.
+- CorelDRAW X7 (CoreVersion 1500 / CDRF) open-path support: `Archive::riff_entry_path()`
+  resolves `content/root.dat` vs `content/riffData.cdr` by container layout, and
+  `Document::from_archive` includes the X7 RIFF stream in `riff_summaries`.
+  Integration test opens the X7 sample, verifies generation = X7, CDRF form and
+  riffData.cdr summary. (X7 object enrichment remains unsupported — the legacy
+  `cmpr` compressed LIST layout is a separate track.)
+- Modern-CDR coverage: added `docs/ModernCoverage.md` (live inventory + gap
+  list) and `research/python/coverage_map.py` + `dump_unknown.py`. Reverse-
+  engineered the previously-unknown leaf chunks `flgs` (immediate u32 flags),
+  `spid` (16-byte id), `usdn` (sequential id), `obbx` (two 4×i32 boxes: tight +
+  loose) and `ftil` (6×f64 fill transform). New `cdr-dat::payload::object_meta`
+  decoders and typed `Object::flags` / `usdn` / `obbx` on the Document Graph.
+  New knowledge chunk CH00030. Coverage by chunk kind: 17/22 decoded (77%).
+- Bitmap/link table study: `bmp` resolves to the whole `Bitmaps.dat` stream,
+  `lnkt` to a 52-byte record in `data1.dat`. Parsed `Bitmaps.dat` container
+  header (`parse_bitmaps_header`: bitmap_count/version/total_data_size) and
+  `lnkt` record (`decode_link_record`) in `object_meta`; Corel raster pixel
+  decode deferred. New knowledge chunk CH00031.
+- `flgs` bit semantics: documented `0x00010000` = master/desktop scope and the
+  stable object flag `0x08000200` (unrelated to fill/outline) in CH00032; the
+  Corel raster `Bitmaps.dat` pixel decode is explicitly deferred (no controlled
+  bitmap samples / no public spec).
+- Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
+  `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
+  validated offsets) + corpus-validated Python prototype
+  (`research/python/payload_roundtrip.py`); new knowledge chunk CH00027.
+
 ## [0.1.0] - 2026-07-16
 
 ### Added

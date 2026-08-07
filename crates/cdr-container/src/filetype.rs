@@ -99,6 +99,18 @@ pub fn detect_entry_kind(path: &str, bytes: Option<&[u8]>, is_dir: bool) -> Entr
     {
         return EntryKind::Jpeg;
     }
+    // CorelDRAW X7 (CoreVersion 1500) keeps the RIFF stream at
+    // content/riffData.cdr instead of content/root.dat.
+    if lower.ends_with("/riffdata.cdr") || lower == "content/riffdata.cdr" {
+        if let Some(b) = bytes {
+            return if b.len() >= 4 && &b[0..4] == b"RIFF" {
+                EntryKind::RiffDat
+            } else {
+                EntryKind::Binary
+            };
+        }
+        return EntryKind::RiffDat;
+    }
     if lower.ends_with(".dat") {
         return match bytes {
             Some(b) if b.len() >= 4 && &b[0..4] == b"RIFF" => EntryKind::RiffDat,
@@ -168,6 +180,10 @@ mod tests {
         );
         assert_eq!(
             detect_entry_kind("content/root.dat", Some(b"RIFF....CDRT"), false),
+            EntryKind::RiffDat
+        );
+        assert_eq!(
+            detect_entry_kind("content/riffData.cdr", Some(b"RIFF....CDRF"), false),
             EntryKind::RiffDat
         );
         assert_eq!(

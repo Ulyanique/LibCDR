@@ -1,0 +1,38 @@
+id: CH00028
+title: Object loda geometry decode validated across corpus
+fourcc: loda
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 90
+observed_in: 7
+samples:
+  - re02_rect.cdr
+  - re05_ellipse.cdr
+  - re16_curve_bezier.cdr
+  - re17_polyline_3pts.cdr
+  - re18_rect_rounded.cdr
+  - re13_group.cdr
+tools:
+  - path: research/python/decode_loda.py
+    note: "Resolves loda indirections, parses geometry, mirrors cdr_dat::decode_loda"
+notes: |
+  Independent Python cross-check of cdr_dat::decode_loda geometry heuristics:
+
+  - re02 (rectangle as path, type=3): 5 points, closed (flags 0c,44,44,44,48),
+    coords form a 50x30 mm box -> matches the known bbox. Rectangles saved as
+    closed paths use type_code 3, not the rect primitive.
+  - re18 (rounded rectangle, type=1): v0/v1 ~871938, scale ~1.147 -> size
+    100x100 mm; 4 corner `02 02` point-tags. Rect primitive stores two f64
+    vectors + scale pair; corner radius follows the tags.
+  - re16 (cubic bezier, type=3): count=10, has_bezier, flags include c0,c0,94
+    (two controls then a curve knot) -> consistent with CH00016.
+  - re17 (polyline, type=3): count=4, flags 04,44,44,44 (move + LineTo x3),
+    has_bezier=false.
+  - re05 (ellipse, type=2): a/b ~ +/-48.4 mm (radius of a 100x100 mm circle);
+    micro-degree start/end angles ~270000000.
+
+  Grouped children (re13) need the trailing-half `0A`/`0B` geometry tags (not
+  the `09` marker used here); the Rust decoder handles this, the quick Python
+  probe returned None for those. Confidence: geometry decode Likely (not yet
+  round-trip-proven), type-code mapping 1/2/3/4 consistent across samples.

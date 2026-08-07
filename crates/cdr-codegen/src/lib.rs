@@ -56,6 +56,21 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
         // Это делает сгенерированный код более чистым и читаемым!
 
         let (rust_type, size, decode_expr, encode_expr) = match field.field_type {
+            FieldType::U8 => (
+                quote! { u8 },
+                1,
+                quote! { bytes[#offset] },
+                quote! { out[#offset] = self.#field_name; }
+            ),
+            FieldType::U16 => {
+                let offset_end = offset + 2;
+                (
+                    quote! { u16 },
+                    2,
+                    quote! { u16::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 2])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
             FieldType::I32 => {
                 let offset_end = offset + 4;
                 (
@@ -74,6 +89,15 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                     quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
                 )
             },
+            FieldType::F32 => {
+                let offset_end = offset + 4;
+                (
+                    quote! { f32 },
+                    4,
+                    quote! { f32::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 4])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
             FieldType::F64 => {
                 let offset_end = offset + 8;
                 (
@@ -81,6 +105,24 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                     8,
                     quote! { f64::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 8])) },
                     quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
+            FieldType::Cmyk => {
+                let offset_end = offset + 4;
+                (
+                    quote! { [u8; 4] },
+                    4,
+                    quote! { bytes[#offset..#offset_end].try_into().unwrap_or([0; 4]) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name); }
+                )
+            },
+            FieldType::Guid => {
+                let offset_end = offset + 16;
+                (
+                    quote! { [u8; 16] },
+                    16,
+                    quote! { bytes[#offset..#offset_end].try_into().unwrap_or([0; 16]) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name); }
                 )
             },
             FieldType::Bytes(size) => {
@@ -97,7 +139,44 @@ pub fn generate_decoder(schema: &ChunkSchema) -> TokenStream {
                     }
                 )
             },
-            _ => unimplemented!("FieldType not yet implemented in code generator"),
+            FieldType::Utf16 => {
+                // Variable-length run; treated as a fixed-size 64-byte block.
+                // `read_utf16le_z` stops at the first NUL, so the on-disk tail
+                // is preserved on decode; encoding is length-prefix-aware and is
+                // intentionally not auto-generated (see Utf16 note).
+                let offset_end = offset + 64;
+                (
+                    quote! { ::std::string::String },
+                    64,
+                    quote! {
+                        crate::payload::utf16::read_utf16le_z(
+                            &bytes,
+                            #offset,
+                            #offset_end - #offset,
+                        ).unwrap_or_default()
+                    },
+                    quote! { /* UTF-16 encode is not auto-generated */ }
+                )
+            },
+            FieldType::Indirection => {
+                let offset_end = offset + 16;
+                (
+                    quote! { crate::payload::indirection_proxy::IndirectionProxy },
+                    16,
+                    quote! { crate::payload::indirection_proxy::IndirectionProxy::decode(
+                        bytes[#offset..#offset_end].try_into().unwrap_or([0; 16])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.encode()); }
+                )
+            },
+            FieldType::Bitfield => {
+                let offset_end = offset + 4;
+                (
+                    quote! { u32 },
+                    4,
+                    quote! { u32::from_le_bytes(bytes[#offset..#offset_end].try_into().unwrap_or([0; 4])) },
+                    quote! { out[#offset..#offset_end].copy_from_slice(&self.#field_name.to_le_bytes()); }
+                )
+            },
         };
 
         let doc = match &field.description {

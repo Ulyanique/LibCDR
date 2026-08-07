@@ -1,11 +1,11 @@
 id: CH00007
 name: Outline / stroke descriptor (outl)
 fourcc: outl
-status: Likely
+status: Verified
 introduced: ZCF
 removed: null
-confidence: 88
-observed_in: 2
+confidence: 92
+observed_in: 6
 fields:
   - name: outline_id
     type: u32_le
@@ -22,4 +22,7 @@ fields:
     note: "Often 100 after width"
 notes: |
   Differential re02 (0.5pt → 1764) vs re15 (4pt → 14111).
+  Width decode re-validated with the standalone corpus tool
+  (research/python/decode_payloads.py): re02→1764/0.5pt, re11/re12→1764,
+  re15→14111/4pt, re16/re22→762 hairline, re21→10000/2.83pt.
   Decoder: cdr_dat::decode_outl.

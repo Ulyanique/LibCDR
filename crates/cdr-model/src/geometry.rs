@@ -24,6 +24,35 @@ pub struct BoundingBox {
     pub height: f64,
 }
 
+/// Extended bounding boxes from an `obbx` chunk (tight + loose/control-point).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BoundingBoxExtras {
+    /// Tight box (equals the object's `bbox`), millimetres.
+    pub tight: BoundingBox,
+    /// Loose / control-point box, millimetres.
+    pub loose: BoundingBox,
+}
+
+impl BoundingBoxExtras {
+    /// Build from two `obbx` quads in page units (0.1 µm).
+    pub fn from_quads(tight: [i32; 4], loose: [i32; 4]) -> Self {
+        let to_box = |q: [i32; 4]| {
+            let (a, b) = (q[0], q[2]);
+            let (c, d) = (q[1], q[3]);
+            BoundingBox {
+                x: f64::from(a.min(b)) / 10_000.0,
+                y: f64::from(c.min(d)) / 10_000.0,
+                width: f64::from((a.max(b) - a.min(b))) / 10_000.0,
+                height: f64::from((c.max(d) - c.min(d))) / 10_000.0,
+            }
+        };
+        Self {
+            tight: to_box(tight),
+            loose: to_box(loose),
+        }
+    }
+}
+
 /// 2D affine matrix in row form `[xx, xy, yx, yy, tx, ty]` (page units for tx/ty).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Matrix2d {

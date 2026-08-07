@@ -89,6 +89,44 @@ pub fn decode_fild(bytes: &[u8]) -> Result<FildPayload> {
     })
 }
 
+/// Patch the solid CMYK channel bytes of a `fild` blob **in place**.
+///
+/// Mirrors the corpus-validated layout (see [`decode_fild`] and
+/// `knowledge/CH00006`): the four channel bytes follow `01 0C 00 00` +
+/// `00 11 00 05 00 00 00 00 00` and are trailed by `07 10`. Only the channel
+/// bytes are rewritten — the GUID, header and tail are preserved, so a
+/// round-trip write is byte-identical apart from the fill colour.
+///
+/// Validated on `re03` (Cyan `ff000000`) → `re04`-style Magenta (`00ff0000`)
+/// and cyan↔yellow patching with `research/python/payload_roundtrip.py`.
+///
+/// # Scope
+///
+/// `fild` records under `/doc/filt/...` are **shared style resources**. For the
+/// appearance of a single object, edit the object's own `loda` inline `CMYK100`
+/// fill instead (see `knowledge/CH00029`).
+pub fn patch_fild_cmyk(bytes: &mut [u8], cmyk: [u8; 4]) -> Result<()> {
+    const NEEDLE: &[u8] = &[0x01, 0x0C, 0x00, 0x00];
+    let mut i = 0usize;
+    while i + NEEDLE.len() + 9 + 4 <= bytes.len() {
+        if &bytes[i..i + 4] == NEEDLE {
+            let color_at = i + 4 + 9;
+            if color_at + 6 <= bytes.len()
+                && bytes[color_at + 4] == 0x07
+                && bytes[color_at + 5] == 0x10
+            {
+                bytes[color_at..color_at + 4].copy_from_slice(&cmyk);
+                return Ok(());
+            }
+        }
+        i += 1;
+    }
+    Err(cdr_core::Error::binary(
+        0,
+        "no solid CMYK block found in fild payload",
+    ))
+}
+
 /// Locate CMYK bytes after the `01 0C 00 00` / `11 00 05 00` solid-color header.
 fn find_solid_cmyk(bytes: &[u8]) -> Option<[u8; 4]> {
     // Pattern observed on re03/re04 solid fills:
@@ -126,5 +164,22 @@ mod tests {
     #[test]
     fn rejects_tiny() {
         assert!(decode_fild(&[0; 4]).is_err());
+    }
+
+    #[test]
+    fn patch_fild_changes_only_cmyk() {
+        // Minimal solid record: 01 0C 00 00 | 00 11 00 05 00 00 00 00 00 | C M Y K | 07 10
+        let mut blob = vec![0u8; 32];
+        blob[0..4].copy_from_slice(&[0x01, 0x0C, 0x00, 0x00]);
+        blob[4..13].copy_from_slice(&[0x00, 0x11, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        blob[13..17].copy_from_slice(&[0xFF, 0x00, 0x00, 0x00]); // Cyan
+        blob[17..19].copy_from_slice(&[0x07, 0x10]);
+        let before = decode_fild(&blob).unwrap();
+        assert_eq!(before.color, Some(FillColor::Cmyk { c: 0xFF, m: 0, y: 0, k: 0 }));
+        let marker = blob[19];
+        patch_fild_cmyk(&mut blob, [0x00, 0xFF, 0x00, 0x00]).unwrap();
+        assert_eq!(blob[19], marker, "tail byte after CMYK must be preserved");
+        let after = decode_fild(&blob).unwrap();
+        assert_eq!(after.color, Some(FillColor::Cmyk { c: 0, m: 0xFF, y: 0, k: 0 }));
     }
 }

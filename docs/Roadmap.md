@@ -54,7 +54,7 @@ feature checklists. SVG/PDF/web editor are explicitly deferred until Level 4.
 |-------|------|
 | `cdr-format` | Shared enums / FourCC / flags (meaning layer) |
 | split `cdr-dat-*` | reader / scanner / decoder / writer |
-| `cdr-version` | `VersionAdapter` per Corel generation |
+| `cdr-version` | `VersionAdapter` per Corel generation (**done** — `X7Adapter` / `ModernAdapter`, `adapter_for_core_version`) |
 | `cdr-ffi` | C ABI → Python / Go / Node / C# / … (**scaffolded**) |
 | richer Document Graph | Spread → Group → Node → Geometry (read path) |
 | Research SQLite DB | corpus-wide chunk statistics |

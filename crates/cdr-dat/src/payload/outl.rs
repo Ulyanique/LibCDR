@@ -104,6 +104,66 @@ fn find_width(bytes: &[u8]) -> (Option<u32>, Option<u32>) {
     (None, None)
 }
 
+/// Patch the outline width raw integer in place (validated on `re02`/`re15`).
+///
+/// Rewrites only the 4 width bytes following `01 00 00 00 82 00 00 00` +
+/// `u32` + `u16`, preserving the rest of the record. Width is in page units
+/// (`pt = raw * 72 / 254000`). Mirror of `research/python/payload_roundtrip.py`
+/// `patch_outl_width`, which round-trips on `re02` (`1764` → `4000`).
+///
+/// # Scope
+///
+/// `outl` records under `/doc/otlt/...` are **shared style resources**. For the
+/// stroke of a single object, edit the object's own `loda` inline `"outline"`
+/// JSON instead (see `knowledge/CH00029`).
+pub fn patch_outl_width(bytes: &mut [u8], width_raw: u32) -> Result<()> {
+    const NEEDLE: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x82, 0x00, 0x00, 0x00];
+    let mut i = 0usize;
+    while i + NEEDLE.len() + 14 <= bytes.len() {
+        if &bytes[i..i + NEEDLE.len()] == NEEDLE {
+            let width_at = i + 8 + 4 + 2;
+            if width_at + 8 <= bytes.len() {
+                let scale = u32::from_le_bytes(
+                    bytes[width_at + 4..width_at + 8]
+                        .try_into()
+                        .unwrap_or([0; 4]),
+                );
+                if scale == 100 {
+                    bytes[width_at..width_at + 4].copy_from_slice(&width_raw.to_le_bytes());
+                    return Ok(());
+                }
+            }
+        }
+        i += 1;
+    }
+    Err(cdr_core::Error::binary(
+        0,
+        "no outline width field found in outl payload",
+    ))
+}
+
+/// Patch the stroke CMYK bytes in place (validated on `re21` red → cyan).
+///
+/// Rewrites only the 4 channel bytes following `01 0C 00 00 … 00 05 …`,
+/// preserving the rest of the record. Mirror of the Python
+/// `patch_outl_color`, which round-trips `00ffff00` → `ff000000` on `re21`.
+pub fn patch_outl_color(bytes: &mut [u8], cmyk: [u8; 4]) -> Result<()> {
+    const NEEDLE: &[u8] = &[0x01, 0x0C, 0x00, 0x00];
+    let mut i = 0usize;
+    while i + 17 <= bytes.len() {
+        if &bytes[i..i + 4] == NEEDLE && bytes[i + 7] == 0x05 {
+            let color_at = i + 4 + 2 + 2 + 5;
+            bytes[color_at..color_at + 4].copy_from_slice(&cmyk);
+            return Ok(());
+        }
+        i += 1;
+    }
+    Err(cdr_core::Error::binary(
+        0,
+        "no outline color block found in outl payload",
+    ))
+}
+
 /// Stroke CMYK after `01 0C 00 00 … 00 05 …` color header (`re21` red outline).
 fn find_stroke_cmyk(bytes: &[u8]) -> Option<[u8; 4]> {
     // Layout (Hypothesis):
@@ -144,5 +204,40 @@ mod tests {
         let four = (4.0 * OUTLINE_UNITS_PER_POINT).round() as u32;
         assert_eq!(half, 1764);
         assert_eq!(four, 14111);
+    }
+
+    #[test]
+    fn patch_outl_width_roundtrips() {
+        // 01 00 00 00 | 82 00 00 00 | u32 | u16 | width u32 | scale u32
+        let mut blob = vec![0u8; 40];
+        blob[0..4].copy_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        blob[4..8].copy_from_slice(&[0x82, 0x00, 0x00, 0x00]);
+        blob[8..12].copy_from_slice(&1234u32.to_le_bytes());
+        blob[12..14].copy_from_slice(&7u16.to_le_bytes());
+        blob[14..18].copy_from_slice(&1764u32.to_le_bytes());
+        blob[18..22].copy_from_slice(&100u32.to_le_bytes());
+        blob[22] = 0xAB; // tail byte to prove preservation
+        let before = decode_outl(&blob).unwrap();
+        assert_eq!(before.width_raw, Some(1764));
+        patch_outl_width(&mut blob, 4000).unwrap();
+        assert_eq!(blob[22], 0xAB, "tail after width/scale must be preserved");
+        let after = decode_outl(&blob).unwrap();
+        assert_eq!(after.width_raw, Some(4000));
+    }
+
+    #[test]
+    fn patch_outl_color_roundtrips() {
+        // 01 0C 00 00 | u16 | 00 05 | 5×00 | C M Y K
+        let mut blob = vec![0u8; 32];
+        blob[0..4].copy_from_slice(&[0x01, 0x0C, 0x00, 0x00]);
+        blob[7] = 0x05;
+        blob[13..17].copy_from_slice(&[0x00, 0xFF, 0xFF, 0x00]); // red
+        blob[17] = 0xCC; // tail marker
+        let before = decode_outl(&blob).unwrap();
+        assert_eq!(before.color, Some(FillColor::Cmyk { c: 0, m: 0xFF, y: 0xFF, k: 0 }));
+        patch_outl_color(&mut blob, [0xFF, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!(blob[17], 0xCC, "tail after color must be preserved");
+        let after = decode_outl(&blob).unwrap();
+        assert_eq!(after.color, Some(FillColor::Cmyk { c: 0xFF, m: 0, y: 0, k: 0 }));
     }
 }

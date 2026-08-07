@@ -223,3 +223,109 @@ cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEAR
 ```
 
 Review generated claims before promoting them into this journal.
+
+## 2026-08-07 — Format version ↔ RIFF form type (Verified)
+
+Cross-checked the entire version corpus (`samples/Лист А4 … версия файла N.cdr`,
+N = 15..26) against `META-INF/metadata.xml`:
+
+### `cdr:CoreVersion` drives the RIFF form letter — Verified
+
+`CoreVersion` (`version * 100`, minors `* 10`) deterministically selects the 4th
+character of the root RIFF form type. Product versions: 15=X7, 16=X8, 17=2017,
+…, 26=2026.
+
+| CoreVersion | Product | RIFF form |
+|-------------|---------|-----------|
+| 1500 | X7 | `CDRF` |
+| 1600 | X8 | `CDRG` |
+| 1700 | 2017 | `CDRH` |
+| 1800 | 2018 | `CDRJ` |
+| 1900 | 2019 | `CDRK` |
+| 2000 | 2020 | `CDRL` |
+| 2100 | 2021 | `CDRM` |
+| 2200 | 2022 | `CDRN` |
+| 2300 | 2023 | `CDRO` |
+| 2400 | 2024 | `CDRP` |
+| 2430 | 2024 SP | `CDRQ` |
+| 2500 | 2025 | `CDRR` |
+| 2510 | 2025 upd | `CDRS` |
+| 2600 | 2026 | `CDRT` |
+
+The letter is a **format-generation counter**: minor revisions consume
+intermediate letters (`24.3`→`Q`, `25.1`→`S`), so main-line versions appear to
+skip letters (`18`→`J` skips `I`, `25`→`R` skips `Q`, `26`→`T` skips `S`).
+Every version sample shares `AppVersion=2620` / `BuildNumber=170` (saved by one
+modern CorelDRAW); `CoreVersion` is the authoritative **file-format** version.
+
+### CoreVersion 1500 container layout — Verified
+
+X7 (`CDRF`) stores the RIFF stream in `content/riffData.cdr` and has **no**
+`content/data/` + `content/dataFileList.dat` (no stream indirection model).
+`CDRG`+ (v16+) use the modern `content/root.dat` + `content/data/*.dat` layout.
+
+### Library
+
+Added `cdr_dat::format_version` (`FormatVersion`, `form_type_for_core_version`,
+`core_version_for_form_type`) + `RiffFile::format_version()`. Documented in
+`knowledge/chunks/CH00025-format-version.yaml`.
+
+## 2026-08-07 — Corpus re-validation of fill / outline decoders (Verified)
+
+Built a standalone Python tool (`research/python/decode_payloads.py`) that
+resolves size-16 indirections against `dataFileList.dat` and decodes `fild` /
+`outl` slices independently of the Rust implementation.
+
+### Solid fill (fild) — Verified
+- `re03` (Cyan 100) → `ff000000`
+- `re04` (Magenta 100) → `00ff0000`
+- `re22` (no fill) → `none`
+
+### Outline (outl) — Verified
+- width `pt = raw * 72 / 254000`: `re02/re11/re12` → `1764` = 0.5 pt,
+  `re15` → `14111` = 4.0 pt, `re16/re22` → `762` hairline,
+  `re21` → `10000` = 2.83 pt.
+- stroke CMYK: `re21` red → `00ffff00` (C0 M255 Y255 K0).
+
+Promoted `fild` (CH00006), `outl` (CH00007) to **Verified** and `outl` color
+(CH00011) from Hypothesis to **Verified**. See CH00026. Story-string decoding is
+left to the authoritative `cdr_dat::decode_txsm`.
+
+### Typed DAT writer (patch model) — Verified
+
+Built a corpus-validated prototype (`research/python/payload_roundtrip.py`) that
+patches `fild` / `outl` payloads **in place** (decode → modify known field bytes
+→ encode, preserving header/tail). Full-stream test: patching `outl` width inside
+`data1.dat` then re-decoding the patched stream gives `1764 → 4000`
+(0.5 pt → 1.13 pt); the record is otherwise byte-identical.
+
+Patch offsets:
+- **fild** solid CMYK: after `01 0C 00 00` + `00 11 00 05 00 00 00 00 00`, trailed
+  by `07 10`. re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
+- **outl** width: after `01 00 00 00 82 00 00 00` + `u32` + `u16`, with trailing
+  scale `u32` (=100). re02 `1764` ↔ re15 `14111`.
+- **outl** stroke color: after `01 0C 00 00 … 00 05`. re21 red `00ffff00` ↔ cyan
+  `ff000000`.
+
+Rust: `patch_fild_cmyk`, `patch_outl_width`, `patch_outl_color` in `cdr-dat`,
+mirroring the existing `patch_trfd_matrix` / `patch_bbox_translate`. See CH00027.
+This is the foundation for a Level-3/4 typed DAT/RIFF writer.
+
+### Fill / stroke ownership — Likely (corrected)
+
+Locating where a single object's fill and stroke actually live revealed a subtle
+point:
+
+- The **per-object** fill and stroke are inline ASCII **inside the object's own
+  `loda` payload** (page stream):
+  - fill: `CMYK100,USER,C,M,Y,K,...` (0..=255) or `CMYK,USER,0..100,...`
+  - stroke: JSON `"outline":{"color":"CMYK,...","width":"<raw>"}`
+- The document-level `fild` (`/doc/filt/filc/fild`) and `outl` (`/doc/otlt/outl`)
+  are **shared style resources**, not single-object appearance.
+
+Implication: per-object fill/stroke edits must patch the object's `loda` inline
+ASCII. Because that is variable-length, a byte-identical round-trip requires
+preserving the digit width of edited numbers — demonstrated by
+`research/python/patch_loda_fill_outline.py` (re03 fill 255→200, re02 width
+1764). The fixed-length `patch_fild_cmyk` / `patch_outl_*` helpers in `cdr-dat`
+apply to the shared style resources. See CH00029.
