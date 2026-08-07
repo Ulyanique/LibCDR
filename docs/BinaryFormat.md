@@ -54,17 +54,49 @@ offset 8:  'C' 'D' 'R' '?'   // revision letter
 
 Form type **`CDRT`** (and siblings) — Verified FourCC family.
 
-### Form type version letter — Likely
+### Form type version letter — Verified
 
-Across the current corpus, `learn` observed RIFF form types:
+The 4th character of the RIFF form type (`CDRF`..`CDRT`) encodes the **file-format
+generation** and is deterministically selected by the `cdr:CoreVersion` metadata
+value (verified across the whole version corpus, samples «версия файла 15..26»):
 
-`CDRH` `CDRJ` `CDRK` `CDRL` `CDRM` `CDRN` `CDRO` `CDRP` `CDRQ` `CDRR` `CDRS` `CDRT`
+| CoreVersion | Product | RIFF form |
+|-------------|---------|-----------|
+| `1500` | X7 | `CDRF` |
+| `1600` | X8 | `CDRG` |
+| `1700` | 2017 | `CDRH` |
+| `1800` | 2018 | `CDRJ` |
+| `1900` | 2019 | `CDRK` |
+| `2000` | 2020 | `CDRL` |
+| `2100` | 2021 | `CDRM` |
+| `2200` | 2022 | `CDRN` |
+| `2300` | 2023 | `CDRO` |
+| `2400` | 2024 | `CDRP` |
+| `2430` | 2024 SP (24.3) | `CDRQ` |
+| `2500` | 2025 | `CDRR` |
+| `2510` | 2025 update (25.1) | `CDRS` |
+| `2600` | 2026 | `CDRT` |
 
-**Likely:** the 4th character encodes a CorelDRAW generation / file-format revision
-(incremental letter). `test.cdr` (AppVersion 2620) uses `CDRT`.
+The letter is a **format-generation counter**, not a simple function of the
+user-facing product version: minor format revisions (`24.3`→`Q`, `25.1`→`S`)
+consume intermediate letters that main-line versions otherwise appear to skip
+(`18`→`J` skips `I`, `25`→`R` skips `Q`, `26`→`T` skips `S`).
 
 Do **not** hardcode a single accepted form type in parsers — accept `CDR*` and
-record the letter as `format_revision`.
+record the letter as `format_revision`. Implementation: `cdr_dat::format_version`
+(`FormatVersion`, `form_type_for_core_version`, `core_version_for_form_type`),
+`RiffFile::format_version`.
+
+### Container layout difference at CoreVersion 1500 — Verified
+
+CorelDRAW X7 (CoreVersion `1500`, form `CDRF`) uses a **different** ZCF layout:
+
+- RIFF stream lives in `content/riffData.cdr` (not `content/root.dat`).
+- There is **no** `content/data/` directory and **no** `content/dataFileList.dat`,
+  so the stream-indirection model is absent.
+
+All `CDRG`+ versions (v16+) use the modern layout: `content/root.dat` + payload
+streams under `content/data/` resolved via `content/dataFileList.dat`.
 
 ### Size-16 leaf chunks — Verified layout
 

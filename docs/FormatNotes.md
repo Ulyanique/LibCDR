@@ -223,3 +223,49 @@ cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEAR
 ```
 
 Review generated claims before promoting them into this journal.
+
+## 2026-08-07 — Format version ↔ RIFF form type (Verified)
+
+Cross-checked the entire version corpus (`samples/Лист А4 … версия файла N.cdr`,
+N = 15..26) against `META-INF/metadata.xml`:
+
+### `cdr:CoreVersion` drives the RIFF form letter — Verified
+
+`CoreVersion` (`version * 100`, minors `* 10`) deterministically selects the 4th
+character of the root RIFF form type. Product versions: 15=X7, 16=X8, 17=2017,
+…, 26=2026.
+
+| CoreVersion | Product | RIFF form |
+|-------------|---------|-----------|
+| 1500 | X7 | `CDRF` |
+| 1600 | X8 | `CDRG` |
+| 1700 | 2017 | `CDRH` |
+| 1800 | 2018 | `CDRJ` |
+| 1900 | 2019 | `CDRK` |
+| 2000 | 2020 | `CDRL` |
+| 2100 | 2021 | `CDRM` |
+| 2200 | 2022 | `CDRN` |
+| 2300 | 2023 | `CDRO` |
+| 2400 | 2024 | `CDRP` |
+| 2430 | 2024 SP | `CDRQ` |
+| 2500 | 2025 | `CDRR` |
+| 2510 | 2025 upd | `CDRS` |
+| 2600 | 2026 | `CDRT` |
+
+The letter is a **format-generation counter**: minor revisions consume
+intermediate letters (`24.3`→`Q`, `25.1`→`S`), so main-line versions appear to
+skip letters (`18`→`J` skips `I`, `25`→`R` skips `Q`, `26`→`T` skips `S`).
+Every version sample shares `AppVersion=2620` / `BuildNumber=170` (saved by one
+modern CorelDRAW); `CoreVersion` is the authoritative **file-format** version.
+
+### CoreVersion 1500 container layout — Verified
+
+X7 (`CDRF`) stores the RIFF stream in `content/riffData.cdr` and has **no**
+`content/data/` + `content/dataFileList.dat` (no stream indirection model).
+`CDRG`+ (v16+) use the modern `content/root.dat` + `content/data/*.dat` layout.
+
+### Library
+
+Added `cdr_dat::format_version` (`FormatVersion`, `form_type_for_core_version`,
+`core_version_for_form_type`) + `RiffFile::format_version()`. Documented in
+`knowledge/chunks/CH00025-format-version.yaml`.

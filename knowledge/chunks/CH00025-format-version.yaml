@@ -1,0 +1,60 @@
+id: CH00025
+title: CoreVersion ↔ RIFF form-type mapping
+fourcc: CDR*
+status: Verified
+introduced: ZCF
+removed: null
+confidence: 95
+observed_in: 16
+fields:
+  - name: core_version
+    type: u32
+    note: "cdr:CoreVersion metadata value (e.g. 2600); product version * 100, minors * 10"
+  - name: riff_form_type
+    type: fourcc
+    note: "Fourth character of root RIFF form type (CDRF..CDRT); format-generation counter"
+samples:
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr"
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 16.cdr"
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 18.cdr"
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 24.cdr"
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 25.cdr"
+  - "Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 26.cdr"
+mapping:
+  1500: CDRF
+  1600: CDRG
+  1700: CDRH
+  1800: CDRJ
+  1900: CDRK
+  2000: CDRL
+  2100: CDRM
+  2200: CDRN
+  2300: CDRO
+  2400: CDRP
+  2430: CDRQ
+  2500: CDRR
+  2510: CDRS
+  2600: CDRT
+notes: |
+  Verified across the whole version corpus (samples «версия файла 15..26»): the
+  cdr:CoreVersion metadata value deterministically selects the RIFF form letter
+  on the root chunk. Product versions: 15=X7, 16=X8, 17=2017, 18=2018, …,
+  26=2026.
+
+  The letter is a format-generation counter, not a simple function of the
+  user-facing version: minor format revisions (24.3 → Q, 25.1 → S) consume
+  intermediate letters that main-line versions otherwise appear to skip
+  (18 → J skips I, 25 → R skips Q, 26 → T skips S).
+
+  Container layout differs for CoreVersion 1500 (CorelDRAW X7):
+  - v15: RIFF lives in content/riffData.cdr; NO content/data/ dir and NO
+    dataFileList.dat (stream indirection model absent).
+  - v16+ (CDRG..): RIFF lives in content/root.dat; payload streams under
+    content/data/ resolved via content/dataFileList.dat.
+
+  Every version sample shares AppVersion=2620 / BuildNumber=170 (saved by the
+  same modern CorelDRAW app); CoreVersion is the authoritative file-format
+  version, distinct from the writer app version.
+
+  Implementation: cdr_dat::format_version (FormatVersion,
+  form_type_for_core_version, core_version_for_form_type); RiffFile::format_version.

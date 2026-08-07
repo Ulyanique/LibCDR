@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `cdr-dat::format_version`: corpus-verified `cdr:CoreVersion` ↔ RIFF form-type
+  mapping (`CDRF`..`CDRT`), `FormatVersion` enum, `form_type_for_core_version`,
+  `core_version_for_form_type`, and `RiffFile::format_version()`.
+- Knowledge chunk CH00025 documenting the CoreVersion → RIFF form-letter mapping
+  and the distinct CorelDRAW X7 container layout (`content/riffData.cdr`, no
+  `content/data/`). Form-type version letter promoted to **Verified** in CH00001.
+
 ## [0.1.0] - 2026-07-16
 
 ### Added

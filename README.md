@@ -144,6 +144,7 @@ Python / Go / Node / C# / …
 - [Roadmap](docs/Roadmap.md)
 - [Contributing](docs/Contributing.md)
 - [Knowledge base](knowledge/README.md)
+- [Project analysis](docs/ProjectAnalysis.md) (state + format findings snapshot)
 
 ## License
 
