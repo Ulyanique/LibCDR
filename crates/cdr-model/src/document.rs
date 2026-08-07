@@ -149,12 +149,19 @@ impl Document {
 
         let mut riff_summaries = Vec::new();
         if options.parse_riff {
-            let dat_paths: Vec<String> = archive
+            // Include the primary RIFF stream (content/root.dat or, for CorelDRAW
+            // X7 / CDRF, content/riffData.cdr) plus any other .dat entries.
+            let mut dat_paths: Vec<String> = archive
                 .entries()
                 .iter()
                 .filter(|e| e.is_dat())
                 .map(|e| e.path.clone())
                 .collect();
+            if let Some(riff) = archive.riff_entry_path()
+                && !dat_paths.iter().any(|p| p == riff)
+            {
+                dat_paths.push(riff.to_owned());
+            }
             for path in dat_paths {
                 match archive.read(&path) {
                     Ok(bytes) => match RiffFile::parse_named(&bytes, Some(path.clone())) {

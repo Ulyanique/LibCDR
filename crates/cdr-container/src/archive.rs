@@ -213,6 +213,16 @@ impl Archive {
         self.contains("content/riffData.cdr")
     }
 
+    /// Path of the primary RIFF stream (`content/root.dat` for modern layouts,
+    /// `content/riffData.cdr` for CorelDRAW X7 / legacy). `None` when absent.
+    pub fn riff_entry_path(&self) -> Option<&'static str> {
+        match self.container_layout() {
+            ContainerLayout::Modern => Some("content/root.dat"),
+            ContainerLayout::Legacy => Some("content/riffData.cdr"),
+            ContainerLayout::Unknown => None,
+        }
+    }
+
     /// Returns `true` when `content/dataFileList.dat` is present (modern layout).
     pub fn has_data_file_list(&self) -> bool {
         self.contains("content/dataFileList.dat")

@@ -51,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corpus cross-check of `stlt`/`spnd`/`trfd` decoders
   (`research/python/crosscheck_payloads.py`): re19=12pt, re20=36pt, spnd=1,
   re12 rot=45°, re23 scale=2.0 — consistent with existing notes.
+- CorelDRAW X7 (CoreVersion 1500 / CDRF) open-path support: `Archive::riff_entry_path()`
+  resolves `content/root.dat` vs `content/riffData.cdr` by container layout, and
+  `Document::from_archive` includes the X7 RIFF stream in `riff_summaries`.
+  Integration test opens the X7 sample, verifies generation = X7, CDRF form and
+  riffData.cdr summary. (X7 object enrichment remains unsupported — the legacy
+  `cmpr` compressed LIST layout is a separate track.)
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

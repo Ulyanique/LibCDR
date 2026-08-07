@@ -411,6 +411,34 @@ fn document_exposes_generation_and_adapter() {
     assert_eq!(adapter.format_revision().as_deref(), Some("CDRT"));
 }
 
+#[test]
+fn opens_coreldraw_x7_legacy_layout() {
+    // CorelDRAW X7 (CoreVersion 1500, CDRF) stores the RIFF stream at
+    // content/riffData.cdr with no content/data/ + dataFileList.dat.
+    let path = sample("Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr");
+    if !path.exists() {
+        return;
+    }
+    let doc = Document::open(&path).expect("open X7");
+    assert_eq!(doc.core_version_u32(), Some(1500));
+    assert_eq!(doc.generation(), cdr_model::FileGeneration::X7);
+    let adapter = doc.adapter();
+    assert_eq!(adapter.riff_entry_path(), "content/riffData.cdr");
+    assert!(!adapter.has_stream_indirections());
+    assert_eq!(adapter.format_revision().as_deref(), Some("CDRF"));
+    // riffData.cdr should appear in the RIFF summaries.
+    assert!(
+        doc.riff_summaries
+            .iter()
+            .any(|s| s.path == "content/riffData.cdr" && s.form_type.as_deref() == Some("CDRF")),
+        "riff_summaries={:?}",
+        doc.riff_summaries
+            .iter()
+            .map(|s| (&s.path, &s.form_type))
+            .collect::<Vec<_>>()
+    );
+}
+
 fn temp_written(name: &str) -> PathBuf {
     let mut dir = std::env::temp_dir();
     dir.push(format!("cdr-rs-doc-write-{}-{}", std::process::id(), name));
