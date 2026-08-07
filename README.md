@@ -125,6 +125,7 @@ Python / Go / Node / C# / …
 | `cdr-core` | errors, IDs, hypotheses, `UnknownBytes` |
 | `cdr-container` | ZIP/ZCF, entry kinds, unpack |
 | `cdr-xml` | metadata / container / color |
+| `cdr-version` | per-generation format adapters (X7 vs modern layout) |
 | `cdr-dat` | RIFF, BinaryReader, RE detectors |
 | `cdr-model` | Document Graph |
 | `cdr-preview` | thumbnails |

@@ -6,6 +6,7 @@ members = [
     "crates/cdr-container",
     "crates/cdr-xml",
     "crates/cdr-dat",
+    "crates/cdr-version",
     "crates/cdr-model",
     "crates/cdr-preview",
     "crates/cdr-export-json",
@@ -23,6 +24,7 @@ default-members = [
     "crates/cdr-container",
     "crates/cdr-xml",
     "crates/cdr-dat",
+    "crates/cdr-version",
     "crates/cdr-model",
     "crates/cdr-preview",
     "crates/cdr-export-json",
@@ -51,6 +53,7 @@ cdr-core = { path = "crates/cdr-core", version = "0.1.0" }
 cdr-container = { path = "crates/cdr-container", version = "0.1.0" }
 cdr-xml = { path = "crates/cdr-xml", version = "0.1.0" }
 cdr-dat = { path = "crates/cdr-dat", version = "0.1.0" }
+cdr-version = { path = "crates/cdr-version", version = "0.1.0" }
 cdr-model = { path = "crates/cdr-model", version = "0.1.0" }
 cdr-preview = { path = "crates/cdr-preview", version = "0.1.0" }
 cdr-export-json = { path = "crates/cdr-export-json", version = "0.1.0" }

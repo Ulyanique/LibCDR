@@ -1,0 +1,15 @@
+[package]
+name = "cdr-version"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Per-generation CorelDRAW format adapters and version dispatch"
+readme = "README.md"
+
+[dependencies]
+cdr-core = { workspace = true }
+cdr-dat = { workspace = true }
+serde = { workspace = true }

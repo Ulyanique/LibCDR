@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `Archive`, `has_riff_data_cdr` / `has_data_file_list` / `data_file_list`
   helpers, layout fields in `ArchiveInfo`, and `content/riffData.cdr` classified
   as RIFF in `filetype`.
+- New crate `cdr-version`: `FileGeneration` buckets, `VersionAdapter` trait with
+  `X7Adapter` / `ModernAdapter` / `UnknownAdapter`, and
+  `generation_for_core_version` / `adapter_for_core_version` dispatch (wired
+  into the workspace).
+- Object geometry study: independent Python cross-check
+  (`research/python/decode_loda.py`) validating `loda` geometry decode across
+  the corpus (re02 closed-path rect, re18 rect primitive, re16 bézier, re17
+  polyline, re05 ellipse); new knowledge chunk CH00028.
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype
