@@ -61,17 +61,18 @@ Confidence labels follow the project conventions
 
 ## Coverage gap list (to close for 100%)
 
-1. `flgs` — decode exact flag **bit semantics** per level (layout verified:
-   immediate u32; meaning of each bit TBD).
+1. `flgs` — decode exact flag **bit semantics** per level. **Partial progress:**
+   bit `0x00010000` = master/desktop scope (Verified across corpus); object-level
+   `0x08000200` stable and unrelated to fill/outline; layer low bits
+   (`0x0a`, `0x08`, `0x011a`, `0x015a`) TBD (CH00032).
 2. `spid` — object id semantics (unique GUID? cross-ref to bmp/lnkt?).
 3. `usdn` — sequential id ordering vs object graph order.
 4. `obbx` — confirm control-point box vs tight box meaning (Likely, needs
    rotation/curve samples to prove).
 5. `ftil` — fill transform semantics; distinguish from inline loda fill
    (identity on corpus; non-identity appears for gradient/pattern fills).
-6. `bmp ` / `lnkt` (test.cdr) — bitmap/link tables: container header parsed
-   (bitmap_count, total_data_size) and `bmp` = whole `Bitmaps.dat` stream
-   resolved; Corel raster pixel decode deferred (CH00031).
+6. **`Bitmaps.dat` pixel decode — deferred**: Corel-proprietary raster encoding;
+   needs controlled bitmap samples (see CH00031/CH00032). Container header parsed.
 7. `mcfg`/`pref`/`ptrt` — document config/preferences/pointer blocks.
 8. Deeper `loda` coverage (embedded bitmap fills, gradients, patterns).
 
@@ -84,6 +85,7 @@ Confidence labels follow the project conventions
 - The `flgs`/`spid`/`usdn`/`obbx`/`ftil` chunks are now typed on the
   Document Graph (`Object::flags` / `usdn` / `obbx`), with `cdr-dat`
   decoders in `object_meta.rs` (see CH00030).
+- `flgs` master/regular bit semantics documented (CH00032).
 
 ## Method
 - Differential analysis on `re*.cdr` (vary one property, diff `root.dat` + streams).

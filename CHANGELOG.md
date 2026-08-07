@@ -69,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header (`parse_bitmaps_header`: bitmap_count/version/total_data_size) and
   `lnkt` record (`decode_link_record`) in `object_meta`; Corel raster pixel
   decode deferred. New knowledge chunk CH00031.
+- `flgs` bit semantics: documented `0x00010000` = master/desktop scope and the
+  stable object flag `0x08000200` (unrelated to fill/outline) in CH00032; the
+  Corel raster `Bitmaps.dat` pixel decode is explicitly deferred (no controlled
+  bitmap samples / no public spec).
 - Typed DAT writer step: `patch_fild_cmyk`, `patch_outl_width`,
   `patch_outl_color` in `cdr-dat` (surgical in-place edits mirroring the
   validated offsets) + corpus-validated Python prototype

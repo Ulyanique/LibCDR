@@ -1,0 +1,37 @@
+id: CH00032
+title: flgs bit semantics (master vs regular) + Bitmaps.dat pixel decode deferred
+fourcc: flgs
+status: Likely
+introduced: ZCF
+removed: null
+confidence: 85
+observed_in: 25
+samples:
+  - re02_rect.cdr
+  - re14_layer2.cdr
+  - re25_page2.cdr
+  - test.cdr
+  - re19_text_hello_only.cdr
+tools:
+  - path: research/python/coverage_map.py
+  - path: research/python/dump_unknown.py
+notes: |
+  flgs is an immediate u32 bit-field. Corpus-verified bit patterns:
+
+  - bit 0x00010000 = "master / desktop" scope. Set on the master page's page-
+    level flgs and on master-page layers; clear on regular pages/layers.
+    Observed: page always has one master (0x90010040) plus one or more regular
+    (0x90000040); re25 (2 pages) -> two regular page flgs. re14 (2 layers) ->
+    two regular layer flgs (0x98000000, 0x9800000a).
+  - Object-level flgs is stable 0x08000200 across the corpus and does NOT encode
+    fill/outline (those live in loda). Likely encodes object kind/visibility.
+  - Low bits (0x0000000a, 0x00000008, 0x0000011a, 0x0000015a on layers) are
+    layer-specific and not yet fully decoded.
+  - page flgs top nibble 0x9, layer 0x98, object 0x08 - structural type prefix.
+
+  Bitmaps.dat pixel decode is DEFERRED: no public spec; the embedded raster
+  encoding is Corel-proprietary. Controlled bitmap samples (varying dimensions,
+  content, transparency) are required for differential RE, and none exist in the
+  current corpus. Container header is parsed (parse_bitmaps_header, CH00031);
+  the pixel planes (e.g. a long 0x97 alpha run on test.cdr) remain undecoded.
+  This is the largest remaining modern-CDR gap.
