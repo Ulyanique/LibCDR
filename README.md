@@ -136,10 +136,30 @@ Python / Go / Node / C# / …
 | `cdr-view` | research UI |
 | `cdr-ffi` | **planned** — C ABI |
 
+## JavaScript library (`js/`)
+
+[`js/`](js/) is a dependency-free ESM implementation of the same format stack —
+ZIP → RIFF → indirection → payloads → document graph — with a lossless writer, an
+editing API and a CLI:
+
+```bash
+cd js && npm test                     # 299 tests, 51/51 samples round-trip
+node js/bin/cdr-js.js info samples/re02_rect.cdr
+node js/bin/cdr-js.js objects samples/re13_group.cdr
+node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
+```
+
+- [CDR format specification](docs/CDR-FORMAT-SPEC.md) — the consolidated,
+  evidence-labelled description of the format
+- [JS library design](docs/JS-LIBRARY.md)
+- [`js/README.md`](js/README.md) — package usage
+
 ## Documentation
 
 - [Architecture](docs/Architecture.md)
+- [CDR format specification](docs/CDR-FORMAT-SPEC.md)
 - [Binary format notes](docs/BinaryFormat.md)
+- [JS library design](docs/JS-LIBRARY.md)
 - [Modern CDR coverage map](docs/ModernCoverage.md)
 - [Format notes](docs/FormatNotes.md)
 - [Reverse engineering](docs/ReverseEngineering.md)

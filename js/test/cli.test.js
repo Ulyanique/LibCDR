@@ -1,0 +1,160 @@
+/**
+ * CLI tests — the `cdr-js` binary is exercised as a subprocess, exactly as a
+ * user would run it.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { CdrDocument } from '../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+const cli = path.join(root, 'bin/cdr-js.js');
+const sample = (name) => path.resolve(here, '../../samples', name);
+
+const tmp = mkdtempSync(path.join(tmpdir(), 'cdr-js-'));
+process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
+
+/** @param {string[]} args */
+function run(args) {
+  return execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+}
+
+/** @param {string[]} args */
+function runRaw(args) {
+  return spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+}
+
+test('cli: --help and --version', () => {
+  const help = run(['--help']);
+  assert.match(help, /Usage: cdr-js <command> <file\.cdr>/);
+  assert.match(help, /roundtrip/);
+  assert.match(run(['--version']), /@libcdr\/cdr 0\.1\.0/);
+});
+
+test('cli: usage errors exit with code 2', () => {
+  const unknown = runRaw(['frobnicate', sample('re02_rect.cdr')]);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /unknown command 'frobnicate'/);
+
+  const badFlag = runRaw(['info', sample('re02_rect.cdr'), '--nope']);
+  assert.equal(badFlag.status, 2);
+  assert.match(badFlag.stderr, /unknown option --nope/);
+
+  assert.equal(runRaw(['info']).status, 2);
+});
+
+test('cli: info prints a human summary and --json a machine one', () => {
+  const text = run(['info', sample('re02_rect.cdr')]);
+  assert.match(text, /layout\s+modern \(CDRT\)/);
+  assert.match(text, /version\s+2026 \(CorelVersion 2600\)/);
+  assert.match(text, /page size\s+210 × 297 mm/);
+  assert.match(text, /objects\s+1/);
+
+  const json = JSON.parse(run(['info', sample('re02_rect.cdr'), '--json']));
+  assert.equal(json.coreVersion, 2600);
+  assert.equal(json.pageSizeMm.width, 210);
+  assert.equal(json.container.layout, 'modern');
+});
+
+test('cli: objects / json / tree / streams', () => {
+  const objects = run(['objects', sample('re13_group.cdr')]);
+  assert.match(objects, /page 1 \(page1\.dat\)/);
+  assert.match(objects, /#9 group/);
+  assert.match(objects, /objects: 3 on 1 page/);
+
+  const json = JSON.parse(run(['json', sample('re02_rect.cdr')]));
+  assert.equal(json.metadata.coreVersion, 2600);
+  assert.equal(json.pages[0].layers.length, 5);
+
+  const tree = run(['tree', sample('re02_rect.cdr')]);
+  assert.match(tree, /RIFF 'CDRT'/);
+  assert.match(tree, /LIST 'page'/);
+
+  const histogram = run(['tree', sample('re02_rect.cdr'), '--chunks']);
+  assert.match(histogram, /chunk histogram/);
+
+  const streams = JSON.parse(run(['streams', sample('test.cdr'), '--json']));
+  assert.ok(streams.some((row) => row.basename === 'page1.dat' && row.size > 1000));
+});
+
+test('cli: dump resolves an indirection payload', () => {
+  const dump = run(['dump', sample('re03_rect_fill_c100.cdr'), '--chunk', 'loda', '--stream', 'page1.dat', '--index', '4']);
+  assert.match(dump, /loda\s+stream=page1\.dat\s+offset=\d+\s+size=\d+/);
+  assert.match(dump, /"objectKind": "rectangle"/);
+  assert.match(dump, /"fill"/);
+
+  const missing = runRaw(['dump', sample('re02_rect.cdr'), '--chunk', 'zzzz']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no 'zzzz' payload found/);
+});
+
+test('cli: roundtrip exits 0 when bytes are identical', () => {
+  const out = run(['roundtrip', sample('test.cdr')]);
+  assert.match(out, /round-trip OK/);
+  assert.equal(runRaw(['roundtrip', sample('test.cdr')]).status, 0);
+
+  const json = JSON.parse(run(['roundtrip', sample('re02_rect.cdr'), '--json']));
+  assert.equal(json.identical, true);
+});
+
+test('cli: svg renders to stdout or a file', () => {
+  const svg = run(['svg', sample('re04_rect_fill_m100.cdr')]);
+  assert.match(svg, /<svg[^>]+viewBox="0 0 210 297"/);
+  assert.match(svg, /fill="#ff00ff"/i);
+
+  const out = path.join(tmp, 'preview.svg');
+  run(['svg', sample('re25_page2.cdr'), '--page', '2', '-o', out]);
+  const written = readFileSync(out, 'utf8');
+  assert.equal((written.match(/<g id="page-/g) ?? []).length, 1);
+});
+
+test('cli: edit commands write a valid file (-o)', () => {
+  const out = path.join(tmp, 'moved.cdr');
+  run(['translate', sample('re02_rect.cdr'), '--dx', '10', '--dy', '0', '-o', out]);
+
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(out)));
+  const object = [...doc.objects()].find((candidate) => candidate.bbox);
+  assert.ok(Math.abs(object.bbox.x - (-75.0713)) < 0.01, `x=${object.bbox.x}`);
+
+  // Round-trip of the edited file is stable.
+  assert.equal(run(['roundtrip', out]).includes('round-trip OK'), true);
+});
+
+test('cli: edits refuse to write without --out or --in-place', () => {
+  const result = runRaw(['rotate', sample('re02_rect.cdr'), '--deg', '45']);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /refusing to write/);
+});
+
+test('cli: --in-place edits the input file', () => {
+  const copy = path.join(tmp, 'inplace.cdr');
+  const original = readFileSync(sample('re02_rect.cdr'));
+  writeFileSync(copy, original);
+
+  run(['translate', copy, '--dx', '0', '--dy', '-10', '--in-place', '--quiet']);
+  const edited = readFileSync(copy);
+  assert.notDeepEqual(edited, original);
+
+  const doc = CdrDocument.open(new Uint8Array(edited));
+  const object = [...doc.objects()].find((candidate) => candidate.bbox);
+  assert.ok(object.bbox.y < 98.4947, `y=${object.bbox.y}`);
+});
+
+test('cli: fill and stroke honour --id and colour parsing', () => {
+  const out = path.join(tmp, 'filled.cdr');
+  run(['fill', sample('re03_rect_fill_c100.cdr'), '--cmyk', '0,255,0,0', '--id', '9', '-o', out]);
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(out)));
+  const object = doc.findObject((candidate) => candidate.id === 9);
+  assert.deepEqual(object.fill, { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
+
+  const bad = runRaw(['fill', sample('re03_rect_fill_c100.cdr'), '--cmyk', '1,2,3', '-o', out]);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /expects four numbers/);
+});

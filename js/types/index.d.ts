@@ -1,0 +1,884 @@
+/**
+ * Type definitions for `@libcdr/cdr`.
+ *
+ * The library is plain ESM JavaScript; these declarations describe the public
+ * API surface only (`src/index.js`). Anything under `src/payload/*` is exported
+ * so that research tooling can reuse the decoders, and is typed loosely where
+ * the format itself is still labelled "hypothesis".
+ */
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Errors
+// ──────────────────────────────────────────────────────────────────────────────
+
+export type Confidence = 'verified' | 'likely' | 'hypothesis' | 'unknown';
+
+export declare const CONFIDENCE: Readonly<Record<Confidence, Confidence>>;
+export declare const CONFIDENCE_RANK: Readonly<Record<Confidence, number>>;
+
+export declare class CdrError extends Error {
+  constructor(message: string, options?: { cause?: unknown });
+  readonly confidence: Confidence | null;
+}
+export declare class BinaryError extends CdrError {}
+export declare class UnsupportedFormatError extends CdrError {}
+export declare class NotImplementedError extends CdrError {}
+export declare class EditError extends CdrError {}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Binary primitives
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare class ByteReader {
+  constructor(bytes: Uint8Array, offset?: number, end?: number);
+  readonly bytes: Uint8Array;
+  readonly view: DataView;
+  readonly start: number;
+  readonly pos: number;
+  readonly end: number;
+  readonly position: number;
+  readonly remaining: number;
+  readonly data: Uint8Array;
+  seek(position: number): this;
+  skip(count: number): this;
+  u8(): number;
+  u16(): number;
+  i16(): number;
+  u32(): number;
+  i32(): number;
+  f32(): number;
+  f64(): number;
+  fourcc(): string;
+  bytes_(count: number): Uint8Array;
+  peek(count: number): Uint8Array;
+  slice(offset: number, count: number): Uint8Array;
+}
+
+export declare class ByteWriter {
+  constructor(capacity?: number);
+  readonly length: number;
+  u8(value: number): this;
+  u16(value: number): this;
+  u32(value: number): this;
+  i32(value: number): this;
+  f64(value: number): this;
+  fourcc(id: string): this;
+  bytes(data: Uint8Array): this;
+  ascii(text: string): this;
+  utf16le(text: string): this;
+  zeros(count: number): this;
+  patch(offset: number, data: Uint8Array): this;
+  patchU32(offset: number, value: number): this;
+  toBytes(): Uint8Array;
+  toView(): Uint8Array;
+}
+
+export declare function u16(bytes: Uint8Array, offset: number): number;
+export declare function u32(bytes: Uint8Array, offset: number): number;
+export declare function i32(bytes: Uint8Array, offset: number): number;
+export declare function f64(bytes: Uint8Array, offset: number): number;
+export declare function fourccAt(bytes: Uint8Array, offset: number): string;
+export declare function bytesEqual(a: Uint8Array, b: Uint8Array): boolean;
+export declare function indexOfBytes(haystack: Uint8Array, needle: Uint8Array | number[], from?: number): number;
+export declare function lastIndexOfBytes(haystack: Uint8Array, needle: Uint8Array | number[]): number;
+export declare function decodeUtf16le(bytes: Uint8Array, zeroTerminated?: boolean): string;
+export declare function decodeLatin1(bytes: Uint8Array, zeroTerminated?: boolean): string;
+export declare function encodeUtf16le(text: string): Uint8Array;
+export declare function encodeLatin1(text: string): Uint8Array;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// ZIP container
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare const METHOD_STORED: 0;
+export declare const METHOD_DEFLATE: 8;
+
+export declare class ZipEntry {
+  name: string;
+  versionMadeBy: number;
+  versionNeeded: number;
+  flags: number;
+  method: number;
+  time: number;
+  date: number;
+  crc: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  diskStart: number;
+  internalAttributes: number;
+  externalAttributes: number;
+  readonly isDirectory: boolean;
+  readonly isModified: boolean;
+  data(): Uint8Array;
+  text(): string;
+  setData(payload: Uint8Array): void;
+}
+
+export declare class ZipArchive {
+  static parse(bytes: Uint8Array): ZipArchive;
+  readonly entries: ZipEntry[];
+  readonly comment: Uint8Array;
+  readonly names: string[];
+  has(name: string): boolean;
+  entry(name: string): ZipEntry | undefined;
+  read(name: string): Uint8Array;
+  text(name: string): string;
+}
+
+export declare function writeArchive(
+  archive: ZipArchive,
+  options?: {
+    compression?: 'preserve' | 'store' | 'deflate';
+    deflateRaw?: (data: Uint8Array) => Uint8Array;
+    comment?: Uint8Array;
+  },
+): Uint8Array;
+
+export declare function inflateRaw(
+  data: Uint8Array,
+  options?: { sizeHint?: number; maxSize?: number; verify?: boolean },
+): Uint8Array;
+export declare function inflateZlib(
+  data: Uint8Array,
+  options?: { sizeHint?: number; maxSize?: number; verify?: boolean },
+): Uint8Array;
+export declare function adler32(data: Uint8Array): number;
+export declare function crc32(data: Uint8Array, crc?: number): number;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Container
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare const MIME_ZCF_MODERN: 'application/x-vnd.corel.zcf.draw.document+zip';
+export declare const MIME_ZCF_LEGACY: 'application/x-vnd.corel.draw.document+zip';
+export declare const ROOT_DAT: 'content/root.dat';
+export declare const ROOT_DAT_X7: 'content/riffData.cdr';
+export declare const DATA_FILE_LIST: 'content/dataFileList.dat';
+
+export type ContainerLayout = 'modern' | 'legacy-x7' | 'unknown';
+
+export interface CdrArchiveOptions {
+  strictMimetype?: boolean;
+}
+
+export interface CdrArchiveInfo {
+  mimetype: string;
+  layout: ContainerLayout;
+  rootPath: string | null;
+  riffForm: string | null;
+  coreVersion: number | null;
+  version: FormatVersionInfo | null;
+  metadata: CdrMetadata;
+  dataFileList: string[];
+  entries: { name: string; size: number; compressedSize: number; method: string }[];
+  warnings: string[];
+}
+
+export declare class CdrArchive {
+  static open(input: Uint8Array | ArrayBuffer, options?: CdrArchiveOptions): CdrArchive;
+  readonly bytes: Uint8Array;
+  readonly zip: ZipArchive;
+  readonly mimetype: string;
+  readonly layout: ContainerLayout;
+  readonly dataFileList: string[];
+  readonly entries: ZipEntry[];
+  readonly isModified: boolean;
+  readonly metadata: CdrMetadata;
+  readonly rootPath: string | null;
+  readonly metadataPath: string | null;
+  readonly containerXmlPath: string | null;
+
+  has(path: string): boolean;
+  read(path: string): Uint8Array;
+  readText(path: string): string;
+  replaceEntry(path: string, payload: Uint8Array | string): this;
+  riff(): RiffFile;
+  coreVersion(): number | null;
+  version(): FormatVersionInfo | null;
+  streamByBasename(basename: string): Uint8Array | undefined;
+  streamByPath(path: string): Uint8Array | undefined;
+  mutableStream(path: string): Uint8Array;
+  streamPathForId(streamId: number): string | null;
+  dataStreams(): Map<string, Uint8Array>;
+  flush(): this;
+  toBytes(options?: {
+    compression?: 'preserve' | 'store' | 'deflate';
+    deflateRaw?: (data: Uint8Array) => Uint8Array;
+  }): Uint8Array;
+  info(): CdrArchiveInfo;
+}
+
+export declare function openCdr(input: Uint8Array | ArrayBuffer, options?: CdrArchiveOptions): CdrArchive;
+export declare function usesModernLayout(coreVersion: number | null): boolean;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// X7 compressed RIFF layer
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface X7RiffPayload {
+  inflated: Uint8Array;
+  blocks: { offset: number; compressedSize: number; uncompressedSize: number }[];
+  storedSize: number;
+  warnings: string[];
+}
+
+export declare function decodeX7Riff(bytes: Uint8Array): X7RiffPayload;
+export declare function isX7CompressedRiff(bytes: Uint8Array): boolean;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// RIFF
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare const CHUNK_KIND: Readonly<{ RIFF: 'riff'; LIST: 'list'; LEAF: 'leaf' }>;
+
+export interface RiffChunkInit {
+  id: string;
+  formType?: string | null;
+  size: number;
+  offset: number;
+  headerSize: number;
+  dataOffset: number;
+  dataLength: number;
+  kind: 'riff' | 'list' | 'leaf';
+  children?: RiffChunk[];
+  truncated?: boolean;
+}
+
+export declare class RiffChunk {
+  readonly id: string;
+  readonly name: string;
+  readonly formType: string | null;
+  readonly form: string | null;
+  readonly size: number;
+  readonly offset: number;
+  readonly headerSize: number;
+  readonly dataOffset: number;
+  readonly dataLength: number;
+  readonly kind: 'riff' | 'list' | 'leaf';
+  readonly children: RiffChunk[];
+  readonly parent: RiffChunk | null;
+  readonly truncated: boolean;
+  readonly isRiff: boolean;
+  readonly isList: boolean;
+  readonly isIndirectionCandidate: boolean;
+  readonly nextOffset: number;
+  walk(): Generator<RiffChunk>;
+  kids(predicate?: (chunk: RiffChunk) => boolean): RiffChunk[];
+  lists(form: string): RiffChunk[];
+  find(name: string): RiffChunk | undefined;
+  findAll(name: string): RiffChunk[];
+  tree(options?: { bytes?: Uint8Array; showData?: boolean; maxDepth?: number }): string;
+}
+
+export declare class RiffFile {
+  constructor(bytes: Uint8Array, root: RiffChunk, meta?: { source?: string; warnings: string[] });
+  static parse(bytes: Uint8Array, options?: { source?: string; strict?: boolean }): RiffFile;
+  readonly bytes: Uint8Array;
+  readonly root: RiffChunk;
+  readonly source: string | undefined;
+  readonly warnings: string[];
+  readonly formType: string;
+  readonly size: number;
+  readonly declaredSize: number;
+  chunks(): Generator<RiffChunk>;
+  histogram(): { id: string; count: number }[];
+  payload(chunk: RiffChunk): Uint8Array;
+  tree(options?: { showData?: boolean; maxDepth?: number }): string;
+}
+
+export declare function walkRiff(
+  bytes: Uint8Array,
+  options?: { source?: string; strict?: boolean },
+): RiffChunk;
+
+export declare function writeLeafChunk(
+  target: Uint8Array,
+  offset: number,
+  id: string,
+  payload: Uint8Array,
+): void;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Format versions
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface FormatVersionInfo {
+  coreVersion: number;
+  form: string;
+  product: string;
+  generation: number;
+  layout: 'modern' | 'legacy-x7';
+  confidence: Confidence;
+  detectedForm?: string;
+  formMatches?: boolean;
+}
+
+export declare const FORMAT_VERSIONS: ReadonlyArray<FormatVersionInfo>;
+export declare const MODERN_LAYOUT_MIN_CORE_VERSION: number;
+export declare function formTypeForCoreVersion(coreVersion: number): string | null;
+export declare function coreVersionForFormType(form: string): number | null;
+export declare function versionInfo(coreVersion: number): FormatVersionInfo | null;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Indirection
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare const STREAM_IMMEDIATE: 0xffffffff;
+
+export interface StreamTarget {
+  streamId: number;
+  basename: string | null;
+  path: string | null;
+  immediate: boolean;
+}
+
+export interface IndirectedChunk {
+  chunk: RiffChunk;
+  chunkId: string;
+  record: IndirectionRecord;
+  target: StreamTarget;
+}
+
+export declare class IndirectionRecord {
+  constructor(streamId: number, size: number, offset: number, reserved?: number);
+  static parse(bytes: Uint8Array): IndirectionRecord;
+  streamId: number;
+  size: number;
+  offset: number;
+  reserved: number;
+  readonly isImmediate: boolean;
+  readonly immediateValue: number;
+  readonly end: number;
+  toBytes(): Uint8Array;
+  summary(): string;
+  toJSON(): { streamId: number; size: number; offset: number; reserved: number; immediate: boolean };
+}
+
+export declare function parseDataFileList(text: string): string[];
+export declare function dataFilePath(basename: string): string;
+export declare function resolveStreamTarget(
+  streamId: number,
+  dataFileList: string[] | null,
+  chunkId?: string,
+): StreamTarget;
+export declare function collectIndirections(
+  root: RiffChunk,
+  bytes: Uint8Array,
+  dataFileList?: string[] | null,
+): IndirectedChunk[];
+export declare function sliceStream(record: IndirectionRecord, stream: Uint8Array): Uint8Array;
+export declare function payloadOf(
+  entry: IndirectedChunk,
+  readStream: (path: string) => Uint8Array | undefined,
+): Uint8Array | undefined;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// XML sidecars
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface CdrMetadata {
+  coreVersion: number | null;
+  appVersion: string | null;
+  buildNumber: string | null;
+  numPages: number | null;
+  numLayers: number | null;
+  title: string | null;
+  author: string | null;
+  revision: string | null;
+  pageWidth: number | null;
+  pageHeight: number | null;
+  fields: Record<string, string>;
+  raw: string;
+}
+
+export declare function decodeEntities(text: string): string;
+export declare function escapeXml(text: string): string;
+export declare function xmlText(xml: string, path: string): string | null;
+export declare function xmlTexts(xml: string, path: string): string[];
+export declare function xmlNumber(xml: string, path: string): number | null;
+export declare function xmlFields(xml: string): Record<string, string>;
+export declare function parseMetadata(xml: string): CdrMetadata;
+export declare function pageSizeMm(metadata: CdrMetadata): { width: number; height: number } | null;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Colours and units
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface CmykColor {
+  space: 'cmyk';
+  c: number;
+  m: number;
+  y: number;
+  k: number;
+}
+
+export interface RgbColor {
+  space: 'rgb';
+  r: number;
+  g: number;
+  b: number;
+}
+
+export declare const UNITS_PER_MM: 10000;
+export declare const UNITS_PER_INCH: number;
+export declare const UNITS_PER_POINT: number;
+
+export declare function unitsToMm(units: number): number;
+export declare function mmToUnits(mm: number): number;
+export declare function unitsToPt(units: number): number;
+export declare function ptToUnits(pt: number): number;
+export declare function cmyk(c: number, m: number, y: number, k: number): CmykColor;
+export declare function cmykToRgb(color: CmykColor): RgbColor;
+export declare function cmykToCss(color: CmykColor): string;
+export declare function parseColorString(text: string): CmykColor | RgbColor | null;
+export declare function extractUtf16Strings(bytes: Uint8Array, minLength?: number): string[];
+export declare function extractAsciiRuns(bytes: Uint8Array, minLength?: number): string[];
+export declare function hexPreview(bytes: Uint8Array, max?: number): string;
+export declare function extractUtf16StringsAnyParity(bytes: Uint8Array, minLength?: number): string[];
+export declare function scaleCmyk100(value: number): number;
+export declare function readUtf16Slot(bytes: Uint8Array, offset: number, slotLength: number): string;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Payload decoders
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface BboxQuad {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface DecodedBbox {
+  quad: BboxQuad;
+  widthUnits: number;
+  heightUnits: number;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  confidence: Confidence;
+}
+
+export interface AffineMatrix {
+  xx: number;
+  xy: number;
+  tx: number;
+  yx: number;
+  yy: number;
+  ty: number;
+}
+
+export interface TransformProperties {
+  rotationDeg: number;
+  scaleX: number;
+  scaleY: number;
+  txMm: number;
+  tyMm: number;
+  tx: number;
+  ty: number;
+}
+
+export interface MatrixDecomposition {
+  rotationDeg: number;
+  scaleX: number;
+  scaleY: number;
+  shear: number;
+  determinant: number;
+}
+
+export interface DecodedTrfd {
+  matrix: AffineMatrix | null;
+  raw: Uint8Array;
+  confidence: Confidence;
+}
+
+export interface DecodedOutl {
+  widthRaw: number | null;
+  widthPt: number | null;
+  color: CmykColor | RgbColor | null;
+  raw: Uint8Array;
+  confidence: Confidence;
+}
+
+export interface DecodedFild {
+  color: CmykColor | RgbColor | null;
+  raw: Uint8Array;
+  confidence: Confidence;
+}
+
+export interface LodaGeometry {
+  kind: 'path' | 'rectangle' | 'ellipse' | 'text' | 'unknown';
+  commands?: PathCommand[];
+  closed?: boolean;
+  hasBezier?: boolean;
+  pointCount?: number;
+  points?: { x: number; y: number; flag: number }[];
+  raw?: Record<string, number>;
+  cornerRadius?: number | null;
+}
+
+export type PathCommand =
+  | { op: 'move'; x: number; y: number }
+  | { op: 'line'; x: number; y: number }
+  | { op: 'cubic'; c1x: number; c1y: number; c2x: number; c2y: number; x: number; y: number };
+
+export interface DecodedLoda {
+  declaredSize: number;
+  sectionCount: number;
+  offsets: number[];
+  typeCode: number | null;
+  objectKind: 'rectangle' | 'ellipse' | 'path' | 'text' | 'unknown';
+  geometrySectionOffset: number | null;
+  geometry: LodaGeometry | null;
+  fill: CmykColor | RgbColor | null;
+  fillDescriptor: { type: number | null; primaryColor: string | null; secondaryColor: string | null } | null;
+  outline: DecodedOutl | null;
+  fontFamily: string | null;
+  inlineJson: Record<string, unknown> | null;
+  strings: string[];
+  asciiRuns: string[];
+  raw: Uint8Array;
+}
+
+export declare function decodePayload(chunkId: string, bytes: Uint8Array): unknown;
+export declare function rawPayload(bytes: Uint8Array): { raw: Uint8Array };
+export declare function decodeBbox(bytes: Uint8Array): DecodedBbox;
+export declare function decodeObbx(bytes: Uint8Array): {
+  tight: BboxQuad | null;
+  loose: BboxQuad | null;
+  [field: string]: unknown;
+};
+export declare function decodeTrfd(bytes: Uint8Array): DecodedTrfd;
+export declare function decodeFild(bytes: Uint8Array): DecodedFild;
+export declare function decodeOutl(bytes: Uint8Array): DecodedOutl;
+export interface DecodedFont {
+  fontId: number;
+  nameSlotBytes: number;
+  styleBytes: number[];
+  family: string | null;
+  script: string | null;
+  postscriptName: string | null;
+  unknownTriad: [number, number, number];
+}
+
+export declare function decodeFont(bytes: Uint8Array): DecodedFont;
+export declare function decodeStlt(bytes: Uint8Array): {
+  fontSizeRaw: number | null;
+  fontSizePt: number | null;
+  objectId: number;
+};
+export interface TxsmString {
+  offset: number;
+  length: number;
+  text: string;
+  encoding: 'ascii' | 'utf16le';
+}
+export declare function decodeTxsm(bytes: Uint8Array): {
+  strings: TxsmString[];
+  text: string | null;
+};
+export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
+export declare function extractFillDescriptor(bytes: Uint8Array): {
+  type: number | null;
+  primaryColor: string | null;
+  secondaryColor: string | null;
+} | null;
+export declare function decodeTxtj(bytes: Uint8Array): {
+  header: number;
+  field: number;
+  codeUnits: number[];
+  uniqueCodeUnits: number[];
+  text: string;
+};
+export declare function decodeSpriteId(bytes: Uint8Array): {
+  bytes: Uint8Array;
+  hex: string;
+  guid: string;
+};
+export declare function decodeUsdn(value: number): { value: number };
+export declare function decodeFlags(value: number): {
+  value: number;
+  bits: Record<string, boolean>;
+  hex: string;
+};
+export declare function decodeFillTransform(bytes: Uint8Array): AffineMatrix;
+export declare function decodeLinkRecord(bytes: Uint8Array): {
+  totalSize: number;
+  header: number[];
+  rawPreview: string;
+};
+export declare function decodeVersion(
+  bytes: Uint8Array,
+  record?: IndirectionRecord | null,
+): { coreVersion: number | null; form: 'immediate' | 'inline' | 'unknown' };
+export declare function decodeSpnd(record: {
+  size: number;
+  offset: number;
+}): { value: number; declaredSize: number };
+
+export declare const LODA_KIND: Readonly<Record<string, string>>;
+export declare const PATH_ROLE: Readonly<Record<string, number>>;
+export declare const PATH_ATTR_CLOSE: number;
+export declare function kindFromCode(code: number): DecodedLoda['objectKind'];
+export declare function pathRole(flag: number): string;
+export declare function pathCommands(
+  points: { x: number; y: number; flag: number }[],
+): PathCommand[];
+export declare function extractInlineJson(
+  bytes: Uint8Array,
+): { json: Record<string, unknown>; offset: number; end: number; text: string } | null;
+export declare function extractFill(bytes: Uint8Array): CmykColor | RgbColor | null;
+export declare function extractOutline(bytes: Uint8Array): DecodedOutl | null;
+export declare function extractFontFamily(bytes: Uint8Array): string | null;
+export declare function findGeometrySection(bytes: Uint8Array): number;
+export declare function rectSizeMm(geometry: LodaGeometry): { width: number; height: number } | null;
+export declare function ellipseRadiiMm(geometry: LodaGeometry): { rx: number; ry: number } | null;
+export declare function lodaSummary(loda: DecodedLoda): Record<string, unknown>;
+
+/**
+ * Length-preserving payload patchers.
+ *
+ * They mutate the given buffer and throw {@link EditError} when the edited value
+ * cannot keep the original byte width (see `docs/JS-LIBRARY.md#5-editing-limits`).
+ */
+export declare function patchLodaFill(
+  bytes: Uint8Array,
+  channels: [number, number, number, number],
+  options?: { model?: 'cmyk100' | 'cmyk255' },
+): { replaced: string; offset: number };
+export declare function patchLodaOutlineWidth(bytes: Uint8Array, widthRaw: number): void;
+export declare function patchLodaOutlineColor(
+  bytes: Uint8Array,
+  channels: [number, number, number, number],
+): void;
+
+export declare const TRFD_MATRIX_OFFSET: number;
+export declare const IDENTITY_MATRIX: Readonly<AffineMatrix>;
+export declare function transformProperties(matrix: AffineMatrix): TransformProperties;
+export declare function matrixDecomposition(matrix: AffineMatrix): MatrixDecomposition;
+export declare function patchTrfdMatrix(bytes: Uint8Array, matrix: AffineMatrix): void;
+export declare function encodeTrfd(matrix: AffineMatrix, template?: Uint8Array): Uint8Array;
+export declare function patchTrfdTranslateMm(bytes: Uint8Array, dxMm: number, dyMm: number): void;
+export declare function multiplyMatrices(a: AffineMatrix, b: AffineMatrix): AffineMatrix;
+export declare function rotateMatrix(
+  matrix: AffineMatrix,
+  degrees: number,
+  center?: { x: number; y: number },
+): AffineMatrix;
+export declare function scaleMatrix(
+  matrix: AffineMatrix,
+  sx: number,
+  sy: number,
+  center?: { x: number; y: number },
+): AffineMatrix;
+
+export declare function encodeBbox(quad: BboxQuad): Uint8Array;
+export declare function readQuad(bytes: Uint8Array): BboxQuad;
+export declare function patchBboxTranslate(bytes: Uint8Array, dx: number, dy: number): void;
+export declare function patchFildCmyk(
+  bytes: Uint8Array,
+  channels: [number, number, number, number],
+): void;
+export declare function patchOutlWidth(bytes: Uint8Array, widthRaw: number): void;
+export declare function patchOutlColor(
+  bytes: Uint8Array,
+  channels: [number, number, number, number],
+): void;
+export declare const STLT_FONT_SIZE_OFFSET: number;
+export declare function patchStltFontSize(bytes: Uint8Array, raw: number): void;
+export declare function encodeTxsm(
+  bytes: Uint8Array,
+  text: string,
+  existing?: TxsmString,
+): Uint8Array;
+export declare function decodeConfigBlock(bytes: Uint8Array): { words: number[]; preview: string };
+export declare function decodeSpndValue(record: { size: number; offset: number }): {
+  value: number;
+  declaredSize: number;
+};
+export interface BitmapsHeader {
+  bitmapCount: number;
+  version: number;
+  unknown: number;
+  totalDataSize: number;
+  /** Byte length of the whole `Bitmaps.dat` stream (added by the document model). */
+  size?: number;
+}
+
+export declare function parseBitmapsHeader(bytes: Uint8Array): BitmapsHeader;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Document graph
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface PayloadRef {
+  stream: string;
+  offset: number;
+  size: number;
+  chunkOffset?: number;
+  descriptorOffset?: number;
+}
+
+export interface ObjectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'unknown';
+
+export declare class CdrObject {
+  readonly id: number;
+  readonly kind: ObjectKind;
+  readonly name: string | null;
+  /** Bounding box in millimetres, page coordinates (Y-up). */
+  bbox: ObjectBox | null;
+  obbx: Record<string, unknown> | null;
+  transform: (TransformProperties & { matrix: AffineMatrix | null }) | null;
+  geometry: LodaGeometry | null;
+  fill: CmykColor | RgbColor | null;
+  stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null } | null;
+  text: {
+    content: string;
+    fontFamily: string | null;
+    fontSizePt: number | null;
+    spnd: number | null;
+    txtjField: number | null;
+  } | null;
+  children: CdrObject[];
+  flags: number | null;
+  usdn: number | null;
+  spriteId: string | null;
+  loda: DecodedLoda | null;
+  refs: { loda?: PayloadRef; trfd?: PayloadRef; bbox?: PayloadRef; [chunk: string]: PayloadRef | undefined };
+  unknown: unknown[];
+  source: string | null;
+  readonly descendantCount: number;
+  walk(): Generator<CdrObject>;
+  localOutline(): { x: number; y: number }[];
+  aabbWithMatrix(matrix: AffineMatrix): { x1: number; y1: number; x2: number; y2: number } | null;
+  toJSON(): Record<string, unknown>;
+}
+
+export declare class CdrLayer {
+  readonly name: string | null;
+  readonly objects: CdrObject[];
+  readonly flags: number | null;
+  readonly unknown: unknown[];
+  readonly objectCount: number;
+  toJSON(): Record<string, unknown>;
+}
+
+export declare class CdrPage {
+  readonly index: number;
+  readonly spread: 'page' | 'master';
+  readonly name: string | null;
+  readonly size: { width: number; height: number } | null;
+  readonly layers: CdrLayer[];
+  readonly stream: string | null;
+  readonly unknown: unknown[];
+  readonly layerNames: (string | null)[];
+  readonly objectCount: number;
+  objects(): CdrObject[];
+  toJSON(): Record<string, unknown>;
+}
+
+export interface DocumentSummary {
+  mimetype: string;
+  layout: ContainerLayout;
+  riffForm: string | null;
+  coreVersion: number | null;
+  product: string | null;
+  pages: number;
+  layers: number;
+  objects: number;
+  pageSizeMm: { width: number; height: number };
+  fonts: string[];
+  warnings: string[];
+}
+
+export interface SvgOptions {
+  pageIndex?: number;
+  defaultStroke?: string;
+  defaultStrokeWidth?: number;
+  includeMasterPage?: boolean;
+  origin?: 'center' | 'bottom-left';
+  background?: string;
+  title?: string;
+}
+
+export interface CdrDocumentOptions extends CdrArchiveOptions {
+  enrich?: boolean;
+}
+
+export interface EditOptions {
+  updateBbox?: boolean;
+}
+
+export declare class CdrDocument {
+  static open(input: Uint8Array | ArrayBuffer, options?: CdrDocumentOptions): CdrDocument;
+  constructor(archive: CdrArchive, options?: CdrDocumentOptions);
+
+  readonly archive: CdrArchive;
+  readonly metadata: CdrMetadata;
+  readonly version: FormatVersionInfo | null;
+  readonly pages: CdrPage[];
+  readonly masterPage: CdrPage | null;
+  readonly resources: {
+    fonts: DecodedFont[];
+    fillStyles: unknown[];
+    outlineStyles: unknown[];
+    bitmaps: BitmapsHeader | null;
+  };
+  readonly rootRiff: RiffFile | null;
+  readonly warnings: string[];
+  readonly objectCount: number;
+
+  pageSizeMm(): { width: number; height: number };
+  objects(): Generator<CdrObject>;
+  findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
+  summary(): DocumentSummary;
+  toJSON(): Record<string, unknown>;
+  toSVG(options?: SvgOptions): string;
+  write(options?: {
+    compression?: 'preserve' | 'store' | 'deflate';
+    deflateRaw?: (data: Uint8Array) => Uint8Array;
+  }): Uint8Array;
+
+  translateObjectMm(object: CdrObject, dxMm: number, dyMm: number): CdrObject;
+  rotateObjectDeg(
+    object: CdrObject,
+    degrees: number,
+    options?: EditOptions & { center?: { x: number; y: number } },
+  ): CdrObject;
+  scaleObject(
+    object: CdrObject,
+    sx: number,
+    sy: number,
+    options?: EditOptions & { center?: { x: number; y: number } },
+  ): CdrObject;
+  setObjectFill(
+    object: CdrObject,
+    channels: { c: number; m: number; y: number; k: number },
+    options?: { model?: 'cmyk100' | 'cmyk255' },
+  ): CdrObject;
+  setObjectOutlineWidth(object: CdrObject, widthPt: number): CdrObject;
+  setObjectOutlineColor(
+    object: CdrObject,
+    channels: { c: number; m: number; y: number; k: number },
+  ): CdrObject;
+  objectInlineJson(object: CdrObject): Record<string, unknown> | null;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Exporters
+// ──────────────────────────────────────────────────────────────────────────────
+
+export declare function documentToSvg(doc: CdrDocument, options?: SvgOptions): string;
+export declare function documentToJson(
+  doc: CdrDocument,
+  options?: { pretty?: boolean },
+): string | Record<string, unknown>;
+export declare function objectTree(doc: CdrDocument): string;

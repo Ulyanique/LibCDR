@@ -1,0 +1,309 @@
+# `@libcdr/cdr` — JavaScript library design
+
+A dependency-free ESM library that reads, inspects, edits and writes CorelDRAW
+documents on top of the format rules in
+[`CDR-FORMAT-SPEC.md`](CDR-FORMAT-SPEC.md). Node.js ≥ 18 and browsers (no
+`Buffer`-only APIs). Source: [`js/`](../js).
+
+---
+
+## 1. Design goals
+
+| Goal | Mechanism |
+|------|-----------|
+| **Lossless by default** | Untouched ZIP entries are re-emitted verbatim; `write()` on an unmodified document returns the original bytes (`write()` is a no-op fast path). 51/51 corpus files round-trip byte-identically. |
+| **Evidence over guesses** | Every decoder carries a `verified` / `likely` / `hypothesis` label, matching the Rust crates. Unknown bytes are kept and exposed, never dropped. |
+| **Layered** | ZIP → RIFF → indirection → payload → document graph → exporters. Each layer is usable on its own (the CLI does exactly that). |
+| **Edit without repacking** | Only equal-size, in-place patches: 48-byte `trfd` matrices, 16-byte `bbox` quads, ASCII colour/width digits inside `loda` JSON. |
+| **No hidden I/O** | The library never touches the filesystem; `open()`/`write()` take and return `Uint8Array`. |
+
+```text
+bytes ──► ZipArchive ──► CdrArchive ──► CdrDocument ──► SVG / JSON
+             │                │              │
+             │                │              └─ CdrPage ─ CdrLayer ─ CdrObject
+             │                └─ RiffFile ─ RiffChunk + IndirectionRecord
+             └─ inflate / crc32 / writer
+```
+
+---
+
+## 2. Module map
+
+| Module | Responsibility |
+|--------|----------------|
+| `src/zip/reader.js`, `writer.js` | ZIP parsing/writing (stored, deflate, UTF-8 flag, no descriptors), lossless re-emission |
+| `src/zip/inflate.js` | pure-JS DEFLATE (fixed/dynamic Huffman, stored blocks), zlib wrapper, adler32 |
+| `src/zip/crc32.js` | CRC-32 with precomputed table |
+| `src/riff.js` | tolerant RIFF walker: containers, form types, pad bytes, warnings |
+| `src/indirection.js` | 16-byte descriptors, `dataFileList` resolution, payload slicing |
+| `src/container/zcf.js` | ZCF layouts (modern / X7 / unknown), metadata, stream map, write-back |
+| `src/container/x7.js` | X7 `LIST cmpr` zlib inflation (`decodeX7Riff`) |
+| `src/format-version.js` | CoreVersion ⇄ RIFF form letter table (corpus-verified only) |
+| `src/payload/*.js` | one decoder + patcher per payload (`bbox`, `obbx`, `trfd`, `loda`, `fild`, `outl`, `font`, `stlt`, `txsm`, `txtj`, `spnd`, `spid`, `flgs`, `usdn`, `ftil`, `misc`) |
+| `src/xml.js` | tiny XML field reader for `META-INF/metadata.xml` |
+| `src/model/document.js` | document graph + edits |
+| `src/export/svg.js`, `json.js` | preview SVG, document JSON, ASCII tree |
+| `src/errors.js` | `CdrError` hierarchy + confidence constants |
+| `bin/cdr-js.js` | CLI (see §7) |
+| `types/index.d.ts` | hand-written declarations, drift-checked by `test/types.test.js` |
+
+---
+
+## 3. Quick start
+
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import { CdrDocument } from '@libcdr/cdr';
+
+const doc = CdrDocument.open(readFileSync('drawing.cdr'));
+
+console.log(doc.summary());
+// {
+//   mimetype: 'application/x-vnd.corel.zcf.draw.document+zip',
+//   layout: 'modern', riffForm: 'CDRT',
+//   coreVersion: 2600, product: '2026',
+//   pages: 1, layers: 5, objects: 1,
+//   pageSizeMm: { width: 210, height: 297 },
+//   fonts: [], warnings: []
+// }
+
+writeFileSync('preview.svg', doc.toSVG());
+
+const rect = doc.findObject((o) => o.kind === 'shape' && o.bbox);
+doc.translateObjectMm(rect, 10, 0);
+writeFileSync('moved.cdr', doc.write());
+```
+
+Editing is verified against Corel's own saves (see §9): translating `re02_rect`
+by 10 mm reproduces `re11_rect_moved`.
+
+---
+
+## 4. API tour
+
+### 4.1 Opening
+
+```js
+CdrDocument.open(bytes, { strictMimetype: true, enrich: true })
+```
+
+* `strictMimetype: false` opens ZCF files with an unknown MIME string (useful
+  for damaged/renamed exports).
+* `enrich: false` gives a container-only object: `archive` is parsed, but no
+  pages/objects are lowered (fast path for metadata-only work).
+* X7 documents open too: version, page size, metadata and warnings are
+  available; the object graph is empty and a warning says so.
+
+### 4.2 Inspection
+
+```js
+doc.summary();              // flat summary
+doc.toJSON();               // full document graph (pages → layers → objects)
+objectTree(doc);            // compact ASCII tree (CLI `objects`)
+doc.archive.info();         // ZIP entries, layout, dataFileList, warnings
+doc.archive.riff().tree();  // RIFF skeleton
+```
+
+### 4.3 Objects
+
+```js
+for (const object of doc.objects()) {
+  object.id;           // usdn / document-order id
+  object.kind;         // 'shape' | 'text' | 'group' | 'unknown'
+  object.name;         // 'Path', 'Rectangle', 'Ellipse', 'Text', 'Group'
+  object.bbox;         // { x, y, width, height } in mm, Y-up, page coordinates
+  object.transform;    // matrix + rotationDeg/scaleX/scaleY/txMm/tyMm
+  object.geometry;     // local path/rect/ellipse geometry
+  object.fill;         // CMYK/RGB or null  (only when fill.type === 1)
+  object.stroke;       // { color, widthPt, widthMm } or null
+  object.text;         // { content, fontFamily, fontSizePt, … }
+  object.children;     // nested objects of a group
+  object.refs;         // { loda, trfd, bbox } → { stream, offset, size }
+  object.unknown;      // every unconsumed leaf, bytes preserved
+}
+```
+
+`object.localOutline()` returns the untransformed outline points (used to
+recompute an AABB after an edit); `object.aabbWithMatrix(m)` maps them.
+
+### 4.4 Editing
+
+| Method | Writes |
+|--------|--------|
+| `translateObjectMm(object, dxMm, dyMm)` | `trfd.tx/ty`, `bbox` (recursively for groups) |
+| `rotateObjectDeg(object, deg, { center?, updateBbox? })` | `trfd` linear part + translation about the bbox centre, `bbox` |
+| `scaleObject(object, sx, sy, { center? })` | `trfd` linear part + translation, `bbox` |
+| `setObjectFill(object, {c,m,y,k})` | `loda` inline JSON fill channels |
+| `setObjectOutlineColor(object, {c,m,y,k})` | `loda` inline JSON outline colour |
+| `setObjectOutlineWidth(object, pt)` | `loda` inline JSON outline width |
+
+All edits mutate the in-memory copy-on-write stream; `doc.write()` re-emits the
+ZIP with only the touched entries re-encoded.
+
+### 4.5 Exports
+
+```js
+doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
+           background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2 });
+documentToJson(doc);        // pretty JSON string / object
+```
+
+The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
+transforms and text placement, but it is not a round-trip format.
+
+---
+
+## 5. Editing limits
+
+CDR payloads are addressed by `(stream, offset, size)` and `loda` blobs contain
+their own offset table plus a length-prefixed JSON block. Growing or shrinking a
+payload would invalidate both, so the editor only performs **equal-size,
+in-place** writes and otherwise throws `EditError`:
+
+```js
+doc.setObjectFill(rect, { c: 7, m: 0, y: 0, k: 0 });
+// EditError: CMYK fill must keep its width: "255,0,0,0" (8) → "7,0,0,0" (6)
+```
+
+What *is* allowed:
+
+* channel values that redistribute digits inside the 4-number block
+  (`255,0,0,0` → `0,255,0,0`, i.e. cyan → magenta, exactly reproducing `re04`);
+* outline widths with the same digit count;
+* any matrix/bbox change (fixed-size 48 B / 16 B).
+
+What is **not** implemented (yet): adding/removing objects, changing text
+(`txsm` is variable-length), changing page setup, repacking streams. Those need
+a structural re-encoder for `loda` and a stream relocator; the format notes in
+§10 of the spec describe the path.
+
+---
+
+## 6. Guarantees and errors
+
+* `write()` on an unmodified document returns **the same bytes** (identity, not
+  a re-zip) — 51/51 corpus files.
+* Unknown chunks/entries survive: nothing is regenerated that was not edited.
+* Decoders are defensive: implausible sizes throw `BinaryError` only in strict
+  mode; otherwise fields come back `null` and a warning is collected.
+* `doc.warnings` aggregates RIFF warnings (e.g. X7 `LIST cmpr`), layout
+  warnings and enrichment notes.
+
+Error hierarchy: `CdrError` → `BinaryError`, `UnsupportedFormatError`,
+`NotImplementedError`, `EditError`.
+
+---
+
+## 7. CLI
+
+Installed as `cdr-js` (`bin/cdr-js.js`, zero dependencies):
+
+```bash
+cdr-js info    drawing.cdr [--json]
+cdr-js tree    drawing.cdr [--chunks] [--depth N]
+cdr-js objects drawing.cdr [--json]
+cdr-js json    drawing.cdr [-o graph.json]
+cdr-js streams drawing.cdr [--json]
+cdr-js dump    drawing.cdr --chunk loda [--stream page1.dat] [--index N]
+cdr-js roundtrip drawing.cdr            # exit 0 = byte-identical
+cdr-js svg     drawing.cdr -o preview.svg [--page N] [--master] [--background '#fff']
+
+cdr-js translate drawing.cdr --dx 10 --dy 0  [-o out.cdr | --in-place] [--id 9]
+cdr-js rotate    drawing.cdr --deg 45        [-o out.cdr | --in-place] [--id 9]
+cdr-js scale     drawing.cdr --sx 2 --sy 2   [-o out.cdr | --in-place] [--id 9]
+cdr-js fill      drawing.cdr --cmyk 0,255,0,0 -o out.cdr [--id 9]
+cdr-js stroke    drawing.cdr --cmyk 255,0,0,0 --width 2 -o out.cdr [--id 9]
+```
+
+Conventions:
+
+* text commands print to stdout (or `-o`);
+* binary edits **refuse** to write without `-o`/`--in-place` (exit 2);
+* `--json` gives machine-readable output for `info`, `objects`, `streams`,
+  `roundtrip`;
+* exit codes: `0` success, `1` runtime failure (`roundtrip` mismatch included),
+  `2` usage error.
+
+---
+
+## 8. Tests
+
+```bash
+cd js
+npm test              # 299 tests, ~6 s
+npm run test:corpus   # corpus layer only
+```
+
+| Suite | Tests | What it proves |
+|-------|-------|----------------|
+| `test/zip.test.js` | 208 | CRC-32/adler32 vectors, `inflateRaw` vs `node:zlib` across sample payloads, stored+deflate editing, byte-identical re-serialization |
+| `test/riff.test.js` | 10 | chunk grammar, pad bytes, truncated containers, tolerant X7 walk, descriptor resolution for every leaf of `test.cdr` |
+| `test/format.test.js` | 23 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation) |
+| `test/model.test.js` | 12 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON |
+| `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
+| `test/svg.test.js` | 11 | envelope, coordinate flip, primitives, rotation, text, multi-page, options |
+| `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
+| `test/cli.test.js` | 11 | every CLI command as a subprocess, exit codes, write guards |
+| `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
+
+---
+
+## 9. Validation method
+
+The strongest available oracle is CorelDRAW itself: `samples/` contains
+differential pairs produced by changing one property in Corel and saving.
+
+```js
+const doc = CdrDocument.open(read('re02_rect.cdr'));
+doc.translateObjectMm(firstObject(doc), 10, 0);
+
+const ours = firstObject(CdrDocument.open(doc.write()));
+const reference = firstObject(CdrDocument.open(read('re11_rect_moved.cdr')));
+assert.deepEqual(ours.bbox, reference.bbox);       // exact
+assert.equal(ours.transform.tx, reference.transform.tx);
+```
+
+Rendering was validated separately by rasterising the SVG with `sharp` and
+comparing with `previews/page1.png` measurements (a 50 × 30 mm rectangle at
+x 18.56 mm, a 40 mm circle centred, a 100 × 100 mm rounded square).
+
+---
+
+## 10. Extending
+
+1. **New payload**: add `src/payload/<name>.js` with `decode<Name>()` and, if it
+   is fixed-size, a `patch<Name>()`; register it in `src/payload/index.js` and
+   `types/index.d.ts` (the drift test enforces the latter).
+2. **New chunk in the object graph**: consume it in
+   `CdrDocument#_lowerObject` and add it to `OBJECT_CONSUMED`, otherwise it will
+   appear in `object.unknown`.
+3. **New container layout**: extend `CdrArchive#detectLayout` and
+   `container/zcf.js`; the rest of the stack only needs `riff()`, `dataStreams()`
+   and `metadata`.
+4. **Variable-length writing**: implement `loda` structural re-encoding
+   (section table + JSON length prefix) and a stream relocator that rewrites the
+   16-byte descriptor; the RIFF tree itself never needs resizing.
+
+---
+
+## 11. Performance notes
+
+* Streaming-free but allocation-light: streams are read once and cached per
+  archive; edits are copy-on-write (a stream is cloned on first mutation).
+* A full open + write cycle for `test.cdr` (1.6 MB archive, 19 entries, 9.3 MB
+  of streams after inflation) takes ~90 ms; opening all 51 corpus samples takes
+  ~0.3 s and the complete test suite (including byte comparisons of every
+  sample) runs in ~6 s.
+* The pure-JS inflater handles the corpus without native modules; `write()`
+  without edits never re-compresses anything.
+
+---
+
+## 12. Relationship to the Rust crates
+
+The JS library mirrors `crates/cdr-dat` (container/RIFF/payload) and
+`crates/cdr-model` (document graph), with the same confidence labels and the
+same verification samples. The Rust workspace remains the reference for research
+tooling (entropy maps, FFI, CLI `cdr-lab`); the JS package targets runtime
+consumers that cannot ship a native binary — browsers, Electron/Tauri front
+ends, and Node services.

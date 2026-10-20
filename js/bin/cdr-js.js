@@ -1,0 +1,496 @@
+#!/usr/bin/env node
+/**
+ * `cdr-js` — command line front-end for `@libcdr/cdr`.
+ *
+ * Zero dependencies, Node.js ≥ 18. Every command works on bytes only; nothing is
+ * written unless `-o/--out` is given (and `--in-place` exists for edits).
+ *
+ * ```text
+ * cdr-js info    drawing.cdr
+ * cdr-js tree    drawing.cdr [--chunks] [--depth 4]
+ * cdr-js objects drawing.cdr
+ * cdr-js json    drawing.cdr [-o graph.json]
+ * cdr-js svg     drawing.cdr [-o preview.svg] [--page 2] [--master]
+ * cdr-js streams drawing.cdr
+ * cdr-js dump    drawing.cdr --chunk loda [--stream page1.dat] [--index 0]
+ * cdr-js roundtrip drawing.cdr
+ * cdr-js translate   drawing.cdr --dx 10 --dy 0 [--id 9] -o moved.cdr
+ * cdr-js rotate      drawing.cdr --deg 45 [--id 9] -o rotated.cdr
+ * cdr-js scale       drawing.cdr --sx 2 --sy 2 [--id 9] -o scaled.cdr
+ * cdr-js fill        drawing.cdr --cmyk 0,255,0,0 [--id 9] -o filled.cdr
+ * cdr-js stroke      drawing.cdr --cmyk 255,0,0,0 [--width 2] [--id 9] -o out.cdr
+ * ```
+ */
+
+import { readFileSync, writeFileSync } from 'node:fs';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+import { CdrDocument, CdrArchive } from '../src/index.js';
+import { collectIndirections, payloadOf } from '../src/indirection.js';
+import { decodeLoda, lodaSummary } from '../src/payload/loda.js';
+import { hexPreview } from '../src/payload/common.js';
+import { objectTree } from '../src/export/json.js';
+
+const USAGE = `cdr-js — CorelDRAW (CDR / ZCF) inspection and editing
+
+Usage: cdr-js <command> <file.cdr> [options]
+
+Inspection
+  info <file>            container, version, page and object summary
+  tree <file>            RIFF chunk tree of root.dat (--chunks for totals)
+  objects <file>         page / layer / object tree
+  json <file>            full document graph as JSON
+  streams <file>         data streams with their sizes
+  dump <file>            hex dump of a payload (--chunk <name>, --stream <basename>)
+  roundtrip <file>       verify the file re-serializes byte-identically
+
+Rendering
+  svg <file>             SVG preview (--page N, --master, --background)
+
+Editing (writes only with -o/--out or --in-place)
+  translate <file>       --dx MM --dy MM
+  rotate <file>          --deg DEG
+  scale <file>           --sx N --sy N
+  fill <file>            --cmyk C,M,Y,K          (0..255)
+  stroke <file>          --cmyk C,M,Y,K and/or --width PT
+
+Common options
+  -o, --out <path>       output file (default: stdout for text commands)
+      --in-place         overwrite the input file (edits only)
+      --id <n>           object id to edit (default: first object with a bbox)
+      --json             machine-readable output (info, objects, streams)
+  -q, --quiet            suppress the trailing summary line
+  -h, --help             this help
+      --version          package version
+`;
+
+const COMMANDS = new Set([
+  'info',
+  'tree',
+  'objects',
+  'json',
+  'streams',
+  'dump',
+  'roundtrip',
+  'svg',
+  'translate',
+  'rotate',
+  'scale',
+  'fill',
+  'stroke',
+]);
+
+const VALUE_FLAGS = new Set([
+  'out',
+  'page',
+  'master',
+  'background',
+  'chunk',
+  'stream',
+  'index',
+  'depth',
+  'id',
+  'dx',
+  'dy',
+  'deg',
+  'sx',
+  'sy',
+  'cmyk',
+  'width',
+]);
+
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'quiet',
+  'help',
+  'version',
+  'chunks',
+  'in-place',
+]);
+
+/**
+ * Parse `argv` into a command, a file and a flag map.
+ *
+ * @param {string[]} argv
+ * @returns {{command: string|null, file: string|null, flags: Record<string, string|boolean>, errors: string[]}}
+ */
+export function parseArgs(argv) {
+  /** @type {Record<string, string|boolean>} */
+  const flags = {};
+  /** @type {string[]} */
+  const positional = [];
+  /** @type {string[]} */
+  const errors = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '-h') {
+      flags.help = true;
+    } else if (arg === '-q') {
+      flags.quiet = true;
+    } else if (arg === '-o') {
+      const value = argv[i + 1];
+      if (value === undefined) errors.push('-o requires a path');
+      else {
+        flags.out = value;
+        i += 1;
+      }
+    } else if (arg.startsWith('--')) {
+      const body = arg.slice(2);
+      const eq = body.indexOf('=');
+      const name = eq >= 0 ? body.slice(0, eq) : body;
+      const inline = eq >= 0 ? body.slice(eq + 1) : undefined;
+      if (BOOLEAN_FLAGS.has(name)) {
+        if (inline !== undefined) errors.push(`--${name} does not take a value`);
+        flags[name] = true;
+      } else if (VALUE_FLAGS.has(name)) {
+        const value = inline ?? argv[i + 1];
+        if (value === undefined) {
+          errors.push(`--${name} requires a value`);
+        } else {
+          flags[name] = value;
+          if (inline === undefined) i += 1;
+        }
+      } else {
+        errors.push(`unknown option --${name}`);
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  const command = positional.length > 0 ? positional[0] : null;
+  if (command && !COMMANDS.has(command)) errors.push(`unknown command '${command}'`);
+  return { command, file: positional[1] ?? null, flags, errors };
+}
+
+/** @param {string} message */
+function fail(message) {
+  process.stderr.write(`cdr-js: ${message}\n`);
+  process.exit(1);
+}
+
+/** @param {string} flag @returns {number} */
+function numberFlag(flags, flag) {
+  const raw = flags[flag];
+  if (raw === undefined) fail(`--${flag} is required`);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) fail(`--${flag} must be a number, got '${raw}'`);
+  return value;
+}
+
+/**
+ * @param {string} flag
+ * @returns {[number, number, number, number]}
+ */
+function cmykFlag(flags, flag = 'cmyk') {
+  const raw = flags[flag];
+  if (raw === undefined) fail(`--${flag} is required`);
+  const parts = String(raw).split(/[,/]/).map((part) => Number(part.trim()));
+  if (parts.length !== 4 || parts.some((v) => !Number.isFinite(v))) {
+    fail(`--${flag} expects four numbers: C,M,Y,K (got '${raw}')`);
+  }
+  if (parts.some((v) => v < 0 || v > 255)) fail(`--${flag} channels must be 0..255`);
+  return /** @type {[number, number, number, number]} */ (parts);
+}
+
+/** @param {string} text @param {Record<string,string|boolean>} flags */
+function emitText(text, flags) {
+  if (typeof flags.out === 'string') {
+    writeFileSync(flags.out, text);
+    if (!flags.quiet) process.stderr.write(`wrote ${flags.out}\n`);
+  } else {
+    process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
+  }
+}
+
+/** @param {string} file @returns {Uint8Array} */
+function readInput(file) {
+  try {
+    return new Uint8Array(readFileSync(file));
+  } catch (error) {
+    fail(`cannot read '${file}': ${error.message}`);
+  }
+}
+
+/**
+ * Pick the object to edit: `--id`, else the first object with a bbox.
+ *
+ * @param {CdrDocument} doc
+ * @param {Record<string,string|boolean>} flags
+ */
+function selectObject(doc, flags) {
+  if (flags.id !== undefined) {
+    const id = Number(flags.id);
+    if (!Number.isFinite(id)) fail(`--id must be a number, got '${flags.id}'`);
+    const object = doc.findObject((candidate) => candidate.id === id);
+    if (!object) fail(`object #${id} not found`);
+    return object;
+  }
+  const object = doc.findObject((candidate) => candidate.kind !== 'group' && candidate.bbox);
+  if (!object) fail('no editable object found; pass --id');
+  return object;
+}
+
+/** @param {CdrDocument} doc */
+function formatInfo(doc) {
+  const summary = doc.summary();
+  const info = doc.archive.info();
+  const rows = [
+    ['file', info.entries.length ? `${info.entries.length} ZIP entries` : ''],
+    ['mimetype', summary.mimetype],
+    ['layout', `${summary.layout} (${summary.riffForm ?? 'no RIFF form'})`],
+    ['version', summary.coreVersion === null ? 'unknown' : `${summary.product} (CorelVersion ${summary.coreVersion})`],
+    ['pages', String(summary.pages)],
+    ['layers', String(summary.layers)],
+    ['objects', String(summary.objects)],
+    ['page size', `${summary.pageSizeMm.width} × ${summary.pageSizeMm.height} mm`],
+    ['fonts', summary.fonts.length ? summary.fonts.join(', ') : '—'],
+    ['streams', info.dataFileList.join(', ') || '—'],
+  ].filter(([, value]) => value !== '');
+
+  const width = Math.max(...rows.map(([key]) => key.length));
+  const lines = rows.map(([key, value]) => `${key.padEnd(width)}  ${value}`);
+  if (info.warnings.length > 0) {
+    lines.push('', 'warnings:');
+    for (const warning of info.warnings) lines.push(`  - ${warning}`);
+  }
+  return lines.join('\n');
+}
+
+/** @param {CdrDocument} doc */
+function formatStreams(doc) {
+  const archive = doc.archive;
+  const entries = new Map(archive.entries.map((entry) => [entry.name, entry]));
+  const rows = archive.dataFileList.map((basename) => {
+    const path = `content/data/${basename}`;
+    const entry = entries.get(path);
+    return {
+      basename,
+      path,
+      size: entry ? entry.uncompressedSize : null,
+    };
+  });
+  return rows;
+}
+
+/**
+ * Resolve a payload for `dump`: either a chunk name in a specific stream, or the
+ * first occurrence in any stream.
+ *
+ * @param {CdrArchive} archive
+ * @param {string} chunkName
+ * @param {string|undefined} streamName
+ */
+function findPayloads(archive, chunkName, streamName) {
+  const riff = archive.riff();
+  const entries = collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+  const streams = archive.dataStreams();
+  const wanted = chunkName.trim();
+  const out = [];
+  for (const entry of entries) {
+    if (entry.chunkId !== wanted) continue;
+    if (streamName && entry.target.basename !== streamName) continue;
+    const bytes = payloadOf(entry, (path) => streams.get(path));
+    if (!bytes) continue;
+    out.push({ entry, bytes });
+  }
+  return out;
+}
+
+/**
+ * Run the CLI.
+ *
+ * @param {string[]} argv
+ * @returns {number} exit code
+ */
+export function main(argv) {
+  const { command, file, flags, errors } = parseArgs(argv);
+
+  if (errors.length > 0) {
+    for (const error of errors) process.stderr.write(`cdr-js: ${error}\n`);
+    process.stderr.write('\nRun `cdr-js --help` for usage.\n');
+    return 2;
+  }
+  if (flags.version) {
+    process.stdout.write('@libcdr/cdr 0.1.0\n');
+    return 0;
+  }
+  if (flags.help) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (command === null) {
+    process.stderr.write(USAGE);
+    return 2;
+  }
+  if (!file) {
+    process.stderr.write(`cdr-js: ${command} requires a file\n`);
+    return 2;
+  }
+
+  if (command === 'roundtrip') {
+    const bytes = readInput(file);
+    const doc = CdrDocument.open(bytes);
+    const out = doc.write();
+    const identical =
+      out.length === bytes.length && bytes.every((byte, index) => byte === out[index]);
+    const report = {
+      file,
+      size: bytes.length,
+      identical,
+      layout: doc.archive.layout,
+      entries: doc.archive.entries.length,
+      warnings: doc.warnings,
+    };
+    if (flags.json) emitText(JSON.stringify(report, null, 2), flags);
+    else
+      emitText(
+        `round-trip ${identical ? 'OK' : 'DIFFERS'}  ${file}\n` +
+          `  size     ${bytes.length} bytes\n` +
+          `  layout   ${doc.archive.layout} (${doc.archive.entries.length} ZIP entries)`,
+        flags,
+      );
+    return identical ? 0 : 1;
+  }
+
+  if (command === 'tree') {
+    const archive = CdrArchive.open(readInput(file));
+    const riff = archive.riff();
+    const depth = flags.depth === undefined ? undefined : numberFlag(flags, 'depth');
+    let text = riff.tree({ maxDepth: depth });
+    if (flags.chunks) {
+      text += '\n\nchunk histogram\n';
+      const histogram = riff.histogram();
+      const width = Math.max(...histogram.map((row) => row.id.length));
+      text += histogram.map((row) => `  ${row.id.padEnd(width)}  ${row.count}`).join('\n');
+    }
+    emitText(text, flags);
+    return 0;
+  }
+
+  const doc = CdrDocument.open(readInput(file));
+
+  switch (command) {
+    case 'info': {
+      emitText(flags.json ? JSON.stringify({ ...doc.summary(), container: doc.archive.info() }, null, 2) : formatInfo(doc), flags);
+      return 0;
+    }
+    case 'objects': {
+      if (flags.json) {
+        emitText(JSON.stringify(doc.toJSON().pages, null, 2), flags);
+      } else {
+        const lines = [objectTree(doc)];
+        lines.push('', `objects: ${doc.objectCount} on ${doc.pages.length} page(s)`);
+        emitText(lines.join('\n'), flags);
+      }
+      return 0;
+    }
+    case 'json': {
+      emitText(JSON.stringify(doc.toJSON(), null, 2), flags);
+      return 0;
+    }
+    case 'streams': {
+      const rows = formatStreams(doc);
+      if (flags.json) emitText(JSON.stringify(rows, null, 2), flags);
+      else {
+        const width = Math.max(...rows.map((row) => row.path.length), 4);
+        emitText(
+          rows.map((row) => `${row.path.padEnd(width)}  ${row.size ?? '?'} bytes`).join('\n'),
+          flags,
+        );
+      }
+      return 0;
+    }
+    case 'dump': {
+      if (typeof flags.chunk !== 'string') {
+        process.stderr.write('cdr-js: dump requires --chunk <name>\n');
+        return 2;
+      }
+      const streamName = typeof flags.stream === 'string' ? flags.stream : undefined;
+      const payloads = findPayloads(doc.archive, flags.chunk, streamName);
+      if (payloads.length === 0) {
+        process.stderr.write(`cdr-js: no '${flags.chunk}' payload found\n`);
+        return 1;
+      }
+      const index = flags.index === undefined ? 0 : numberFlag(flags, 'index');
+      const chosen = payloads[index];
+      if (!chosen) {
+        process.stderr.write(`cdr-js: --index ${index} out of range (found ${payloads.length})\n`);
+        return 1;
+      }
+      const { entry, bytes } = chosen;
+      const lines = [
+        `${flags.chunk}  stream=${entry.target.basename ?? 'inline'}  offset=${entry.record.offset}  size=${bytes.length}`,
+        entry.record.summary(),
+        '',
+      ];
+      if (flags.chunk === 'loda') {
+        lines.push(JSON.stringify(lodaSummary(decodeLoda(bytes)), null, 2), '');
+      }
+      lines.push(hexPreview(bytes, Math.min(bytes.length, 512)));
+      emitText(lines.join('\n'), flags);
+      return 0;
+    }
+    case 'svg': {
+      const options = {};
+      if (flags.page !== undefined) options.pageIndex = numberFlag(flags, 'page');
+      if (flags.master) options.includeMasterPage = true;
+      if (typeof flags.background === 'string') options.background = flags.background;
+      emitText(doc.toSVG(options), flags);
+      return 0;
+    }
+    case 'translate':
+    case 'rotate':
+    case 'scale':
+    case 'fill':
+    case 'stroke': {
+      const object = selectObject(doc, flags);
+      const before = `${object.kind} #${object.id}`;
+      if (command === 'translate') {
+        doc.translateObjectMm(object, numberFlag(flags, 'dx'), numberFlag(flags, 'dy'));
+      } else if (command === 'rotate') {
+        doc.rotateObjectDeg(object, numberFlag(flags, 'deg'));
+      } else if (command === 'scale') {
+        doc.scaleObject(object, numberFlag(flags, 'sx'), numberFlag(flags, 'sy'));
+      } else if (command === 'fill') {
+        const [c, m, y, k] = cmykFlag(flags);
+        doc.setObjectFill(object, { c, m, y, k });
+      } else {
+        const hasColor = flags.cmyk !== undefined;
+        const hasWidth = flags.width !== undefined;
+        if (!hasColor && !hasWidth) {
+          process.stderr.write('cdr-js: stroke needs --cmyk and/or --width\n');
+          return 2;
+        }
+        if (hasColor) {
+          const [c, m, y, k] = cmykFlag(flags);
+          doc.setObjectOutlineColor(object, { c, m, y, k });
+        }
+        if (hasWidth) doc.setObjectOutlineWidth(object, numberFlag(flags, 'width'));
+      }
+
+      if (flags['in-place']) {
+        writeFileSync(file, doc.write());
+        if (!flags.quiet) process.stderr.write(`updated ${file} (${before})\n`);
+      } else if (typeof flags.out === 'string') {
+        writeFileSync(flags.out, doc.write());
+        if (!flags.quiet) process.stderr.write(`wrote ${flags.out} (${before})\n`);
+      } else {
+        process.stderr.write('cdr-js: refusing to write — pass -o/--out or --in-place\n');
+        return 2;
+      }
+      return 0;
+    }
+    default:
+      process.stderr.write(`cdr-js: unhandled command '${command}'\n`);
+      return 2;
+  }
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedDirectly) {
+  process.exit(main(process.argv.slice(2)));
+}

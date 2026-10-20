@@ -1,0 +1,369 @@
+/**
+ * ZIP reader tuned for CorelDRAW ZCF archives.
+ *
+ * The reader is intentionally byte-faithful: besides the decompressed payload it
+ * keeps the *raw* local header fields, extra fields and the compressed bytes of
+ * every entry. The writer re-emits those bytes verbatim, so an unmodified
+ * document round-trips **byte-identically** (see `test/corpus.test.js`).
+ *
+ * @module zip/reader
+ */
+
+import { BinaryError, UnsupportedFormatError } from '../errors.js';
+import { inflateRaw } from './inflate.js';
+import { crc32 } from './crc32.js';
+
+const SIG_LOCAL = 0x04034b50;
+const SIG_CENTRAL = 0x02014b50;
+const SIG_EOCD = 0x06054b50;
+const SIG_ZIP64_EOCD = 0x06064b50;
+const SIG_ZIP64_LOCATOR = 0x07064b50;
+
+/** Compression methods understood by the reader. */
+export const METHOD_STORED = 0;
+export const METHOD_DEFLATE = 8;
+
+/**
+ * One ZIP entry with raw-header fidelity.
+ */
+export class ZipEntry {
+  /**
+   * @param {object} init
+   */
+  constructor(init) {
+    /** @type {string} UTF-8 entry name */
+    this.name = init.name;
+    /** @type {number} */
+    this.versionMadeBy = init.versionMadeBy;
+    /** @type {number} */
+    this.versionNeeded = init.versionNeeded;
+    /** @type {number} */
+    this.flags = init.flags;
+    /** @type {number} */
+    this.method = init.method;
+    /** @type {number} */
+    this.time = init.time;
+    /** @type {number} */
+    this.date = init.date;
+    /** @type {number} */
+    this.crc = init.crc;
+    /** @type {number} */
+    this.compressedSize = init.compressedSize;
+    /** @type {number} */
+    this.uncompressedSize = init.uncompressedSize;
+    /** @type {number} */
+    this.diskStart = init.diskStart;
+    /** @type {number} */
+    this.internalAttributes = init.internalAttributes;
+    /** @type {number} */
+    this.externalAttributes = init.externalAttributes;
+    /** @type {Uint8Array} central-directory extra field */
+    this.centralExtra = init.centralExtra;
+    /** @type {string} entry comment */
+    this.comment = init.comment;
+    /** @type {Uint8Array} local-header extra field */
+    this.localExtra = init.localExtra;
+    /** @type {number} local header offset as stored */
+    this.localHeaderOffset = init.localHeaderOffset;
+    /** @type {number} actual data offset in the archive */
+    this.dataOffset = init.dataOffset;
+    /** @type {Uint8Array} raw (still compressed) bytes */
+    this.rawData = init.rawData;
+    /** @type {Uint8Array|null} replacement payload when edited */
+    this.replacement = null;
+    /** @type {boolean} true when the entry was parsed with ZIP64 extra fields */
+    this.zip64 = Boolean(init.zip64);
+  }
+
+  /** True for directory entries. */
+  get isDirectory() {
+    return this.name.endsWith('/');
+  }
+
+  /** True when a caller replaced the payload. */
+  get isModified() {
+    return this.replacement !== null;
+  }
+
+  /**
+   * Decompressed payload.
+   * @returns {Uint8Array}
+   */
+  data() {
+    if (this.replacement) return this.replacement;
+    if (this.method === METHOD_STORED) return this.rawData;
+    if (this.method === METHOD_DEFLATE) {
+      const out = inflateRaw(this.rawData, { sizeHint: this.uncompressedSize || undefined });
+      if (out.length !== this.uncompressedSize) {
+        throw new BinaryError(
+          `deflate size mismatch for '${this.name}': ${out.length} != ${this.uncompressedSize}`,
+        );
+      }
+      return out;
+    }
+    throw new UnsupportedFormatError(
+      `unsupported ZIP compression method ${this.method} for '${this.name}'`,
+    );
+  }
+
+  /**
+   * UTF-8 / Latin-1 text payload.
+   * @returns {string}
+   */
+  text() {
+    return new TextDecoder('utf-8', { fatal: false }).decode(this.data());
+  }
+
+  /**
+   * Replace the payload (validated lazily on write).
+   * @param {Uint8Array|string} payload
+   */
+  setData(payload) {
+    this.replacement =
+      typeof payload === 'string' ? new TextEncoder().encode(payload) : Uint8Array.from(payload);
+    this.crc = crc32(this.replacement);
+    this.uncompressedSize = this.replacement.length;
+    return this;
+  }
+}
+
+/** Parsed ZIP archive. */
+export class ZipArchive {
+  /**
+   * @param {Uint8Array} bytes
+   * @param {ZipEntry[]} entries
+   * @param {{comment: Uint8Array, startOffset: number, eocdOffset: number}} tail
+   */
+  constructor(bytes, entries, tail) {
+    /** @type {Uint8Array} */
+    this.bytes = bytes;
+    /** @type {ZipEntry[]} */
+    this.entries = entries;
+    /** @type {Uint8Array} archive comment */
+    this.comment = tail.comment;
+    /** @type {number} offset of the central directory (for diagnostics) */
+    this.centralDirectoryOffset = tail.startOffset;
+    /** @type {number} */
+    this.eocdOffset = tail.eocdOffset;
+    /** @type {Map<string, ZipEntry>} */
+    this.byName = new Map(entries.map((e) => [e.name, e]));
+  }
+
+  /**
+   * Parse a ZIP archive from bytes.
+   * @param {Uint8Array} bytes
+   * @returns {ZipArchive}
+   */
+  static parse(bytes) {
+    if (!(bytes instanceof Uint8Array)) throw new TypeError('ZipArchive.parse expects a Uint8Array');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const eocd = findEocd(bytes);
+    if (eocd < 0) throw new UnsupportedFormatError('not a ZIP archive: end-of-central-directory record not found');
+
+    let entryCount = view.getUint16(eocd + 10, true);
+    let cdSize = view.getUint32(eocd + 12, true);
+    let cdOffset = view.getUint32(eocd + 16, true);
+    const commentLength = view.getUint16(eocd + 20, true);
+    const comment = bytes.subarray(eocd + 22, eocd + 22 + commentLength);
+
+    // ZIP64 locator, when present.
+    if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      const locator = findSignatureBackwards(bytes, SIG_ZIP64_LOCATOR, eocd);
+      if (locator >= 0) {
+        const z64 = Number(view.getBigUint64(locator + 8, true));
+        if (view.getUint32(z64, true) !== SIG_ZIP64_EOCD) {
+          throw new BinaryError('ZIP64: bad end-of-central-directory signature');
+        }
+        entryCount = Number(view.getBigUint64(z64 + 32, true));
+        cdSize = Number(view.getBigUint64(z64 + 40, true));
+        cdOffset = Number(view.getBigUint64(z64 + 48, true));
+      }
+    }
+
+    const entries = [];
+    let pos = cdOffset;
+    for (let i = 0; i < entryCount; i += 1) {
+      if (pos + 46 > bytes.length) throw new BinaryError('ZIP: truncated central directory');
+      if (view.getUint32(pos, true) !== SIG_CENTRAL) {
+        throw new BinaryError(`ZIP: bad central directory signature at ${pos}`);
+      }
+      const versionMadeBy = view.getUint16(pos + 4, true);
+      const versionNeeded = view.getUint16(pos + 6, true);
+      const flags = view.getUint16(pos + 8, true);
+      const method = view.getUint16(pos + 10, true);
+      const time = view.getUint16(pos + 12, true);
+      const date = view.getUint16(pos + 14, true);
+      const crc = view.getUint32(pos + 16, true);
+      let compressedSize = view.getUint32(pos + 20, true);
+      let uncompressedSize = view.getUint32(pos + 24, true);
+      const nameLength = view.getUint16(pos + 28, true);
+      const extraLength = view.getUint16(pos + 30, true);
+      const entryCommentLength = view.getUint16(pos + 32, true);
+      const diskStart = view.getUint16(pos + 34, true);
+      const internalAttributes = view.getUint16(pos + 36, true);
+      const externalAttributes = view.getUint32(pos + 38, true);
+      let localHeaderOffset = view.getUint32(pos + 42, true);
+
+      const nameBytes = bytes.subarray(pos + 46, pos + 46 + nameLength);
+      const centralExtra = bytes.subarray(pos + 46 + nameLength, pos + 46 + nameLength + extraLength);
+      const entryComment = bytes.subarray(
+        pos + 46 + nameLength + extraLength,
+        pos + 46 + nameLength + extraLength + entryCommentLength,
+      );
+
+      // ZIP64 extended information extra field (0x0001).
+      let zip64 = false;
+      const z64field = findExtraField(centralExtra, 0x0001);
+      if (z64field) {
+        zip64 = true;
+        let p = 0;
+        if (uncompressedSize === 0xffffffff) {
+          uncompressedSize = Number(z64field.getBigUint64(p, true));
+          p += 8;
+        }
+        if (compressedSize === 0xffffffff) {
+          compressedSize = Number(z64field.getBigUint64(p, true));
+          p += 8;
+        }
+        if (localHeaderOffset === 0xffffffff) {
+          localHeaderOffset = Number(z64field.getBigUint64(p, true));
+        }
+      }
+
+      if (localHeaderOffset + 30 > bytes.length) throw new BinaryError('ZIP: bad local header offset');
+      if (view.getUint32(localHeaderOffset, true) !== SIG_LOCAL) {
+        throw new BinaryError(`ZIP: bad local header signature for '${decodeName(nameBytes)}'`);
+      }
+      const localNameLength = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLength = view.getUint16(localHeaderOffset + 28, true);
+      const localExtra = bytes.subarray(
+        localHeaderOffset + 30 + localNameLength,
+        localHeaderOffset + 30 + localNameLength + localExtraLength,
+      );
+      const dataOffset = localHeaderOffset + 30 + localNameLength + localExtraLength;
+      const dataEnd = dataOffset + compressedSize;
+      if (dataEnd > bytes.length) throw new BinaryError('ZIP: entry payload out of bounds');
+
+      entries.push(
+        new ZipEntry({
+          name: decodeName(nameBytes),
+          versionMadeBy,
+          versionNeeded,
+          flags,
+          method,
+          time,
+          date,
+          crc,
+          compressedSize,
+          uncompressedSize,
+          diskStart: diskStart === 0xffff ? 0 : diskStart,
+          internalAttributes,
+          externalAttributes,
+          centralExtra,
+          comment: decodeName(entryComment),
+          localExtra,
+          localHeaderOffset,
+          dataOffset,
+          rawData: bytes.subarray(dataOffset, dataEnd),
+          zip64,
+        }),
+      );
+
+      pos += 46 + nameLength + extraLength + entryCommentLength;
+    }
+
+    return new ZipArchive(bytes, entries, { comment, startOffset: cdOffset, eocdOffset: eocd });
+  }
+
+  /**
+   * @param {string} name
+   * @returns {boolean}
+   */
+  has(name) {
+    return this.byName.has(name);
+  }
+
+  /**
+   * @param {string} name
+   * @returns {ZipEntry|undefined}
+   */
+  entry(name) {
+    return this.byName.get(name);
+  }
+
+  /**
+   * Decompressed payload of an entry.
+   * @param {string} name
+   * @returns {Uint8Array}
+   */
+  read(name) {
+    const entry = this.byName.get(name);
+    if (!entry) throw new BinaryError(`ZIP entry not found: '${name}'`);
+    return entry.data();
+  }
+
+  /** Entry names in archive order. */
+  get names() {
+    return this.entries.map((e) => e.name);
+  }
+}
+
+/**
+ * Locate the end-of-central-directory record.
+ * @param {Uint8Array} bytes
+ * @returns {number} offset or -1
+ */
+function findEocd(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const min = Math.max(0, bytes.length - 0xffff - 22);
+  for (let i = bytes.length - 22; i >= min; i -= 1) {
+    if (view.getUint32(i, true) === SIG_EOCD) {
+      const commentLength = view.getUint16(i + 20, true);
+      if (i + 22 + commentLength <= bytes.length) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @param {number} signature
+ * @param {number} until
+ * @returns {number}
+ */
+function findSignatureBackwards(bytes, signature, until) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = until - 4; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === signature) return i;
+  }
+  return -1;
+}
+
+/**
+ * Find an extra-field block by header id.
+ * @param {Uint8Array} extra
+ * @param {number} headerId
+ * @returns {DataView|null}
+ */
+function findExtraField(extra, headerId) {
+  const view = new DataView(extra.buffer, extra.byteOffset, extra.byteLength);
+  let pos = 0;
+  while (pos + 4 <= extra.length) {
+    const id = view.getUint16(pos, true);
+    const size = view.getUint16(pos + 2, true);
+    if (pos + 4 + size > extra.length) return null;
+    if (id === headerId) {
+      return new DataView(extra.buffer, extra.byteOffset + pos + 4, size);
+    }
+    pos += 4 + size;
+  }
+  return null;
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function decodeName(bytes) {
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}

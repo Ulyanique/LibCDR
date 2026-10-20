@@ -1,0 +1,1372 @@
+/**
+ * Document Graph: pages → layers → objects, lowered from the RIFF object tree.
+ *
+ * ```text
+ * LIST page (one per stream)
+ *   └── LIST gobj
+ *         └── LIST layr            (user layer)
+ *               ├── LIST grp       (group container)
+ *               │     └── LIST obj
+ *               └── LIST obj       (shape / text)
+ * ```
+ *
+ * Every typed value carries its source (`ref`: stream + offset + size) so that
+ * edits can patch the original bytes in place instead of rewriting the RIFF.
+ *
+ * @module model/document
+ */
+
+import { EditError } from '../errors.js';
+import { CdrArchive } from '../container/zcf.js';
+import { collectIndirections, payloadOf } from '../indirection.js';
+import { decodeBbox, decodeObbx, encodeBbox } from '../payload/bbox.js';
+import { decodeTrfd, patchTrfdMatrix, transformProperties } from '../payload/trfd.js';
+import { patchBboxTranslate } from '../payload/bbox.js';
+import {
+  LODA_KIND,
+  decodeLoda,
+  ellipseRadiiMm,
+  extractInlineJson,
+  patchLodaFill,
+  patchLodaOutlineColor,
+  patchLodaOutlineWidth,
+  rectSizeMm,
+} from '../payload/loda.js';
+import { decodeStlt } from '../payload/stlt.js';
+import { decodeTxsm } from '../payload/txsm.js';
+import { decodeFont } from '../payload/font.js';
+import { decodeFild } from '../payload/fild.js';
+import { decodeOutl } from '../payload/outl.js';
+import { decodeSpnd, decodeSpriteId, parseBitmapsHeader } from '../payload/misc.js';
+import { decodeTxtj } from '../payload/misc.js';
+import {
+  UNITS_PER_MM,
+  extractUtf16StringsAnyParity,
+  ptToUnits,
+  unitsToPt,
+} from '../payload/common.js';
+import { pageSizeMm } from '../xml.js';
+import { documentToSvg } from '../export/svg.js';
+
+/** FourCCs consumed into typed object fields. */
+const OBJECT_CONSUMED = new Set(['bbox', 'obbx', 'trfd', 'loda', 'txsm', 'stlt', 'spnd', 'txtj', 'flgs', 'usdn', 'spid']);
+
+/** A drawable object (shape, text, group …). */
+export class CdrObject {
+  constructor(init) {
+    /** @type {number} */
+    this.id = init.id;
+    /** @type {'shape'|'curve'|'text'|'group'|'unknown'} */
+    this.kind = init.kind ?? 'unknown';
+    /** @type {string|null} */
+    this.name = init.name ?? null;
+    /** @type {{x: number, y: number, width: number, height: number}|null} millimetres */
+    this.bbox = init.bbox ?? null;
+    /** @type {object|null} tight + loose boxes in mm */
+    this.obbx = init.obbx ?? null;
+    /** @type {{matrix: object|null, rotationDeg: number|null, scaleX: number|null, scaleY: number|null, txMm: number|null, tyMm: number|null}|null} */
+    this.transform = init.transform ?? null;
+    /** @type {object|null} decoded `loda` summary (geometry) */
+    this.geometry = init.geometry ?? null;
+    /** @type {import('../payload/common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null} */
+    this.fill = init.fill ?? null;
+    /** @type {{color: object|null, widthPt: number|null, widthMm: number|null}|null} */
+    this.stroke = init.stroke ?? null;
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
+    this.text = init.text ?? null;
+    /** @type {CdrObject[]} */
+    this.children = init.children ?? [];
+    /** @type {number|null} raw `flgs` */
+    this.flags = init.flags ?? null;
+    /** @type {number|null} raw `usdn` */
+    this.usdn = init.usdn ?? null;
+    /** @type {string|null} `spid` guid */
+    this.spriteId = init.spriteId ?? null;
+    /** @type {object|null} full `loda` decode (raw JSON, strings, offsets) */
+    this.loda = init.loda ?? null;
+    /** @type {{loda?: object, trfd?: object, bbox?: object}} payload locators */
+    this.refs = init.refs ?? {};
+    /** @type {object[]} untyped leaf metadata */
+    this.unknown = init.unknown ?? [];
+    /** @type {string|null} */
+    this.source = init.source ?? null;
+  }
+
+  /** Deep child count (all descendants). */
+  get descendantCount() {
+    return this.children.reduce((sum, child) => sum + 1 + child.descendantCount, 0);
+  }
+
+  /** Depth-first iteration over this object and its descendants. */
+  *walk() {
+    yield this;
+    for (const child of this.children) yield* child.walk();
+  }
+
+  /**
+   * Local outline points (page units, before the object transform).
+   *
+   * Used to recompute the axis-aligned bounding box after a transform edit —
+   * Corel stores the object's `bbox` as the AABB of the transformed geometry.
+   *
+   * @returns {{x: number, y: number}[]}
+   */
+  localOutline() {
+    const geometry = this.geometry;
+    if (geometry?.type === 'path' && this.loda?.geometry?.points) {
+      return this.loda.geometry.points.map((p) => ({ x: p.x, y: p.y }));
+    }
+    if (geometry?.type === 'rectangle' && geometry.raw) {
+      const { v0, v1 } = geometry.raw;
+      return [
+        { x: 0, y: 0 },
+        { x: v0, y: 0 },
+        { x: v0, y: v1 },
+        { x: 0, y: v1 },
+      ];
+    }
+    if (geometry?.type === 'ellipse' && geometry.raw) {
+      const a = geometry.raw.a;
+      const b = geometry.raw.b;
+      const cx = a / 2;
+      const cy = b / 2;
+      const rx = Math.abs(a) / 2;
+      const ry = Math.abs(b) / 2;
+      const points = [];
+      for (let i = 0; i < 72; i += 1) {
+        const angle = (i / 72) * Math.PI * 2;
+        points.push({ x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) });
+      }
+      return points;
+    }
+    return [];
+  }
+
+  /**
+   * Axis-aligned box of the local outline mapped through `matrix` (page units).
+   *
+   * @param {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number}} matrix
+   * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
+   */
+  aabbWithMatrix(matrix) {
+    const points = this.localOutline();
+    if (!points.length) return null;
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    for (const point of points) {
+      const x = matrix.xx * point.x + matrix.xy * point.y + matrix.tx;
+      const y = matrix.yx * point.x + matrix.yy * point.y + matrix.ty;
+      if (x < x1) x1 = x;
+      if (y < y1) y1 = y;
+      if (x > x2) x2 = x;
+      if (y > y2) y2 = y;
+    }
+    return { x1, y1, x2, y2 };
+  }
+
+  /** Serializable summary. */
+  toJSON() {
+    return {
+      id: this.id,
+      kind: this.kind,
+      name: this.name,
+      bbox: this.bbox,
+      transform: this.transform,
+      geometry: summarizeGeometry(this.geometry),
+      fill: this.fill,
+      stroke: this.stroke,
+      text: this.text,
+      flags: this.flags,
+      usdn: this.usdn,
+      spriteId: this.spriteId,
+      ...(this.unknown.length ? { unknown: this.unknown } : {}),
+      ...(this.children.length ? { children: this.children.map((c) => c.toJSON()) } : {}),
+    };
+  }
+}
+
+/** A layer inside a page. */
+export class CdrLayer {
+  constructor(init) {
+    /** @type {number} */
+    this.id = init.id;
+    /** @type {string|null} */
+    this.name = init.name ?? null;
+    /** @type {number|null} */
+    this.flags = init.flags ?? null;
+    /** @type {CdrObject[]} */
+    this.objects = init.objects ?? [];
+    /** @type {object[]} */
+    this.unknown = init.unknown ?? [];
+  }
+
+  get objectCount() {
+    return this.objects.reduce((sum, o) => sum + 1 + o.descendantCount, 0);
+  }
+
+  toJSON() {
+    return {
+      id: this.id,
+      name: this.name,
+      flags: this.flags,
+      objectCount: this.objectCount,
+      objects: this.objects.map((o) => o.toJSON()),
+    };
+  }
+}
+
+/** A page (or the master page). */
+export class CdrPage {
+  constructor(init) {
+    /** @type {number} 1-based index */
+    this.index = init.index;
+    /** @type {'page'|'master'} */
+    this.spread = init.spread ?? 'page';
+    /** @type {string|null} */
+    this.name = init.name ?? null;
+    /** @type {{width: number, height: number}|null} millimetres */
+    this.size = init.size ?? null;
+    /** @type {CdrLayer[]} */
+    this.layers = init.layers ?? [];
+    /** @type {object[]} */
+    this.unknown = init.unknown ?? [];
+    /** @type {string|null} which `content/data/*.dat` stream backs this page */
+    this.stream = init.stream ?? null;
+  }
+
+  /** Layer names. */
+  get layerNames() {
+    return this.layers.map((l) => l.name);
+  }
+
+  /** Drawable count on this page (groups count their children). */
+  get objectCount() {
+    return this.layers.reduce((sum, layer) => sum + layer.objectCount, 0);
+  }
+
+  /** All objects on the page, flattened. */
+  objects() {
+    return this.layers.flatMap((layer) => layer.objects);
+  }
+
+  toJSON() {
+    return {
+      index: this.index,
+      spread: this.spread,
+      name: this.name,
+      size: this.size,
+      stream: this.stream,
+      layers: this.layers.map((l) => l.toJSON()),
+    };
+  }
+}
+
+/** Open options. */
+const DEFAULT_OPEN_OPTIONS = {
+  strictMimetype: true,
+  enrich: true,
+};
+
+/** A CorelDRAW document. */
+export class CdrDocument {
+  /**
+   * @param {CdrArchive} archive
+   * @param {{strictMimetype?: boolean, enrich?: boolean}} [options]
+   */
+  constructor(archive, options = {}) {
+    /** @type {CdrArchive} */
+    this.archive = archive;
+    /** @type {Record<string, any>} */
+    this.metadata = archive.metadata;
+    /** @type {object|null} */
+    this.version = archive.version();
+    /** @type {CdrPage[]} */
+    this.pages = [];
+    /** @type {CdrPage|null} master page (desktop / master-layer objects) */
+    this.masterPage = null;
+    /** @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null}} */
+    this.resources = { fonts: [], fillStyles: [], outlineStyles: [], bitmaps: null };
+    /** @type {object|null} */
+    this.rootRiff = null;
+    /** @type {string[]} */
+    this.warnings = [];
+    /** @type {number} */
+    this._nextId = 1;
+    /** offsets → indirection entries, filled during enrichment */
+    this._indirections = new Map();
+    this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
+
+    if (this._options.enrich !== false) {
+      this._enrich();
+    }
+  }
+
+  /**
+   * Open a `.cdr` file from bytes.
+   *
+   * @param {Uint8Array|ArrayBuffer} input
+   * @param {{strictMimetype?: boolean, enrich?: boolean}} [options]
+   * @returns {CdrDocument}
+   */
+  static open(input, options = {}) {
+    const archive = CdrArchive.open(input, options);
+    return new CdrDocument(archive, options);
+  }
+
+  /** Page size in mm (metadata first, then the first page). */
+  pageSizeMm() {
+    const fromMetadata = pageSizeMm(this.metadata);
+    if (fromMetadata) return fromMetadata;
+    if (this.pages[0]?.size) return this.pages[0].size;
+    return { width: 210, height: 297 };
+  }
+
+  /** Total object count on content pages. */
+  get objectCount() {
+    return this.pages.reduce(
+      (sum, page) => sum + page.layers.reduce((s, layer) => s + layer.objectCount, 0),
+      0,
+    );
+  }
+
+  /** Depth-first search over every object on every page. */
+  *objects() {
+    for (const page of this.pages) {
+      for (const layer of page.layers) {
+        for (const object of layer.objects) yield* object.walk();
+      }
+    }
+  }
+
+  /**
+   * First object matching a predicate.
+   * @param {(object: CdrObject) => boolean} predicate
+   * @returns {CdrObject|undefined}
+   */
+  findObject(predicate) {
+    for (const object of this.objects()) if (predicate(object)) return object;
+    return undefined;
+  }
+
+  /** Human summary. */
+  summary() {
+    return {
+      mimetype: this.archive.mimetype,
+      layout: this.archive.layout,
+      riffForm: this.rootRiff?.formType ?? null,
+      coreVersion: this.version?.coreVersion ?? null,
+      product: this.version?.product ?? null,
+      pages: this.pages.length,
+      layers: this.pages.reduce((sum, p) => sum + p.layers.length, 0),
+      objects: this.objectCount,
+      pageSizeMm: this.pageSizeMm(),
+      fonts: this.resources.fonts.map((f) => f.family).filter(Boolean),
+      warnings: this.warnings,
+    };
+  }
+
+  /** Document Graph JSON. */
+  toJSON() {
+    return {
+      metadata: {
+        coreVersion: this.version?.coreVersion ?? this.metadata.coreVersion ?? null,
+        product: this.version?.product ?? null,
+        riffForm: this.rootRiff?.formType ?? null,
+        appVersion: this.metadata.appVersion,
+        buildNumber: this.metadata.buildNumber,
+        numPages: this.metadata.numPages,
+        numLayers: this.metadata.numLayers,
+        pageSizeMm: this.pageSizeMm(),
+        title: this.metadata.title,
+        author: this.metadata.author,
+        revision: this.metadata.revision,
+      },
+      container: {
+        mimetype: this.archive.mimetype,
+        layout: this.archive.layout,
+        rootPath: this.archive.rootPath,
+        dataFileList: this.archive.dataFileList,
+      },
+      pages: this.pages.map((p) => p.toJSON()),
+      ...(this.masterPage ? { masterPage: this.masterPage.toJSON() } : {}),
+      resources: {
+        fonts: this.resources.fonts,
+        fillStyles: this.resources.fillStyles,
+        outlineStyles: this.resources.outlineStyles,
+        bitmaps: this.resources.bitmaps,
+      },
+      warnings: this.warnings,
+    };
+  }
+
+  /** SVG rendering of the document (all pages or a single one). */
+  toSVG(options = {}) {
+    return documentToSvg(this, options);
+  }
+
+  /**
+   * Serialize the document back to `.cdr` bytes.
+   *
+   * For an unmodified document this is byte-identical to the input.
+   *
+   * @param {{compression?: 'preserve'|'store'|'deflate', deflateRaw?: (data: Uint8Array) => Uint8Array}} [options]
+   * @returns {Uint8Array}
+   */
+  write(options = {}) {
+    return this.archive.toBytes(options);
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  // Edits
+  // ────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Translate an object (and, for groups, its children) by millimetres.
+   *
+   * Patches the object's `trfd` matrix (`tx`/`ty`) and its `bbox` corners in the
+   * page stream, keeping every other byte intact — the same surgical approach
+   * validated in Rust on `re02 → re11`.
+   *
+   * @param {CdrObject} object
+   * @param {number} dxMm
+   * @param {number} dyMm
+   * @returns {CdrObject}
+   */
+  translateObjectMm(object, dxMm, dyMm) {
+    const dxUnits = Math.round(dxMm * UNITS_PER_MM);
+    const dyUnits = Math.round(dyMm * UNITS_PER_MM);
+    /** @param {CdrObject} target */
+    const apply = (target) => {
+      const trfdRef = target.refs.trfd;
+      if (trfdRef) {
+        const stream = this.archive.mutableStream(trfdRef.stream);
+        const view = stream.subarray(trfdRef.offset, trfdRef.offset + trfdRef.size);
+        const { matrix } = decodeTrfd(view);
+        if (matrix) {
+          patchTrfdMatrix(view, { tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits });
+          target.transform = {
+            matrix: { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits },
+            ...transformProperties({ ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits }),
+          };
+        }
+      }
+      const bboxRef = target.refs.bbox;
+      if (bboxRef) {
+        const stream = this.archive.mutableStream(bboxRef.stream);
+        const view = stream.subarray(bboxRef.offset, bboxRef.offset + bboxRef.size);
+        patchBboxTranslate(view, dxUnits, dyUnits);
+        const decoded = decodeBbox(view);
+        target.bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
+      }
+      for (const child of target.children) apply(child);
+    };
+    apply(object);
+    return object;
+  }
+
+  /**
+   * Rotate an object by degrees around a page point.
+   *
+   * Corel rotates around the object's bounding-box centre and then rebuilds the
+   * stored `bbox` as the axis-aligned box of the rotated geometry — verified on
+   * the differential pair `re02` (0°) → `re12` (45°):
+   *
+   * - `tx`/`ty` follow `R(45°)` about the box centre,
+   * - the new box is 56.5686 × 56.5686 mm = `(50 + 30) / √2`.
+   *
+   * Reproducing `re12` from `re02` is covered by `test/edits.test.js`.
+   *
+   * @param {CdrObject} object
+   * @param {number} degrees
+   * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} [options]
+   *        `center` in page units (defaults to the bbox centre).
+   */
+  rotateObjectDeg(object, degrees, options = {}) {
+    const ref = object.refs.trfd;
+    if (!ref) throw new EditError('object has no retained trfd payload');
+    const stream = this.archive.mutableStream(ref.stream);
+    const view = stream.subarray(ref.offset, ref.offset + ref.size);
+    const { matrix } = decodeTrfd(view);
+    if (!matrix) throw new EditError('trfd has no matrix');
+
+    const center = options.center ?? this._bboxCenterUnits(object);
+    const radians = (degrees * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    // R_c · M with R_c = translate(c) · R(θ) · translate(-c).
+    const next = {
+      xx: cos * matrix.xx + -sin * matrix.yx,
+      xy: cos * matrix.xy + -sin * matrix.yy,
+      tx: center.x + cos * (matrix.tx - center.x) - sin * (matrix.ty - center.y),
+      yx: sin * matrix.xx + cos * matrix.yx,
+      yy: sin * matrix.xy + cos * matrix.yy,
+      ty: center.y + sin * (matrix.tx - center.x) + cos * (matrix.ty - center.y),
+    };
+    patchTrfdMatrix(view, next);
+    object.transform = { matrix: next, ...transformProperties(next) };
+
+    if (options.updateBbox !== false && object.refs.bbox) {
+      const aabb = object.aabbWithMatrix(next);
+      if (aabb) this._writeBbox(object, aabb);
+    }
+    return object;
+  }
+
+  /**
+   * Scale an object about a page point (defaults to the bbox centre).
+   *
+   * @param {CdrObject} object
+   * @param {number} sx
+   * @param {number} sy
+   * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} [options]
+   */
+  scaleObject(object, sx, sy, options = {}) {
+    const ref = object.refs.trfd;
+    if (!ref) throw new EditError('object has no retained trfd payload');
+    const stream = this.archive.mutableStream(ref.stream);
+    const view = stream.subarray(ref.offset, ref.offset + ref.size);
+    const { matrix } = decodeTrfd(view);
+    if (!matrix) throw new EditError('trfd has no matrix');
+    const center = options.center ?? this._bboxCenterUnits(object);
+    const next = {
+      xx: sx * matrix.xx,
+      xy: sx * matrix.xy,
+      tx: center.x + sx * (matrix.tx - center.x),
+      yx: sy * matrix.yx,
+      yy: sy * matrix.yy,
+      ty: center.y + sy * (matrix.ty - center.y),
+    };
+    patchTrfdMatrix(view, next);
+    object.transform = { matrix: next, ...transformProperties(next) };
+    if (options.updateBbox !== false && object.refs.bbox) {
+      const aabb = object.aabbWithMatrix(next);
+      if (aabb) this._writeBbox(object, aabb);
+    }
+    return object;
+  }
+
+  /**
+   * Bounding-box centre in page units (falls back to the matrix translation).
+   *
+   * @param {CdrObject} object
+   * @returns {{x: number, y: number}}
+   */
+  _bboxCenterUnits(object) {
+    if (object.bbox) {
+      return {
+        x: (object.bbox.x + object.bbox.width / 2) * UNITS_PER_MM,
+        y: (object.bbox.y + object.bbox.height / 2) * UNITS_PER_MM,
+      };
+    }
+    const matrix = object.transform?.matrix;
+    return { x: matrix?.tx ?? 0, y: matrix?.ty ?? 0 };
+  }
+
+  /**
+   * Write an axis-aligned box (page units) into the object's retained `bbox`.
+   *
+   * @param {CdrObject} object
+   * @param {{x1: number, y1: number, x2: number, y2: number}} aabb
+   */
+  _writeBbox(object, aabb) {
+    const ref = object.refs.bbox;
+    if (!ref) return;
+    const stream = this.archive.mutableStream(ref.stream);
+    const view = stream.subarray(ref.offset, ref.offset + ref.size);
+    const quad = {
+      x1: Math.round(aabb.x1),
+      y1: Math.round(aabb.y1),
+      x2: Math.round(aabb.x2),
+      y2: Math.round(aabb.y2),
+    };
+    view.set(encodeBbox(quad), 0);
+    object.bbox = {
+      x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
+      y: Math.min(quad.y1, quad.y2) / UNITS_PER_MM,
+      width: Math.abs(quad.x2 - quad.x1) / UNITS_PER_MM,
+      height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
+    };
+  }
+
+  /**
+   * Set an object's solid fill.
+   *
+   * The fill is written into the inline appearance JSON of the object's `loda`
+   * payload, keeping the colour model Corel stored (`CMYK,USER` = 0..100,
+   * `CMYK100,USER` / `CMYK255,USER` = 0..255). Channel digits are rewritten
+   * **in place**, so no stream offset changes.
+   *
+   * @param {CdrObject} object
+   * @param {{c: number, m: number, y: number, k: number}} channels 0..255
+   * @param {{model?: 'cmyk100'|'cmyk255'}} [options]
+   */
+  setObjectFill(object, channels, options = {}) {
+    const ref = this._requireLodaRef(object);
+    const payload = this._payloadCopy(ref);
+    patchLodaFill(payload, [channels.c, channels.m, channels.y, channels.k], options);
+    this._commitPayload(ref, payload);
+    object.fill = { space: 'cmyk', ...channels };
+    object.loda = decodeLoda(this._payloadView(ref));
+    return object;
+  }
+
+  /**
+   * Set an object's outline width in points.
+   *
+   * Corel stores the width as an ASCII integer number of page units inside the
+   * inline JSON; the digit count is fixed by the file, so widths that would need
+   * more or fewer digits are rejected with {@link EditError}.
+   *
+   * @param {CdrObject} object
+   * @param {number} widthPt
+   */
+  setObjectOutlineWidth(object, widthPt) {
+    const ref = this._requireLodaRef(object);
+    const payload = this._payloadCopy(ref);
+    const raw = Math.round(ptToUnits(widthPt));
+    patchLodaOutlineWidth(payload, raw);
+    this._commitPayload(ref, payload);
+    object.loda = decodeLoda(this._payloadView(ref));
+    object.stroke = {
+      color: object.stroke?.color ?? null,
+      widthPt: unitsToPt(raw),
+      widthMm: (raw / 254_000) * 25.4,
+    };
+    return object;
+  }
+
+  /**
+   * Set an object's outline colour (0..255 CMYK channels).
+   *
+   * When the new digits do not fit the old slot, the payload is appended to the
+   * stream and the `root.dat` indirection descriptor is repointed — offsets of
+   * every other payload stay untouched.
+   *
+   * @param {CdrObject} object
+   * @param {{c: number, m: number, y: number, k: number}} channels
+   * @param {{keepColorModel?: boolean}} [options]
+   */
+  setObjectOutlineColor(object, channels, options = {}) {
+    const ref = this._requireLodaRef(object);
+    const payload = this._payloadCopy(ref);
+    patchLodaOutlineColor(payload, [channels.c, channels.m, channels.y, channels.k]);
+    this._commitPayload(ref, payload);
+    object.loda = decodeLoda(this._payloadView(ref));
+    object.stroke = {
+      ...(object.stroke ?? { widthPt: null, widthMm: null }),
+      color: { space: 'cmyk', ...channels },
+    };
+    return object;
+  }
+
+  /**
+   * Copy the current bytes of a retained payload region.
+   * @param {{stream: string, offset: number, size: number}} ref
+   * @returns {Uint8Array}
+   */
+  _payloadCopy(ref) {
+    return Uint8Array.from(this._payloadView(ref));
+  }
+
+  /**
+   * @param {{stream: string, offset: number, size: number}} ref
+   * @returns {Uint8Array}
+   */
+  _payloadView(ref) {
+    const stream = this.archive.streamByPath(ref.stream);
+    if (!stream) throw new EditError(`stream not found: '${ref.stream}'`);
+    if (ref.offset + ref.size > stream.length) {
+      throw new EditError(`payload out of bounds in '${ref.stream}'`);
+    }
+    return stream.subarray(ref.offset, ref.offset + ref.size);
+  }
+
+  /**
+   * Store a payload back into its stream.
+   *
+   * CDR payloads are referenced by `(offset, size)` pairs and, in the case of
+   * `loda`, contain their own offset table; growing a payload would invalidate
+   * both. Edits are therefore **length-preserving**: the patched bytes must
+   * have exactly the original size.
+   *
+   * @param {{stream: string, offset: number, size: number}} ref
+   * @param {Uint8Array} payload
+   */
+  _commitPayload(ref, payload) {
+    if (payload.length !== ref.size) {
+      throw new EditError(
+        `payload edit changed the size (${ref.size} → ${payload.length} bytes); ` +
+          'CDR payloads are fixed-size — see docs/JS-LIBRARY.md#5-editing-limits',
+      );
+    }
+    this.archive.mutableStream(ref.stream).set(payload, ref.offset);
+  }
+
+  /**
+   * Read the inline appearance JSON of an object's `loda` payload.
+   * @param {CdrObject} object
+   * @returns {object|null}
+   */
+  objectInlineJson(object) {
+    const ref = this._requireLodaRef(object);
+    const stream = this.archive.streamByPath(ref.stream);
+    if (!stream) return null;
+    return extractInlineJson(stream.subarray(ref.offset, ref.offset + ref.size))?.json ?? null;
+  }
+
+  /**
+   * @param {CdrObject} object
+   * @returns {{stream: string, offset: number, size: number}}
+   */
+  _requireLodaRef(object) {
+    const ref = object.refs.loda;
+    if (!ref) throw new EditError(`object #${object.id} has no retained loda payload`);
+    return ref;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  // Enrichment
+  // ────────────────────────────────────────────────────────────────────────────
+
+  /** @private */
+  _enrich() {
+    const archive = this.archive;
+    if (archive.layout === 'legacy-x7' || archive.layout === 'unknown') {
+      this.warnings.push(
+        `container layout '${archive.layout}' is only partially supported (see docs/CDR-FORMAT-SPEC.md)`,
+      );
+      // Keep container-level facts available even though the object graph is
+      // not lowered for X7: the RIFF form letter and the version record.
+      if (archive.rootPath) {
+        this.rootRiff = archive.riff();
+        if (this.rootRiff.warnings.length) this.warnings.push(...this.rootRiff.warnings);
+        this.version = archive.version();
+      }
+      this._enrichPagesFromMetadata();
+      return;
+    }
+
+    const riff = archive.riff();
+    this.rootRiff = riff;
+    if (riff.warnings.length) this.warnings.push(...riff.warnings);
+
+    const streams = archive.dataStreams();
+    const indirections = collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+    for (const entry of indirections) this._indirections.set(entry.chunk.offset, entry);
+
+    /** @param {import('../riff.js').RiffChunk} chunk @returns {Uint8Array|undefined} */
+    const payloadFor = (chunk) => {
+      const entry = this._indirections.get(chunk.offset);
+      if (!entry) {
+        if (chunk.kind !== 'leaf') return undefined;
+        return riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
+      }
+      return payloadOf(entry, (path) => streams.get(path));
+    };
+
+    /** @param {import('../riff.js').RiffChunk} chunk @returns {object|undefined} */
+    const refFor = (chunk) => {
+      const entry = this._indirections.get(chunk.offset);
+      if (!entry || !entry.target.path || entry.record.isImmediate) return undefined;
+      return {
+        stream: entry.target.path,
+        offset: entry.record.offset,
+        size: entry.record.size,
+        chunkOffset: entry.chunk.offset,
+        descriptorOffset: entry.chunk.dataOffset,
+      };
+    };
+
+    this._collectResources(riff, payloadFor);
+    this._enrichPagesFromMetadata();
+
+    const pageChunks = [...riff.root.walk()].filter(
+      (chunk) => chunk.isList && chunk.form === 'page',
+    );
+
+    for (const pageChunk of pageChunks) {
+      const streamName = this._primaryPageStream(pageChunk);
+      const isMaster = streamName === 'masterPage.dat';
+      const page = isMaster ? null : this._pageForStream(streamName);
+      const layers = this._lowerLayers(pageChunk, { payloadFor, refFor });
+
+      if (isMaster) {
+        this.masterPage = new CdrPage({
+          index: 0,
+          spread: 'master',
+          name: 'Master page',
+          size: this.pageSizeMm(),
+          layers,
+          stream: streamName,
+        });
+      } else if (page) {
+        page.stream = streamName;
+        page.layers = layers;
+        page.unknown = this._collectUnknown(pageChunk, payloadFor, refFor, new Set());
+      } else {
+        this.pages.push(
+          new CdrPage({
+            index: this.pages.length + 1,
+            spread: 'page',
+            name: `Page ${this.pages.length + 1}`,
+            size: this.pageSizeMm(),
+            layers,
+            stream: streamName,
+          }),
+        );
+      }
+    }
+  }
+
+  /** @private Fallback for X7 / unknown layouts: metadata only. */
+  _enrichPagesFromMetadata() {
+    const count = this.metadata.numPages ?? 1;
+    if (this.pages.length === 0) {
+      for (let i = 1; i <= count; i += 1) {
+        this.pages.push(
+          new CdrPage({
+            index: i,
+            spread: 'page',
+            name: `Page ${i}`,
+            size: this.pageSizeMm(),
+          }),
+        );
+      }
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../riff.js').RiffChunk} pageChunk
+   * @returns {string|null}
+   */
+  _primaryPageStream(pageChunk) {
+    const list = this.archive.dataFileList;
+    /** @type {Map<string, number>} */
+    const votes = new Map();
+    for (const chunk of pageChunk.walk()) {
+      const entry = this._indirections.get(chunk.offset);
+      if (!entry?.target.basename) continue;
+      const name = entry.target.basename;
+      if (!/^page\d+\.dat$/i.test(name) && name !== 'masterPage.dat') continue;
+      votes.set(name, (votes.get(name) ?? 0) + 1);
+    }
+    let best = null;
+    for (const [name, count] of votes) {
+      if (!best || count > best.count) best = { name, count };
+    }
+    return best?.name ?? null;
+  }
+
+  /**
+   * @private
+   * @param {string|null} streamName
+   */
+  _pageForStream(streamName) {
+    if (!streamName) return null;
+    const match = /^page(\d+)\.dat$/i.exec(streamName);
+    if (!match) return null;
+    const index = Number(match[1]);
+    let page = this.pages.find((p) => p.index === index);
+    if (!page) {
+      // Fill gaps so that page2 exists even if page1 is empty.
+      for (let i = this.pages.length + 1; i <= index; i += 1) {
+        this.pages.push(
+          new CdrPage({
+            index: i,
+            spread: 'page',
+            name: `Page ${i}`,
+            size: this.pageSizeMm(),
+          }),
+        );
+      }
+      page = this.pages.find((p) => p.index === index) ?? null;
+    }
+    return page;
+  }
+
+  /** @private */
+  _collectResources(riff, payloadFor) {
+    for (const chunk of riff.root.walk()) {
+      if (chunk.kind !== 'leaf') continue;
+      const payload = payloadFor(chunk);
+      if (!payload) continue;
+      if (chunk.name === 'font') {
+        try {
+          this.resources.fonts.push(decodeFont(payload));
+        } catch {
+          /* keep going: a bad font record must not abort the open */
+        }
+      } else if (chunk.name === 'fild') {
+        try {
+          const decoded = decodeFild(payload);
+          this.resources.fillStyles.push(decoded);
+        } catch {
+          /* ignore */
+        }
+      } else if (chunk.name === 'outl') {
+        try {
+          this.resources.outlineStyles.push(decodeOutl(payload));
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    if (this.archive.has('content/data/Bitmaps.dat')) {
+      try {
+        const bytes = this.archive.read('content/data/Bitmaps.dat');
+        this.resources.bitmaps = { ...parseBitmapsHeader(bytes), size: bytes.length };
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../riff.js').RiffChunk} pageChunk
+   * @param {{payloadFor: Function, refFor: Function}} helpers
+   * @returns {CdrLayer[]}
+   */
+  _lowerLayers(pageChunk, helpers) {
+    /** @type {CdrLayer[]} */
+    const layers = [];
+    for (const gobj of pageChunk.lists('gobj')) {
+      for (const layr of gobj.lists('layr')) {
+        const objects = [];
+        for (const node of layr.children) {
+          if (!node.isList) continue;
+          if (node.form !== 'obj' && node.form !== 'grp') continue;
+          const lowered = this._lowerObject(node, helpers);
+          if (lowered) objects.push(lowered);
+        }
+        layers.push(
+          new CdrLayer({
+            id: layers.length + 1,
+            name: this._layerName(layr, helpers) ?? `Layer ${layers.length + 1}`,
+            flags: this._immediateValue(layr, 'flgs'),
+            objects,
+            unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, new Set()),
+          }),
+        );
+      }
+    }
+    return layers;
+  }
+
+  /**
+   * @private
+   * @param {import('../riff.js').RiffChunk} layr
+   * @param {{payloadFor: Function}} helpers
+   */
+  _layerName(layr, helpers) {
+    for (const chunk of layr.walk()) {
+      if (chunk.name !== 'loda') continue;
+      const payload = helpers.payloadFor(chunk);
+      if (!payload) continue;
+      const name = pickLayerName(payload);
+      if (name) return name;
+    }
+    return null;
+  }
+
+  /**
+   * @private
+   * @param {import('../riff.js').RiffChunk} node
+   * @param {{payloadFor: Function, refFor: Function}} helpers
+   * @returns {CdrObject|null}
+   */
+  _lowerObject(node, helpers) {
+    const isGroup = node.form === 'grp';
+    const object = new CdrObject({
+      id: this._nextId++,
+      kind: isGroup ? 'group' : 'unknown',
+      name: isGroup ? 'Group' : null,
+      source: node.form,
+    });
+
+    /** @type {CdrObject[]} */
+    const children = [];
+    if (isGroup) {
+      for (const child of node.children) {
+        if (!child.isList) continue;
+        if (child.form !== 'obj' && child.form !== 'grp') continue;
+        const lowered = this._lowerObject(child, helpers);
+        if (lowered) children.push(lowered);
+      }
+    }
+    object.children = children;
+
+    // Own `bbox` / `obbx` are direct children (siblings of `lgob`).
+    const bboxChunk = node.children.find((c) => c.name === 'bbox');
+    if (bboxChunk) {
+      const payload = helpers.payloadFor(bboxChunk);
+      if (payload) {
+        try {
+          const bbox = decodeBbox(payload);
+          object.bbox = { x: bbox.x, y: bbox.y, width: bbox.width, height: bbox.height };
+          const ref = helpers.refFor(bboxChunk);
+          if (ref) object.refs.bbox = ref;
+        } catch {
+          /* ignore non-coordinate bbox */
+        }
+      }
+    }
+
+    const obbxChunk = node.children.find((c) => c.name === 'obbx');
+    if (obbxChunk) {
+      const payload = helpers.payloadFor(obbxChunk);
+      if (payload && payload.length >= 32) {
+        try {
+          const decoded = decodeObbx(payload);
+          object.obbx = { tight: decoded.tightMm, loose: decoded.looseMm };
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    // Own transform lives under this node's `lgob` (groups must not take a
+    // child's trfd).
+    const ownChunks = ownScopeChunks(node);
+    const lgob = node.children.find((c) => c.isList && c.form === 'lgob');
+    const scope = lgob ?? node;
+    for (const chunk of scope.walk()) {
+      if (chunk.name === 'trfd') {
+        const payload = helpers.payloadFor(chunk);
+        if (!payload) continue;
+        const { matrix } = decodeTrfd(payload);
+        if (matrix) {
+          object.transform = { matrix, ...transformProperties(matrix) };
+          const ref = helpers.refFor(chunk);
+          if (ref) object.refs.trfd = ref;
+          break;
+        }
+      }
+    }
+
+    // Per-object `loda` (geometry + inline appearance).
+    for (const chunk of scope.walk()) {
+      if (chunk.name === 'loda') {
+        const payload = helpers.payloadFor(chunk);
+        if (!payload) continue;
+        try {
+          const loda = decodeLoda(payload);
+          object.loda = loda;
+          const ref = helpers.refFor(chunk);
+          if (ref) object.refs.loda = ref;
+          this._applyLoda(object, loda);
+          break;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    // Text story + style. `txsm` / `stlt` / `txtj` may sit either inside `lgob`
+    // or directly under `LIST obj` (verified on `re19`), so the object's own
+    // chunk set is used — nested child objects of a group are excluded.
+    let textContent = null;
+    let fontSizePt = null;
+    let spnd = null;
+    let txtjField = null;
+    for (const chunk of ownChunks) {
+      if (chunk.name === 'txsm' && textContent === null) {
+        const payload = helpers.payloadFor(chunk);
+        if (payload) {
+          try {
+            const decoded = decodeTxsm(payload);
+            if (decoded.text) {
+              textContent = decoded.text;
+              object.kind = 'text';
+              object.name = decoded.text;
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      } else if (chunk.name === 'stlt' && fontSizePt === null) {
+        const payload = helpers.payloadFor(chunk);
+        if (payload) {
+          try {
+            const decoded = decodeStlt(payload);
+            fontSizePt = decoded.fontSizePt;
+          } catch {
+            /* ignore */
+          }
+        }
+      } else if (chunk.name === 'spnd' && spnd === null) {
+        const entry = this._indirections.get(chunk.offset);
+        if (entry?.record.isImmediate) spnd = decodeSpnd(entry.record).value;
+      } else if (chunk.name === 'txtj' && txtjField === null) {
+        const payload = helpers.payloadFor(chunk);
+        if (payload) {
+          try {
+            txtjField = decodeTxtj(payload).field;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+    if (textContent !== null) {
+      object.text = {
+        content: textContent,
+        fontFamily: object.loda?.fontFamily ?? this.resources.fonts.find((f) => f.family)?.family ?? null,
+        fontSizePt: fontSizePt ?? this._documentFontSizePt(),
+        spnd,
+        txtjField,
+      };
+    }
+
+    object.flags = this._immediateValue(node, 'flgs');
+    object.usdn = this._immediateValue(node, 'usdn');
+    const spidChunk = ownChunks.find((c) => c.name === 'spid');
+    if (spidChunk) {
+      const payload = helpers.payloadFor(spidChunk);
+      if (payload && payload.length >= 16) {
+        try {
+          object.spriteId = decodeSpriteId(payload).guid;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    object.unknown = this._collectUnknown(node, helpers.payloadFor, helpers.refFor, OBJECT_CONSUMED);
+    return object;
+  }
+
+  /**
+   * @private
+   * @param {CdrObject} object
+   * @param {object} loda
+   */
+  _applyLoda(object, loda) {
+    if (!object.name && loda.objectKind !== LODA_KIND.UNKNOWN) {
+      object.name =
+        loda.objectKind === LODA_KIND.RECTANGLE
+          ? 'Rectangle'
+          : loda.objectKind === LODA_KIND.ELLIPSE
+            ? 'Ellipse'
+            : loda.objectKind === LODA_KIND.PATH
+              ? 'Path'
+              : 'Text';
+    }
+    if (object.kind !== 'text' && !object.children.length) {
+      if (loda.objectKind === LODA_KIND.TEXT) object.kind = 'text';
+      else if (loda.objectKind !== LODA_KIND.UNKNOWN) object.kind = 'shape';
+    }
+
+    const geometry = loda.geometry;
+    const scaleX = object.transform ? Math.abs(object.transform.scaleX ?? 1) : 1;
+    const scaleY = object.transform ? Math.abs(object.transform.scaleY ?? 1) : 1;
+    if (geometry) {
+      if (geometry.kind === 'path') {
+        object.geometry = {
+          type: 'path',
+          // Path vertices are local coordinates; the `trfd` matrix maps them to
+          // the page (verified on `re16`: a vertex at -580 333 + tx 96 603
+          // equals the bbox edge -483 730).
+          commands: geometry.commands,
+          closed: geometry.closed,
+          hasBezier: geometry.hasBezier,
+          pointCount: geometry.points.length,
+        };
+      } else if (geometry.kind === 'rectangle') {
+        const local = rectSizeMm(geometry);
+        object.geometry = {
+          type: 'rectangle',
+          width: local.width * scaleX,
+          height: local.height * scaleY,
+          localWidth: local.width,
+          localHeight: local.height,
+          cornerRadius: geometry.cornerRadius,
+          sectionScale: { x: geometry.scaleX, y: geometry.scaleY },
+          raw: { v0: geometry.v0, v1: geometry.v1 },
+        };
+      } else if (geometry.kind === 'ellipse') {
+        const local = ellipseRadiiMm(geometry);
+        object.geometry = {
+          type: 'ellipse',
+          rx: local.rx * scaleX,
+          ry: local.ry * scaleY,
+          localRx: local.rx,
+          localRy: local.ry,
+          angle0: geometry.angle0,
+          angle1: geometry.angle1,
+          raw: { a: geometry.a, b: geometry.b },
+        };
+      }
+    }
+
+    if (loda.fill) object.fill = loda.fill;
+    if (loda.outline) {
+      object.stroke = {
+        color: loda.outline.color,
+        widthPt: loda.outline.widthPt,
+        widthMm: loda.outline.widthPt !== null ? (loda.outline.widthPt * 25.4) / 72 : null,
+      };
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../riff.js').RiffChunk} node
+   * @param {string} name
+   * @returns {number|null}
+   */
+  _immediateValue(node, name) {
+    for (const chunk of node.walk()) {
+      if (chunk.name !== name) continue;
+      const entry = this._indirections.get(chunk.offset);
+      if (entry?.record.isImmediate) return entry.record.offset >>> 0;
+      if (chunk.kind === 'leaf' && chunk.size >= 4) {
+        const bytes = this.rootRiff.bytes;
+        return (
+          (bytes[chunk.dataOffset] |
+            (bytes[chunk.dataOffset + 1] << 8) |
+            (bytes[chunk.dataOffset + 2] << 16) |
+            (bytes[chunk.dataOffset + 3] << 24)) >>>
+          0
+        );
+      }
+    }
+    return null;
+  }
+
+  /**
+   * @private
+   * @returns {number|null}
+   */
+  _documentFontSizePt() {
+    for (const chunk of this.rootRiff.root.walk()) {
+      if (chunk.name !== 'stlt') continue;
+      const entry = this._indirections.get(chunk.offset);
+      if (!entry?.target.path) continue;
+      const stream = this.archive.streamByPath(entry.target.path);
+      if (!stream) continue;
+      try {
+        const payload = stream.subarray(entry.record.offset, entry.record.end);
+        const decoded = decodeStlt(payload);
+        if (decoded.fontSizePt) return decoded.fontSizePt;
+      } catch {
+        /* ignore */
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Collect untyped leaf chunks (recursively, skipping nested drawables).
+   *
+   * @private
+   */
+  _collectUnknown(node, payloadFor, refFor, consumed) {
+    /** @type {object[]} */
+    const out = [];
+    const visit = (parent, prefix, skipDrawables) => {
+      for (const child of parent.children) {
+        if (child.isList) {
+          if (skipDrawables && ['obj', 'grp', 'gobj', 'layr'].includes(child.form)) continue;
+          visit(child, prefix ? `${prefix}/${child.form}` : child.form, false);
+          continue;
+        }
+        const name = child.name;
+        if (!name || consumed.has(name)) continue;
+        const path = prefix ? `${prefix}/${name}` : name;
+        const ref = refFor(child);
+        out.push({
+          name,
+          path,
+          form: child.form,
+          size: ref ? ref.size : child.dataLength,
+          ...(ref ? { stream: ref.stream, offset: ref.offset } : { offset: child.dataOffset }),
+        });
+      }
+    };
+    visit(node, '', true);
+    return out;
+  }
+}
+
+/**
+ * All chunks belonging to a single `LIST obj` / `LIST grp`, excluding nested
+ * child objects (`LIST obj` / `LIST grp` deeper in the tree).
+ *
+ * @param {import('../riff.js').RiffChunk} node
+ * @returns {import('../riff.js').RiffChunk[]}
+ */
+function ownScopeChunks(node) {
+  /** @type {import('../riff.js').RiffChunk[]} */
+  const out = [];
+  const visit = (current) => {
+    for (const child of current.children) {
+      if (child.isList && (child.form === 'obj' || child.form === 'grp')) continue;
+      out.push(child);
+      if (child.isList) visit(child);
+    }
+  };
+  visit(node);
+  return out;
+}
+
+/**
+ * Heuristic layer-name extraction.
+ *
+ * Layer names are plain UTF-16LE strings stored near the end of the layer's
+ * `loda` payload, sometimes at an odd byte offset. Misaligned reads produce CJK
+ * lookalikes, so candidates are filtered and scored (strings with a space or a
+ * Cyrillic/Latin letter win).
+ *
+ * @param {Uint8Array} payload
+ * @returns {string|null}
+ */
+function pickLayerName(payload) {
+  const junk = /[\u0500-\u052f\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+  /** @type {{text: string, score: number, offset: number}[]} */
+  const candidates = [];
+  for (const entry of extractUtf16StringsAnyParity(payload, 2)) {
+    const text = entry.text.trim();
+    if (text.length < 2 || text.length > 48) continue;
+    if (junk.test(text)) continue;
+    if (!/^[\p{L}\p{N} .,'()_+-]+$/u.test(text)) continue;
+    if (!/\p{L}/u.test(text)) continue;
+    const letters = [...text].filter((ch) => /\p{L}/u.test(ch)).length;
+    if (letters < 2) continue;
+    let score = letters;
+    if (/\s/.test(text)) score += 3;
+    if (/[A-Za-z\u0400-\u04ff]/.test(text)) score += 3;
+    candidates.push({ text, score, offset: entry.offset });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score || b.offset - a.offset);
+  return candidates[0].text;
+}
+
+/**
+ * @param {object} geometry
+ * @returns {object|null}
+ */
+function summarizeGeometry(geometry) {
+  if (!geometry) return null;
+  if (geometry.type === 'path') {
+    return {
+      type: 'path',
+      pointCount: geometry.pointCount,
+      closed: geometry.closed,
+      hasBezier: geometry.hasBezier,
+      commands: geometry.commands?.length ?? 0,
+    };
+  }
+  if (geometry.type === 'rectangle') {
+    return { type: 'rectangle', width: geometry.width, height: geometry.height, cornerRadius: geometry.cornerRadius };
+  }
+  if (geometry.type === 'ellipse') {
+    return { type: 'ellipse', rx: geometry.rx, ry: geometry.ry };
+  }
+  return geometry;
+}

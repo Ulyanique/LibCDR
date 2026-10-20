@@ -12,3 +12,8 @@ docs/_generated/
 Thumbs.db
 __pycache__/
 *.pyc
+
+# JavaScript package
+js/node_modules/
+js/*.tgz
+js/coverage/

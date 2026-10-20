@@ -1,0 +1,411 @@
+/**
+ * Format-level tests: container layout, RIFF walking, indirection resolution,
+ * payload decoders and the corpus-verified constants.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CdrArchive,
+  RiffFile,
+  IndirectionRecord,
+  STREAM_IMMEDIATE,
+  collectIndirections,
+  parseDataFileList,
+  decodeBbox,
+  decodeTrfd,
+  decodeFild,
+  decodeOutl,
+  decodeFont,
+  decodeStlt,
+  decodeTxsm,
+  decodeLoda,
+  decodeTxtj,
+  decodeSpriteId,
+  decodeFlags,
+  decodeVersion,
+  formTypeForCoreVersion,
+  coreVersionForFormType,
+  FORMAT_VERSIONS,
+  UNITS_PER_POINT,
+  parseColorString,
+  transformProperties,
+  matrixDecomposition,
+  decodeX7Riff,
+  isX7CompressedRiff,
+} from '../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samples = path.resolve(here, '../../samples');
+
+/** @param {string} name */
+const read = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
+
+/** Read a decoded payload by chunk name and target stream. */
+function payloadOfStream(archive, chunkName, basename) {
+  const riff = archive.riff();
+  const streams = archive.dataStreams();
+  const entries = collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+  const out = [];
+  for (const entry of entries) {
+    if (entry.chunk.name !== chunkName) continue;
+    if (basename && entry.target.basename !== basename) continue;
+    const stream = streams.get(entry.target.path);
+    if (!stream) continue;
+    out.push({
+      entry,
+      bytes: stream.subarray(entry.record.offset, entry.record.end),
+    });
+  }
+  return out;
+}
+
+test('container: modern layout and stream list', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  assert.equal(archive.layout, 'modern');
+  assert.equal(archive.mimetype, 'application/x-vnd.corel.zcf.draw.document+zip');
+  assert.deepEqual(archive.dataFileList, ['data1.dat', 'masterPage.dat', 'page1.dat']);
+  assert.equal(archive.rootPath, 'content/root.dat');
+});
+
+test('container: X7 keeps its own layout, MIME and sidecars', () => {
+  const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  if (!existsSync(path.join(samples, name))) return;
+  const archive = CdrArchive.open(read(name));
+  assert.equal(archive.layout, 'legacy-x7');
+  assert.equal(archive.rootPath, 'content/riffData.cdr');
+  assert.equal(archive.mimetype, 'application/x-vnd.corel.draw.document+zip');
+  assert.deepEqual(archive.dataFileList, []);
+  assert.equal(archive.metadata.coreVersion, 1500);
+  assert.equal(archive.coreVersion(), 1500);
+  assert.equal(archive.version().product, 'X7');
+  assert.equal(archive.riff().formType, 'CDRF');
+  assert.ok(archive.riff().warnings.length > 0, 'opaque LIST cmpr payloads are reported');
+
+  const stored = archive.read('content/riffData.cdr');
+  assert.equal(isX7CompressedRiff(stored), true);
+  const x7 = decodeX7Riff(stored);
+  assert.equal(x7.inflated.length, 30_910, 'both CPng frames concatenate to the body');
+  assert.equal(String.fromCharCode(...x7.inflated.subarray(0, 4)), 'LIST');
+  assert.deepEqual(
+    x7.blocks.map((block) => [block.offset, block.compressedSize, block.uncompressedSize]),
+    [
+      [0x76, 4995, 30_242],
+      [0x13f9, 174, 668],
+    ],
+  );
+  // The inflated body has zeroed container sizes — reported, not fatal.
+  assert.match(x7.warnings.join('\n'), /zeroed container sizes/);
+  // Payload sizes come from the LIST cmpr table, never from RIFF sizes.
+  assert.ok(x7.blocks.every((block) => block.tableSized));
+});
+
+test('riff: root form and chunk tree', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  const riff = archive.riff();
+  assert.equal(riff.formType, 'CDRT');
+  assert.equal(riff.root.id, 'RIFF');
+  assert.equal(riff.root.size, riff.bytes.length - 8);
+
+  const forms = new Set([...riff.root.walk()].filter((c) => c.isList).map((c) => c.form));
+  for (const expected of ['doc', 'page', 'gobj', 'layr', 'obj', 'lgob', 'trfl', 'filt', 'otlt']) {
+    assert.ok(forms.has(expected), `expected LIST '${expected}' in the tree`);
+  }
+});
+
+test('riff: every sample parses and keeps chunk sizes consistent', () => {
+  const names = ['test.cdr', 're02_rect.cdr', 're07_text_arial12.cdr', 're25_page2.cdr'];
+  for (const name of names) {
+    const archive = CdrArchive.open(read(name));
+    const riff = archive.riff();
+    for (const chunk of riff.root.walk()) {
+      if (chunk.isList) {
+        assert.ok(chunk.size >= 4, `${name}: LIST '${chunk.form}' has a form type`);
+      } else {
+        assert.equal(chunk.dataOffset + chunk.size, chunk.dataOffset + chunk.dataLength +
+          Math.max(0, chunk.size - chunk.dataLength));
+      }
+    }
+  }
+});
+
+test('indirection: size-16 records resolve through dataFileList', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  const riff = archive.riff();
+  const entries = collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+  assert.ok(entries.length > 20, 'corpus root.dat is mostly indirections');
+
+  const immediate = entries.filter((e) => e.record.isImmediate);
+  assert.ok(immediate.length > 0, 'immediate records exist (vrsn / flgs / usdn)');
+
+  const vrsn = entries.find((e) => e.chunk.name === 'vrsn');
+  assert.ok(vrsn.record.isImmediate);
+  assert.equal(vrsn.record.size, 2);
+  assert.equal(decodeVersion(new Uint8Array(0), vrsn.record).coreVersion, 2600);
+
+  for (const entry of entries) {
+    if (entry.record.isImmediate) continue;
+    assert.ok(entry.target.path, `stream ${entry.record.streamId} resolves`);
+    assert.ok(
+      entry.target.path.startsWith('content/data/'),
+      `unexpected stream path ${entry.target.path}`,
+    );
+  }
+});
+
+test('indirection: record serialisation round-trips', () => {
+  const record = new IndirectionRecord(1, 296, 0x56ae, 0);
+  const bytes = record.toBytes();
+  assert.deepEqual(IndirectionRecord.parse(bytes), record);
+  assert.equal(record.end, 0x56ae + 296);
+  assert.equal(record.isImmediate, false);
+  assert.equal(new IndirectionRecord(STREAM_IMMEDIATE, 4, 11).immediateValue, 11);
+});
+
+test('dataFileList parsing tolerates CRLF and blank lines', () => {
+  assert.deepEqual(parseDataFileList('a.dat\r\n\r\n b.dat \n'), ['a.dat', 'b.dat']);
+});
+
+test('format version: form letter ↔ CoreVersion table is consistent', () => {
+  for (const version of FORMAT_VERSIONS) {
+    assert.equal(formTypeForCoreVersion(version.coreVersion), version.form);
+    assert.equal(coreVersionForFormType(version.form), version.coreVersion);
+  }
+  // Unknown minor revisions are not extrapolated (the letter sequence is a
+  // format-generation counter consumed by minor revisions).
+  assert.equal(formTypeForCoreVersion(2440), null);
+  assert.equal(formTypeForCoreVersion(9999), null);
+  assert.equal(coreVersionForFormType('CDRT'), 2600);
+  assert.equal(coreVersionForFormType('XXXX'), null);
+});
+
+test('format version: whole 15..26 corpus matches metadata', () => {
+  const names = [
+    ...Array.from({ length: 12 }, (_, i) => i + 15),
+    '24.3',
+    '25.1',
+  ];
+  for (const version of names) {
+    const name = `Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла ${version}.cdr`;
+    if (!existsSync(path.join(samples, name))) continue;
+    const archive = CdrArchive.open(read(name));
+    const version0 = archive.version();
+    assert.ok(version0.formMatches, `${version}: metadata CoreVersion matches the RIFF form letter`);
+    assert.equal(version0.coreVersion, archive.metadata.coreVersion);
+  }
+});
+
+test('units: points convert to raw outline units', () => {
+  assert.equal(Math.round(0.5 * UNITS_PER_POINT), 1764);
+  assert.equal(Math.round(4.0 * UNITS_PER_POINT), 14111);
+  assert.equal(Math.round(12 * UNITS_PER_POINT), 42333);
+  assert.equal(Math.round(36 * UNITS_PER_POINT), 127000);
+});
+
+test('payload: bbox decodes to millimetres', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  // page1.dat carries a page-level box and the object box; the object box is
+  // the 500 000 × 300 000 one.
+  const boxes = payloadOfStream(archive, 'bbox', 'page1.dat').map((entry) => decodeBbox(entry.bytes));
+  const bbox = boxes.find((candidate) => candidate.width === 50 && candidate.height === 30);
+  assert.ok(bbox, 'object bbox found');
+  assert.equal(bbox.widthUnits, 500_000);
+  assert.equal(bbox.heightUnits, 300_000);
+});
+
+test('payload: trfd matrix + derived properties', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  const payloads = payloadOfStream(archive, 'trfd', 'page1.dat');
+  const { matrix } = decodeTrfd(payloads.at(-1).bytes);
+  assert.ok(matrix);
+  assert.equal(matrix.xx, 1);
+  assert.equal(matrix.yy, 1);
+  const props = transformProperties(matrix);
+  assert.equal(props.rotationDeg, 0);
+  assert.equal(props.scaleX, 1);
+  assert.ok(Math.abs(props.txMm - -85.0713) < 1e-9);
+});
+
+test('payload: rotated sample reports 45° (and a sheared matrix)', () => {
+  const archive = CdrArchive.open(read('re12_rect_rotated45.cdr'));
+  const payloads = payloadOfStream(archive, 'trfd', 'page1.dat');
+  const { matrix } = decodeTrfd(payloads.at(-1).bytes);
+  const props = transformProperties(matrix);
+  assert.ok(Math.abs(props.rotationDeg - 45) < 1e-6);
+  // Corel re-expresses the rotated shape: the stored matrix is a 45° rotation
+  // combined with a non-uniform scale, so `hypot` scales are not 1.
+  assert.ok(props.scaleX > 0 && props.scaleX < 1);
+  const decomposed = matrixDecomposition(matrix);
+  assert.ok(Math.abs(decomposed.rotationDeg - 45) < 1e-6);
+  assert.ok(Math.abs(decomposed.determinant - props.scaleX * decomposed.scaleY) < 1e-6);
+});
+
+test('payload: fild solids (cyan / magenta / none)', () => {
+  const solids = (name) =>
+    payloadOfStream(CdrArchive.open(read(name)), 'fild')
+      .map((entry) => decodeFild(entry.bytes))
+      .filter((fild) => fild.color !== null);
+
+  assert.deepEqual(solids('re03_rect_fill_c100.cdr').at(-1).color, {
+    space: 'cmyk',
+    c: 255,
+    m: 0,
+    y: 0,
+    k: 0,
+  });
+  assert.deepEqual(solids('re04_rect_fill_m100.cdr').at(-1).color, {
+    space: 'cmyk',
+    c: 0,
+    m: 255,
+    y: 0,
+    k: 0,
+  });
+  assert.equal(solids('re22_no_fill.cdr').length, 0, 're22 has no solid style record');
+});
+
+test('payload: outl widths 0.5pt / 4pt and red stroke', () => {
+  const widths = (name) =>
+    payloadOfStream(CdrArchive.open(read(name)), 'outl')
+      .map((entry) => decodeOutl(entry.bytes))
+      .filter((outl) => outl.widthRaw !== null);
+
+  const re02 = widths('re02_rect.cdr');
+  assert.equal(re02.at(-1).widthRaw, 1764);
+  assert.ok(Math.abs(re02.at(-1).widthPt - 0.5) < 1e-3);
+
+  const re15 = widths('re15_outline_thick.cdr');
+  assert.equal(re15.at(-1).widthRaw, 14111);
+  assert.ok(Math.abs(re15.at(-1).widthPt - 4) < 1e-3);
+
+  const red = payloadOfStream(CdrArchive.open(read('re21_outline_red.cdr')), 'outl')
+    .map((entry) => decodeOutl(entry.bytes))
+    .find((outl) => outl.color);
+  assert.deepEqual(red.color, { space: 'cmyk', c: 0, m: 255, y: 255, k: 0 });
+});
+
+test('payload: font table records', () => {
+  const archive = CdrArchive.open(read('test.cdr'));
+  const fonts = payloadOfStream(archive, 'font', 'data1.dat').map((p) => decodeFont(p.bytes));
+  assert.ok(fonts.length >= 2, 'test.cdr embeds a font table');
+  assert.ok(fonts.some((font) => font.family === 'Arial'));
+  assert.ok(fonts.every((font) => font.nameSlotBytes === 64));
+  assert.ok(fonts.some((font) => font.postscriptName));
+});
+
+test('payload: stlt font sizes (12pt / 36pt)', () => {
+  const twelve = payloadOfStream(CdrArchive.open(read('re19_text_hello_only.cdr')), 'stlt');
+  const thirtySix = payloadOfStream(CdrArchive.open(read('re20_text_size_diff.cdr')), 'stlt');
+  assert.ok(Math.abs(decodeStlt(twelve[0].bytes).fontSizePt - 12) < 1e-3);
+  assert.ok(Math.abs(decodeStlt(thirtySix[0].bytes).fontSizePt - 36) < 1e-3);
+});
+
+test('payload: txsm ASCII and UTF-16LE stories', () => {
+  const hello = payloadOfStream(CdrArchive.open(read('re19_text_hello_only.cdr')), 'txsm', 'page1.dat');
+  assert.equal(decodeTxsm(hello[0].bytes).text, 'Hello');
+
+  const cyrillic = payloadOfStream(CdrArchive.open(read('re09_text_cyrillic.cdr')), 'txsm', 'page1.dat');
+  const decoded = decodeTxsm(cyrillic[0].bytes);
+  assert.equal(decoded.text, 'Привет');
+  assert.equal(decoded.strings[0].encoding, 'utf16le');
+});
+
+test('payload: loda geometry kinds across the corpus', () => {
+  const cases = [
+    ['re02_rect.cdr', 'path'],
+    ['re05_ellipse.cdr', 'ellipse'],
+    ['re10_two_shapes.cdr', 'ellipse'],
+    ['re16_curve_bezier.cdr', 'path'],
+    ['re18_rect_rounded.cdr', 'rectangle'],
+    ['re19_text_hello_only.cdr', 'text'],
+  ];
+  for (const [name, kind] of cases) {
+    const archive = CdrArchive.open(read(name));
+    const lodas = payloadOfStream(archive, 'loda', 'page1.dat').map((p) => {
+      try {
+        return decodeLoda(p.bytes);
+      } catch {
+        return null;
+      }
+    });
+    assert.ok(
+      lodas.some((loda) => loda && loda.objectKind === kind),
+      `${name}: expected an object of kind '${kind}'`,
+    );
+  }
+});
+
+test('payload: loda inline appearance (fill / outline / font)', () => {
+  const re03 = payloadOfStream(CdrArchive.open(read('re03_rect_fill_c100.cdr')), 'loda', 'page1.dat')
+    .map((p) => decodeLoda(p.bytes))
+    .find((loda) => loda.objectKind === 'rectangle');
+  assert.ok(re03);
+  assert.deepEqual(re03.fill, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
+  assert.equal(re03.outline, null, 'width "0" means no stroke');
+
+  const re21 = payloadOfStream(CdrArchive.open(read('re21_outline_red.cdr')), 'loda', 'page1.dat')
+    .map((p) => decodeLoda(p.bytes))
+    .find((loda) => loda.objectKind === 'rectangle');
+  assert.ok(re21);
+  assert.equal(re21.outline.widthRaw, 10000);
+  assert.deepEqual(re21.outline.color, { space: 'cmyk', c: 0, m: 255, y: 255, k: 0 });
+  assert.equal(re21.fill, null);
+
+  const text = payloadOfStream(CdrArchive.open(read('re19_text_hello_only.cdr')), 'loda', 'page1.dat')
+    .map((p) => decodeLoda(p.bytes))
+    .find((loda) => loda.objectKind === 'text');
+  assert.ok(text);
+  assert.equal(typeof text.fontFamily, 'string');
+});
+
+test('payload: colour models normalise to 0..255 CMYK', () => {
+  assert.deepEqual(parseColorString('CMYK,USER,0,0,0,100,100,0000'), {
+    space: 'cmyk',
+    c: 0,
+    m: 0,
+    y: 0,
+    k: 255,
+  });
+  assert.deepEqual(parseColorString('CMYK255,USER,0,255,255,0,100,0000'), {
+    space: 'cmyk',
+    c: 0,
+    m: 255,
+    y: 255,
+    k: 0,
+  });
+  assert.deepEqual(parseColorString('RGB255,USER,255,0,0,100,0000'), {
+    space: 'rgb',
+    r: 255,
+    g: 0,
+    b: 0,
+  });
+  assert.equal(parseColorString('not a colour'), null);
+});
+
+test('payload: flgs / spid / txtj', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  // Page-level `flgs`: 0x9001_0040 on the master/desktop scope and
+  // 0x9000_0040 on a content page — the difference is the 0x0001_0000 bit.
+  assert.equal(decodeFlags(0x9001_0040).bits.masterScope, true);
+  assert.equal(decodeFlags(0x9000_0040).bits.masterScope, false);
+  assert.equal(decodeFlags(0x9801_015a).bits.visible, true);
+  assert.deepEqual(decodeSpriteId(new Uint8Array(16).fill(0xab)).guid, 'abababab-abab-abab-abab-abababababab');
+  const txtj = payloadOfStream(CdrArchive.open(read('re19_text_hello_only.cdr')), 'txtj', 'page1.dat');
+  if (txtj.length) {
+    const decoded = decodeTxtj(txtj[0].bytes);
+    assert.equal(decoded.field, 81);
+    assert.ok(decoded.codeUnits.length > 10);
+  }
+});
+
+test('geometry: page units are 0.1 µm (10 000 per mm)', () => {
+  const archive = CdrArchive.open(read('re02_rect.cdr'));
+  const boxes = payloadOfStream(archive, 'bbox', 'page1.dat').map((entry) => decodeBbox(entry.bytes));
+  const objectBox = boxes.find((candidate) => candidate.widthUnits === 500_000);
+  assert.ok(objectBox);
+  assert.equal(objectBox.width, 50);
+  assert.equal(objectBox.height, 30);
+});

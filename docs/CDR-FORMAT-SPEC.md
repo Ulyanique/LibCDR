@@ -1,0 +1,488 @@
+# CDR format specification (reverse-engineered)
+
+Status: **living document**, generated from the sample corpus in [`samples/`](../samples)
+and the two reference implementations in this repository (the Rust crates in
+[`crates/`](../crates) and the JavaScript library in [`js/`](../js)).
+
+This is the consolidated format study behind `@libcdr/cdr`. Every statement is
+labelled with the strength of the evidence it rests on:
+
+| Label | Meaning |
+|-------|---------|
+| **Verified** | Reproduced on ≥ 2 independent samples *and* cross-checked mechanically (differential pair, round-trip, or render). Safe to depend on. |
+| **Likely** | Consistent across the corpus but only one line of evidence (structure inferred from offsets, no counter-example). Implemented defensively. |
+| **Hypothesis** | Fits some samples; may break on others. Never used to *reject* a file. |
+| **Unknown** | Bytes are preserved verbatim and never interpreted. |
+
+The corpus used below: 51 `.cdr` files (5.7 MB, 14 format generations from
+CorelDRAW X7 to 2026), plus hand-made differential pairs.
+
+---
+
+## 1. Identification
+
+| Property | Value | Evidence |
+|----------|-------|----------|
+| Magic | `50 4B 03 04` (`PK\x03\x04`) — a ZIP local file header | Verified (51/51 samples) |
+| First entry | `mimetype`, **stored** (method 0), no data descriptor | Verified |
+| Modern MIME | `application/x-vnd.corel.zcf.draw.document+zip` | Verified (X8 … 2026) |
+| X7 MIME | `application/x-vnd.corel.draw.document+zip` (no `zcf`) | Verified (CoreVersion 1500) |
+| Extension | `.cdr` (ZIP-based) and `.cdt` (template) | Likely |
+| Encoding | UTF-8 entry names, general-purpose flag `0x0800` set | Verified |
+| ZIP comment | absent in the corpus | Verified |
+
+`mimetype` must be the first entry and uncompressed: the container is a ZCF
+("zip container format") package that relies on that, exactly like ODF/EPUB.
+The MIME string alone does **not** tell the format generation — the RIFF form
+letter and `cdr:CoreVersion` do.
+
+---
+
+## 2. Container layer (ZCF)
+
+Two layouts exist. The discriminator is the presence of `content/root.dat`.
+
+### 2.1 Modern layout (CoreVersion ≥ 1600, X8 … 2026) — Verified
+
+| Entry | Role |
+|-------|------|
+| `mimetype` | MIME type (stored) |
+| `content/root.dat` | RIFF tree: document skeleton + indirection records |
+| `content/dataFileList.dat` | newline-separated stream names, in `stream_id` order |
+| `content/data/<name>.dat` | payload streams: `page1.dat`, `masterPage.dat`, `data1.dat`, `Bitmaps.dat`, … |
+| `META-INF/metadata.xml` | `<cdr:CoreVersion>`, page size, counts, title/author |
+| `META-INF/container.xml` | OCF-style root file description |
+| `META-INF/textinfo.xml`, `META-INF/links.xml` | text statistics, linked resources |
+| `previews/page1.png`, `previews/thumbnail.png` | **stored** PNG previews (ground truth for rendering) |
+| `styles/document.cdss`, `color/*.xml`, `font/fontTable.dat` | style sheet, palettes, fonts (not yet decoded) |
+| `embed/embeddingN` | embedded objects (opaque) |
+
+`dataFileList.dat` example (`test.cdr`):
+
+```text
+Bitmaps.dat
+data1.dat
+masterPage.dat
+page1.dat
+```
+
+`stream_id` is the **index** into this list, so the mapping is file-specific —
+never hard-code `2 → page1.dat`. A `stream_id` of `0xFFFFFFFF` marks an
+*immediate* record (see §4).
+
+### 2.2 Legacy X7 layout (CoreVersion 1500) — Verified
+
+| Entry | Role |
+|-------|------|
+| `content/riffData.cdr` | compressed RIFF block container (see §2.3) |
+| `metadata/metadata.xml`, `metadata/textinfo.xml` | sidecars under `metadata/`, not `META-INF/` |
+| `metadata/thumbnails/page1.bmp`, `thumbnail.bmp` | BMP previews (not PNG) |
+| `color/*.xml`, `links.xml` | palettes, links |
+
+### 2.3 X7 `riffData.cdr` — the `cmpr` block container
+
+X7 does not store a plain RIFF stream. The file is a small RIFF wrapper whose
+`LIST cmpr` children are opaque compressed blocks:
+
+```text
+RIFF <size> CDRF
+  vrsn <2> 1500
+  LIST cmpr                    // 52-byte placeholder group
+    u32 16, 0, 16, 0           // two placeholder size pairs
+    'CPng' u32 0x00040001 78 9c 03 00 00 00 00 01    // empty zlib frame
+  LIST cmpr                    // 5 189-byte data group
+    u32 4995, 30242            // (compressedSize, inflatedSize) pairs,
+    u32 174, 668               //   no count word — the run ends at the first `CPng`
+    'CPng' u32 0x00040001 78 9c …      // frame 1 (zlib)
+    'CPng' u32 0x00040001 78 9c …      // frame 2
+```
+
+`compressedSize` counts the 8-byte `CPng` header plus the zlib frame.
+
+* zlib frames start with `78 9c`; **Verified** offsets for the A4 sample:
+  `0x76` (inflates to 30 242 bytes) and `0x13F9` (668 bytes); the placeholder
+  group holds an empty frame at `0x3A`.
+* A naive RIFF walk over `LIST cmpr` produces garbage FourCCs, so the walker
+  stops it and reports a warning (`decodeX7Riff()` does the inflation).
+* **Hypothesis / open:** the inflated body has **zeroed container sizes**
+  (`LIST 00 00 00 00 'doc ' mcfg …`), so block boundaries — not RIFF sizes —
+  drive reconstruction. Full X7 lowering is therefore not implemented; version,
+  page size and metadata are still available.
+
+---
+
+## 3. Version model
+
+`cdr:CoreVersion` (metadata) and the RIFF form letter describe the same thing:
+the *format generation*. The fourth letter is a counter, and minor revisions
+consume letters that main-line products skip.
+
+| CoreVersion | Product | RIFF form | Layout |
+|-------------|---------|-----------|--------|
+| 1500 | X7 | `CDRF` | legacy |
+| 1600 | X8 | `CDRG` | modern |
+| 1700 | 2017 | `CDRH` | modern |
+| 1800 | 2018 | `CDRJ` | modern |
+| 1900 | 2019 | `CDRK` | modern |
+| 2000 | 2020 | `CDRL` | modern |
+| 2100 | 2021 | `CDRM` | modern |
+| 2200 | 2022 | `CDRN` | modern |
+| 2300 | 2023 | `CDRO` | modern |
+| 2400 | 2024 | `CDRP` | modern |
+| 2430 | 2024 SP1 | `CDRQ` | modern |
+| 2500 | 2025 | `CDRR` | modern |
+| 2510 | 2025 update | `CDRS` | modern |
+| 2600 | 2026 | `CDRT` | modern |
+
+**Verified** by one sample per row (`Лист А4 … версия файла 15..26`).
+Extrapolation is deliberately *not* performed: `CoreVersion 2440` does not
+exist in the corpus, and guessing `CDRR` for it would collide with 2500. The
+library keeps the letter found in the file instead.
+
+`vrsn` is encoded differently per generation (**Verified**):
+
+* modern — immediate indirection record, `size == 2`, `offset == CoreVersion`
+  (e.g. `0x00000A28` = 2600);
+* X7 — a real 2-byte leaf `DC 05` = 1500.
+
+---
+
+## 4. RIFF layer
+
+Standard RIFF grammar, little-endian, with two Corel specifics.
+
+```text
+char id[4]           // 'RIFF', 'LIST' or a leaf FourCC
+u32  size            // payload size (form type included for RIFF/LIST)
+u8   payload[size]
+pad  to even         // odd sizes get one pad byte
+```
+
+* `RIFF` and `LIST` payloads begin with a four-character **form type**
+  (`CDRT`, `page`, `gobj`, `layr`, `obj `, `lgob`, `trfl` …).
+* The root form type is `CDR?`, fourth letter = generation (§3).
+
+**Tolerances (Verified against real files):**
+
+* Several files declare a root size a few bytes larger than the buffer; sizes
+  are clamped and reported, not fatal.
+* `LIST cmpr` in X7 hides non-FourCC bytes; walking stops there and records a
+  warning.
+* Unknown leaf sizes are kept raw: unknown bytes always survive a write.
+
+### 4.1 Stream indirection — the 16-byte descriptor
+
+Almost every leaf carries a 16-byte payload that is **not** data but a pointer
+into a `content/data/*.dat` stream (**Verified** on 181 leaves of `test.cdr`,
+plus every other sample):
+
+```text
+u32 stream_id     // index into dataFileList.dat, or 0xFFFFFFFF
+u32 size          // payload length inside the target stream
+u32 offset        // byte offset inside the target stream
+u32 reserved      // 0 in the corpus
+```
+
+* `stream_id == 0xFFFFFFFF` ⇒ **immediate**: `offset` *is* the value and `size`
+  its width in bytes (`vrsn`, `flgs`, `usdn`, `spnd`).
+* `offset + size` must stay inside the target stream — every corpus descriptor
+  satisfies this (checked for all samples).
+* Payloads are referenced by `(stream, offset, size)` only: **there is no length
+  field to fix up**, which is why in-place, equal-size edits are safe and
+  growth is not (§10).
+
+---
+
+## 5. Document tree
+
+Modern `root.dat` skeleton (**Verified** on every modern sample):
+
+```text
+RIFF 'CDRT'
+├── LIST 'doc '
+│   ├── vrsn, mcfg, pref, ptrt          (document config; mcfg/pref partly unknown)
+│   ├── LIST 'filt' → fild              (fill style resources)
+│   ├── LIST 'outl' → outl              (outline style resources)
+│   └── LIST 'font' → font              (font table, data1.dat)
+├── LIST 'page'                          (one per content page)
+│   └── LIST 'gobj'
+│       └── LIST 'layr'                  (one per layer)
+│           ├── flgs, spid
+│           ├── LIST 'lgob' → loda       (layer name + properties)
+│           └── LIST 'obj ' / LIST 'grp'
+│               ├── flgs                 (immediate flags)
+│               ├── spid                 (16-byte object GUID)
+│               ├── bbox, obbx           (16 B quad / 32 B double quad)
+│               ├── usdn                 (immediate document-order id)
+│               ├── txsm, stlt, spnd, txtj   (text objects)
+│               └── LIST 'lgob'
+│                   ├── loda
+│                   ├── ftil             (fill transform, 48 B, identity on corpus)
+│                   └── LIST 'trfl' → trfd
+└── LIST 'page' 'master' (masterPage.dat)
+```
+
+Notes:
+
+* `bbox` / `obbx` are **siblings of `lgob`**, not children — a frequent parsing
+  mistake.
+* `LIST 'grp'` nests `LIST 'obj '` children; a group's own `trfd`/`bbox` apply
+  to the children (verified `re13` → `re24`).
+* Layer order inside `layr` is not document order; objects are ordered by
+  `usdn` (immediate counter).
+* `masterPage.dat` contains `Направляющие` (guides), `Рабочий стол` (desktop)
+  and `Сетка` (grid) layers; its objects are guide lines, not drawables.
+
+---
+
+## 6. Coordinates and units
+
+| Quantity | Unit | Evidence |
+|----------|------|----------|
+| Page/object geometry | `1/10 000 mm` = 0.1 µm | Verified (`re02`: 500 000 units = 50 mm) |
+| Outline width | page units; `pt = raw × 72 / 254 000` | Verified (`1764` = 0.5 pt, `14 111` = 4 pt) |
+| Angles | micro-degrees (ellipse rotation) | Likely |
+| Font size | points (`stlt` stores page units) | Verified (`re19` = 12 pt) |
+| Metadata page size | `1/10 000 mm` (`<cdr:PageWidth>2100000`) | Verified |
+
+Axes: CDR is **Y-up**. The corpus places the **page origin at the page centre**
+— a 100 × 100 mm circle "in the middle of an A4 page" has the bbox
+`(-50, -50) … (50, 50)` (**Verified**, matches `previews/page1.png` pixel
+measurements). Some documents use a bottom-left origin, so SVG export exposes
+`origin: 'center' | 'bottom-left'`.
+
+Object transform (`trfd`), verified on the differential corpus:
+
+```text
+x' = xx·x + xy·y + tx
+y' = yx·x + yy·y + ty      (page units, 6 × f64 at 0x28)
+```
+
+Corel may **re-express** geometry when rotating: `re12` (45° rotation of
+`re02`) stores a sheared matrix (`scaleX 0.567, scaleY 0.358`, `atan2(yx,xx) =
+45°`). Decompose with QR (`matrixDecomposition`) rather than assuming
+`hypot` scales are 1.
+
+---
+
+## 7. Payload catalogue
+
+All decoders live in [`js/src/payload/`](../js/src/payload) (port of
+[`crates/cdr-dat/src/payload/`](../crates/cdr-dat/src/payload)).
+
+| Chunk | Size | Structure | Confidence |
+|-------|------|-----------|------------|
+| `bbox` | 16 B | `i32 x1, y1, x2, y2` (Y-up quad) | Verified |
+| `obbx` | 32 B | tight quad + loose/control-point quad | Likely |
+| `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28` | Verified |
+| `loda` | var | object/layer blob: header, section table, geometry, inline JSON, UTF-16 names | Verified (see §8) |
+| `fild` | 46+ B | style resource: `u32 fillId`, `u32 typeTag (0x0960)`, `u32 guidSize (16)`, GUID, marker `0x0514`, CMYK block `01 0C 00 00 00 11 00 05 00… C M Y K 07 10` | Likely |
+| `outl` | 237 / 293 B | style resource: `u32 outlineId`, `u32 typeTag`, GUID, width record `01 00 00 00 82 00 00 00, u32, u16, u32 width, u32 scale=100`, colour `01 0C 00 00 … 00 05, C M Y K` | Likely |
+| `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
+| `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124) | Likely |
+| `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes | Likely |
+| `txtj` | var | `u32 header`, `u32 field` (81 on artistic text), UTF-16 code-unit table | Hypothesis |
+| `spnd` | immediate | text/style index | Hypothesis |
+| `spid` | 16 B | object GUID (hex + dashed form) | Verified |
+| `flgs` | immediate | bit flags, `0x00010000` = master/desktop scope | Likely |
+| `usdn` | immediate | sequential document-order id | Likely |
+| `ftil` | 48 B | fill transform, identity on corpus | Likely |
+| `Bitmaps.dat` | var | `u32 count`, `u32 version`, `u32 unknown`, `u32 totalDataSize`; pixel codec unknown | Hypothesis |
+
+Shared resources vs per-object appearance is important:
+
+* `fild` / `outl` under `/doc/filt` and `/doc/outl` are **style resources**; the
+  first record in `data1.dat` is the default style and is *not* the object's.
+* The object's actual fill/outline lives inline in its `loda` blob (§8.3).
+
+---
+
+## 8. `loda` — the object blob
+
+```text
+u32 total_size        // == payload length (Verified on 918 corpus blobs)
+u32 section_count     // == number of u32 entries that follow (not the same as
+u32 offset table…     //    the number of entries some files actually list)
+u32 type_code @ 16    // 1 = rectangle, 2 = ellipse, 3 = path, 4 = text
+…
+UTF-16LE strings      // layer / style / font names near the end
+inline JSON           // appearance: fill, outline, … (length-prefixed)
+```
+
+* The offset table is **not** a reliable table of contents: `section_count`
+  disagrees with the number of plausible offsets on several samples. Treat it
+  as a hint, never as validation.
+* Names are UTF-16LE and may start at an **odd** byte offset (verified on
+  `re14_layer2`), so name scanning must try both parities.
+
+### 8.1 Geometry section
+
+The geometry section is found by taking the **last** `09 00 00 00` marker
+(grouped objects may use `0A`/`0B` in the trailing half). Geometry is stored in
+**local coordinates**; the scale comes from `trfd` (**Verified**):
+
+| Type | Body | Notes |
+|------|------|-------|
+| path (3) | `u32 count`, `count × (i32 x, i32 y)`, then `count` flag bytes | flags: `00` move, `40` line, `80` curve knot, `C0` control; bit `0x08` closes the path |
+| ellipse (2) | `i32 a`, `i32 b`, `i32 angle0`, `i32 angle1` | `a`/`b` are **local bbox extents**, not radii: `rx = |a|/2`, `ry = |b|/2`, `b` negative |
+| rectangle (1) | `f64 v0`, `f64 v1`, `f64 scaleX`, `f64 scaleY`, then `0x0202` corner records (`f64` radius) | `|v0| × |v1|` is the local size |
+
+Verification examples: `re18_rect_rounded` local 87.19 mm × scale 1.1469 = 100
+mm; `re05_ellipse` local 48.42 mm × scale 0.826 = 40 mm.
+
+### 8.2 Inline JSON
+
+`loda` embeds a compact JSON appearance block, immediately preceded by its
+`u32` byte length:
+
+```text
+… 34 01 00 00 {"fill":{…},"outline":{…},…}
+        ^ 308 = length of the JSON text
+```
+
+Fill block:
+
+```json
+"fill": {
+  "overprint": "0",
+  "primaryColor": "CMYK100,USER,255,0,0,0,100,00000000-0000-0000-0000-000000000000",
+  "secondaryColor": "CMYK,USER,0,0,0,0,100,00000000-0000-0000-0000-000000000000",
+  "type": "1"
+}
+```
+
+Outline block:
+
+```json
+"outline": { "color": "CMYK255,USER,0,255,255,0,100,cccd19cb-…", "overprint": "0", "width": "10000" }
+```
+
+**Verified colour rules (corpus):**
+
+* A fill is *applied* only when `fill.type == 1` (solid). Objects that carry the
+  colour slots but no `type` (`re02`, `re21`, `re22`) are **unfilled**.
+* Colour models: `CMYK,USER` (channels 0..100), `CMYK100,USER` and
+  `CMYK255,USER` (channels 0..255), `RGB255,USER`. All are normalised to
+  0..255 CMYK.
+* `outline.width` is ASCII page units; `"0"` means no stroke.
+* The trailing UUID is the palette/style id, preserved verbatim.
+
+Consequences for the object model: `re03` cyan `255,0,0,0`, `re04` magenta
+`0,255,0,0`, `re05` black, `re21` red stroke `0,255,255,0`.
+
+### 8.3 Layer names
+
+Layer names are UTF-16LE strings at the end of the layer's `loda` payload,
+sometimes at an odd offset. Heuristic scoring (Latin/Cyrillic letters, spaces,
+rejection of `U+0500+`, CJK, Hangul ranges) extracts the corpus names
+`Направляющие`, `Слой 1`, `Слой 2`, `Рабочий стол`, `Сетка`, plus English
+defaults (`Layer 1 … Layer 5`, `Desktop`, `Grid`).
+
+---
+
+## 9. Differential pairs (the verification backbone)
+
+Corel itself is the oracle: the corpus contains files that differ by exactly
+one operation. The library's editor must reproduce the second file from the
+first.
+
+| Base | Edit | Reference | Result |
+|------|------|-----------|--------|
+| `re02_rect` | translate +10 mm | `re11_rect_moved` | `trfd.tx +100 000` units, bbox shifted — exact |
+| `re02_rect` | rotate 45° | `re12_rect_rotated45` | `tx/ty` and bbox exact; stored matrix differs (Corel re-expresses geometry) |
+| `re02_rect` | scale ×2 | `re23_scale_2x` | `xx = yy = 2`, bbox doubled about the centre — exact |
+| `re13_group` | translate +10 mm | `re24_group_moved` | group and both children shifted — exact |
+| `re03` fill cyan | fill magenta | `re04_rect_fill_m100` | inline JSON channels `255,0,0,0` → `0,255,0,0` |
+| `re02` | rotate 45° | render of `previews/page1.png` | SVG AABB `(50+30)/√2` — matches |
+
+Method: bytes → decode → patch → `write()` → reopen → compare against the
+reference file, with a tolerance of 1 page unit (0.1 µm) on floats.
+
+---
+
+## 10. Editing model
+
+Why edits are byte-surgical instead of "rebuild the document":
+
+1. Payloads are addressed by `(stream, offset, size)`. There is no free space
+   and no relocation table.
+2. `loda` contains its own offset table and a length-prefixed JSON block; a
+   length change invalidates every following offset in the same blob.
+3. The ZIP layer is lossless only when untouched entries are re-emitted
+   verbatim.
+
+Therefore the editor supports **equal-size, in-place** writes:
+
+| Operation | Bytes touched | Constraint |
+|-----------|---------------|------------|
+| translate / rotate / scale | 48 B matrix in `trfd` + 16 B quad in `bbox` | none (fixed width) |
+| fill colour | 4 ASCII numbers inside `loda` JSON | the `c,m,y,k` block must keep its total character count |
+| outline colour | 4 ASCII numbers inside `loda` JSON | same |
+| outline width | ASCII integer inside `loda` JSON | same digit count |
+
+Errors are explicit (`EditError`) and name the constraint, e.g.
+`outline colour must keep its width: "0,255,255,0" (11) → "255,0,0,0" (9)`.
+
+A future writer could relocate payloads and repoint the 16-byte descriptor
+(descriptors are fixed-width, so the RIFF tree never has to be resized), but
+`loda`'s internal offsets would still need a structural re-encoder.
+
+---
+
+## 11. Rendering rules (SVG export)
+
+Verified by rendering the corpus and comparing against Corel's own
+`previews/page1.png`:
+
+* Wrapper: `translate(W/2 H/2) scale(1 -1)` for a centre origin, or
+  `translate(0 H) scale(1 -1)` for bottom-left.
+* Object transform: `matrix(xx yx xy yy tx/10 000 ty/10 000)`.
+* Primitives are emitted in **local** coordinates (`<rect>` width/height,
+  `<ellipse>` `cx = rx, cy = -ry`), the matrix supplies the scale.
+* Text is counter-flipped (`scale(1 -1)`) and sized in millimetres
+  (12 pt → 4.2333 mm).
+* Colours come from the normalised CMYK (naive device conversion, no ICC).
+
+---
+
+## 12. Open questions
+
+| Area | Status | Notes |
+|------|--------|-------|
+| X7 body lowering | blocked | zeroed container sizes in the inflated stream; needs a `cmpr` block-table decoder |
+| `cmpr` semantics | unknown | two block tables, `CPng` frames, flags `0x00040001` |
+| `mcfg` / `pref` / `ptrt` | hypothesis | config blocks, first words only |
+| `Bitmaps.dat` pixel codec | unknown | header only (`count`, `version`, `totalDataSize`) |
+| `styles/document.cdss` | unknown | Corel style sheet, probably XML-ish |
+| Layer ordering | likely | `usdn` order; layer z-order inside `gobj` not fully verified |
+| `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
+| ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
+| Effects / blends / lenses | unknown | not present in the corpus |
+
+Anything unknown is preserved byte-for-byte and surfaced as `unknown[]` on the
+object/page level, so no information is silently dropped.
+
+---
+
+## 13. How to verify a claim yourself
+
+```bash
+# Round-trip guarantee (byte identity) over the whole corpus
+cd js && npm test
+
+# Inspect a specific payload
+node bin/cdr-js.js dump samples/re21_outline_red.cdr --chunk outl --stream page1.dat
+
+# RIFF skeleton
+node bin/cdr-js.js tree samples/test.cdr --depth 6
+
+# Object graph with boxes and transforms
+node bin/cdr-js.js objects samples/re13_group.cdr
+
+# Render and compare against Corel's preview
+node bin/cdr-js.js svg samples/re10_two_shapes.cdr -o /tmp/x.svg
+```
+
+See also [`BinaryFormat.md`](BinaryFormat.md) and
+[`FormatNotes.md`](FormatNotes.md) for the original research journal, and
+[`JS-LIBRARY.md`](JS-LIBRARY.md) for the implementation built on this spec.

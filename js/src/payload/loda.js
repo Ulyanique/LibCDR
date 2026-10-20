@@ -1,0 +1,707 @@
+/**
+ * `loda` — object / layer data blob.
+ *
+ * This is the richest chunk in the format: it carries the object's geometry, its
+ * inline fill / outline description (ASCII JSON), font references and a
+ * variable-length table of sections.
+ *
+ * ## Header (Likely)
+ *
+ * ```text
+ * 0x00  u32 total_size      // equals payload length on the corpus
+ * 0x04  u32 section_count   // 8..9 on the corpus (see open questions)
+ * 0x08  u32[] offset table  // ascending section offsets
+ * 0x10  u32 type_code       // 1 = rect primitive, 2 = ellipse, 3 = path, 4 = text
+ * ```
+ *
+ * > The offset table does not always contain exactly `section_count` entries on
+ * > real files (observed 11-12 entries for `section_count == 9`). Treat
+ * > `section_count` as a hint and `offsets` as raw observations, not as a
+ * > validated TOC. This is recorded as an open question in
+ * > `docs/CDR-FORMAT-SPEC.md`.
+ *
+ * ## Geometry section (Hypothesis, calibration-validated)
+ *
+ * Located by the **last** `09 00 00 00` tag (the first often aliases the TOC);
+ * grouped objects may instead use `0A` / `0B` tags in the trailing half.
+ *
+ * - **path** (`type_code == 3`): `u32 count`, `count × (i32 x, i32 y)`,
+ *   `count` flag bytes. Flag high bits (`flag & 0xC0`) follow Camelot:
+ *   `0x00` move, `0x40` line, `0x80` curve knot, `0xC0` control point.
+ *   Bit `0x08` marks a closed contour.
+ * - **ellipse** (`type_code == 2`): radii and micro-degree start/end angles.
+ * - **rect** (`type_code == 1`): two `f64` extents, a scale pair, then
+ *   `0x0202` corner records with an `f64` radius (`re18` → 0.1).
+ *
+ * ## Inline appearance (Likely)
+ *
+ * ```json
+ * {"fill":{"primaryColor":"CMYK,USER,0,0,0,100,100,<guid>"},
+ *  "outline":{"color":"CMYK255,USER,0,255,255,0,…","width":"1764"}}
+ * ```
+ *
+ * `CMYK,USER` channels are 0..100, `CMYK255,USER` are 0..255.
+ * `"width":"0"` means **no stroke**.
+ *
+ * @module payload/loda
+ */
+
+import { BinaryError, EditError } from '../errors.js';
+import { f64, i32, u32, lastIndexOfBytes, indexOfBytes } from '../binary/reader.js';
+import {
+  UNITS_PER_MM,
+  cmyk,
+  extractAsciiRuns,
+  extractUtf16Strings,
+  hexPreview,
+  parseColorString,
+  unitsToPt,
+} from './common.js';
+
+/** Object kinds inferred from `loda` type code. */
+export const LODA_KIND = Object.freeze({
+  RECTANGLE: 'rectangle',
+  ELLIPSE: 'ellipse',
+  PATH: 'path',
+  TEXT: 'text',
+  UNKNOWN: 'unknown',
+});
+
+/**
+ * Map a raw type code to an object kind.
+ * @param {number} code
+ * @returns {string}
+ */
+export function kindFromCode(code) {
+  switch (code) {
+    case 1:
+      return LODA_KIND.RECTANGLE;
+    case 2:
+      return LODA_KIND.ELLIPSE;
+    case 3:
+      return LODA_KIND.PATH;
+    case 4:
+      return LODA_KIND.TEXT;
+    default:
+      return LODA_KIND.UNKNOWN;
+  }
+}
+
+/** Path coordinate role from the high two flag bits. */
+export const PATH_ROLE = Object.freeze({
+  MOVE: 'move',
+  LINE: 'line',
+  CURVE: 'curve',
+  CONTROL: 'control',
+});
+
+/** Close-contour attribute bit. */
+export const PATH_ATTR_CLOSE = 0x08;
+
+/**
+ * Role of a path point.
+ * @param {number} flag
+ * @returns {string}
+ */
+export function pathRole(flag) {
+  switch (flag & 0xc0) {
+    case 0x40:
+      return PATH_ROLE.LINE;
+    case 0x80:
+      return PATH_ROLE.CURVE;
+    case 0xc0:
+      return PATH_ROLE.CONTROL;
+    default:
+      return PATH_ROLE.MOVE;
+  }
+}
+
+/**
+ * Convert Corel point + flag lists to move / line / cubic commands (Camelot).
+ *
+ * @param {{x: number, y: number, flag: number}[]} points
+ * @returns {{op: 'move'|'line'|'cubic', ...numbers}[]}
+ */
+export function pathCommands(points) {
+  /** @type {any[]} */
+  const out = [];
+  let control1 = null;
+  let control2 = null;
+  let needMove = true;
+
+  points.forEach((point, index) => {
+    const role = pathRole(point.flag);
+    // Every subpath must start with a move (Camelot `NeedMoveTo`).
+    if (needMove && role !== PATH_ROLE.MOVE) {
+      out.push({ op: 'move', x: point.x, y: point.y });
+    }
+    needMove = false;
+
+    if (role === PATH_ROLE.MOVE) {
+      out.push({ op: 'move', x: point.x, y: point.y });
+      control1 = null;
+      control2 = null;
+    } else if (role === PATH_ROLE.LINE) {
+      out.push({ op: 'line', x: point.x, y: point.y });
+    } else if (role === PATH_ROLE.CURVE) {
+      if (control1 !== null && control2 !== null) {
+        const c1 = points[control1];
+        const c2 = points[control2];
+        out.push({
+          op: 'cubic',
+          c1x: c1.x,
+          c1y: c1.y,
+          c2x: c2.x,
+          c2y: c2.y,
+          x: point.x,
+          y: point.y,
+        });
+      } else {
+        out.push({ op: 'line', x: point.x, y: point.y });
+      }
+      control1 = null;
+      control2 = null;
+    } else {
+      control1 = control2;
+      control2 = index;
+    }
+  });
+
+  return out;
+}
+
+/**
+ * @typedef {object} LodaGeometry
+ * @property {'path'|'ellipse'|'rectangle'|'unknown'} kind
+ */
+
+/**
+ * Extract the balanced JSON object that starts at `offset`.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} offset
+ * @returns {{text: string, end: number}|null}
+ */
+function readJsonObject(bytes, offset) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = offset; i < bytes.length; i += 1) {
+    const ch = bytes[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === 0x5c) escaped = true;
+      else if (ch === 0x22) inString = false;
+      continue;
+    }
+    if (ch === 0x22) {
+      inString = true;
+    } else if (ch === 0x7b) {
+      depth += 1;
+    } else if (ch === 0x7d) {
+      depth -= 1;
+      if (depth === 0) {
+        const text = new TextDecoder('utf-8', { fatal: false }).decode(
+          bytes.subarray(offset, i + 1),
+        );
+        return { text, end: i + 1 };
+      }
+    }
+    if (depth === 0 && i > offset) break;
+  }
+  return null;
+}
+
+/**
+ * Locate the inline appearance JSON inside a `loda` blob and parse it.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{json: object, offset: number, text: string}|null}
+ */
+export function extractInlineJson(bytes) {
+  let searchFrom = 0;
+  while (searchFrom < bytes.length) {
+    const at = indexOfBytes(bytes, [0x7b, 0x22], searchFrom); // `{"`
+    if (at < 0) return null;
+    const parsed = readJsonObject(bytes, at);
+    if (parsed && parsed.text.includes('"fill"')) {
+      try {
+        return { json: JSON.parse(parsed.text), offset: at, text: parsed.text };
+      } catch {
+        // Fall through: try the next candidate.
+      }
+    }
+    searchFrom = at + 2;
+  }
+  return null;
+}
+
+/**
+ * Solid fill from the inline JSON.
+ *
+ * Verified rule (corpus): a fill is *applied* only when `fill.type` is present
+ * (`"type":"1"` = solid). Objects without a `type` key (`re02`, `re21`, `re22`)
+ * are unfilled even though `primaryColor`/`secondaryColor` still carry the
+ * default colour slots. When a fill is applied, the colour model may be
+ * `CMYK,USER` (channels 0..100), `CMYK100,USER` / `CMYK255,USER` (0..255) or
+ * `RGB255,USER`; all are normalised to 0..255 CMYK.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {import('./common.js').CmykColor|null}
+ */
+export function extractFill(bytes) {
+  const inline = extractInlineJson(bytes);
+  const fill = inline?.json?.fill;
+  if (!fill || typeof fill !== 'object') return null;
+  const type = fill.type === undefined ? null : Number.parseInt(fill.type, 10);
+  if (type !== 1) return null;
+  const primary = fill.primaryColor;
+  if (typeof primary !== 'string') return null;
+  const color = parseColorString(primary);
+  return color && color.space === 'cmyk' ? color : null;
+}
+
+/**
+ * Raw inline fill descriptor (type + colour strings), for research output.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{type: number|null, primaryColor: string|null, secondaryColor: string|null}|null}
+ */
+export function extractFillDescriptor(bytes) {
+  const inline = extractInlineJson(bytes);
+  const fill = inline?.json?.fill;
+  if (!fill || typeof fill !== 'object') return null;
+  return {
+    type: fill.type === undefined ? null : Number.parseInt(fill.type, 10),
+    primaryColor: typeof fill.primaryColor === 'string' ? fill.primaryColor : null,
+    secondaryColor: typeof fill.secondaryColor === 'string' ? fill.secondaryColor : null,
+  };
+}
+
+/**
+ * @typedef {object} LodaOutline
+ * @property {import('./common.js').CmykColor|null} color
+ * @property {number|null} widthRaw
+ * @property {number|null} widthPt
+ */
+
+/**
+ * Outline (stroke) from the inline JSON.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {LodaOutline|null}
+ */
+export function extractOutline(bytes) {
+  const inline = extractInlineJson(bytes);
+  const outline = inline?.json?.outline;
+  if (!outline || typeof outline !== 'object') return null;
+  const widthRaw =
+    typeof outline.width === 'number'
+      ? outline.width
+      : typeof outline.width === 'string'
+        ? Number.parseInt(outline.width, 10)
+        : null;
+  if (widthRaw === 0) return null; // explicit "no stroke"
+  const color = typeof outline.color === 'string' ? parseColorString(outline.color) : null;
+  return {
+    color: color && color.space === 'cmyk' ? color : null,
+    widthRaw: Number.isFinite(widthRaw) ? widthRaw : null,
+    widthPt: Number.isFinite(widthRaw) ? unitsToPt(widthRaw) : null,
+  };
+}
+
+/**
+ * Font family from the inline JSON (`"font":"Arial"`), if present.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {string|null}
+ */
+export function extractFontFamily(bytes) {
+  const inline = extractInlineJson(bytes);
+  if (inline && typeof inline.json.font === 'string' && inline.json.font.length > 0) {
+    return inline.json.font;
+  }
+  // Text payloads may embed the JSON without a `fill` key — scan textually.
+  const text = new TextDecoder('latin1').decode(bytes);
+  const match = /"font"\s*:\s*"([^"]{2,64})"/.exec(text);
+  if (!match) return null;
+  const value = match[1].trim();
+  return /^[\p{L}\p{N} ._-]+$/u.test(value) ? value : null;
+}
+
+/**
+ * Find the geometry section start (`09 00 00 00`, else `0A`/`0B` in the trailing
+ * half).
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number} offset or -1
+ */
+export function findGeometrySection(bytes) {
+  const tag9 = lastIndexOfBytes(bytes, [0x09, 0x00, 0x00, 0x00]);
+  if (tag9 >= 0) return tag9;
+  const half = Math.floor(bytes.length / 2);
+  for (const tag of [0x0a, 0x0b]) {
+    const at = lastIndexOfBytes(bytes, [tag, 0x00, 0x00, 0x00]);
+    if (at >= half) return at;
+  }
+  return -1;
+}
+
+/**
+ * Parse a path section body (`u32 count` + points + flags).
+ *
+ * @param {Uint8Array} body
+ * @returns {{kind: 'path', points: any[], commands: any[], closed: boolean, hasBezier: boolean}|null}
+ */
+function parsePath(body) {
+  if (body.length < 4) return null;
+  const count = u32(body, 0);
+  if (count < 1 || count > 10_000) return null;
+  const pointsEnd = 4 + count * 8;
+  if (pointsEnd > body.length) return null;
+  const points = [];
+  for (let i = 0; i < count; i += 1) {
+    const at = 4 + i * 8;
+    points.push({ x: i32(body, at), y: i32(body, at + 4), flag: 0 });
+  }
+  if (pointsEnd + count <= body.length) {
+    for (let i = 0; i < count; i += 1) points[i].flag = body[pointsEnd + i];
+  }
+  const closed =
+    points.length >= 2 &&
+    (points.some((p) => (p.flag & PATH_ATTR_CLOSE) !== 0) ||
+      (points[0].x === points[points.length - 1].x &&
+        points[0].y === points[points.length - 1].y));
+  const hasBezier = points.some((p) => (p.flag & 0xc0) === 0xc0 || (p.flag & 0xc0) === 0x80);
+  return {
+    kind: 'path',
+    points,
+    commands: pathCommands(points),
+    closed,
+    hasBezier,
+  };
+}
+
+/**
+ * Parse the geometry section body according to the object kind.
+ *
+ * @param {Uint8Array} section
+ * @param {string} kind
+ * @returns {LodaGeometry|null}
+ */
+function parseGeometry(section, kind) {
+  const body = section.subarray(Math.min(4, section.length));
+  if (kind === LODA_KIND.PATH) {
+    const path = parsePath(body);
+    if (path) return path;
+  }
+  if (kind === LODA_KIND.ELLIPSE && body.length >= 16) {
+    const a = i32(body, 0);
+    const b = i32(body, 4);
+    const angle0 = i32(body, 8);
+    const angle1 = i32(body, 12);
+    if (Math.abs(angle0) >= 1_000_000 || Math.abs(angle1) >= 1_000_000) {
+      // Verified on `re05` (48.42 mm local × trfd scale 0.826 = 40 mm object
+      // box) and `re10` (95.38 mm local, scale 1): `a` / `b` are the **local
+      // bounding-box extents** of the ellipse (corner at the local origin,
+      // `b` negative), not radii.
+      return { kind: 'ellipse', a, b, angle0, angle1 };
+    }
+  }
+  if (kind === LODA_KIND.RECTANGLE && body.length >= 32) {
+    const v0 = f64(body, 0);
+    const v1 = f64(body, 8);
+    const scaleX = f64(body, 16);
+    const scaleY = f64(body, 24);
+    if ([v0, v1, scaleX, scaleY].every(Number.isFinite) && Math.abs(scaleX) < 100) {
+      return {
+        kind: 'rectangle',
+        v0,
+        v1,
+        scaleX,
+        scaleY,
+        cornerRadius: findCornerRadius(body),
+        pointTags: countBytePairs(body, 0x02, 0x02),
+      };
+    }
+  }
+  const path = parsePath(body);
+  if (path) return path;
+  if (body.length >= 16) {
+    return { kind: 'unknown', hexPreview: hexPreview(body.subarray(0, 32), 32) };
+  }
+  return null;
+}
+
+/**
+ * @param {Uint8Array} body
+ * @returns {number|null}
+ */
+function findCornerRadius(body) {
+  for (let i = 32; i + 14 <= body.length; i += 1) {
+    if (body[i] === 0x02 && body[i + 1] === 0x02) {
+      const at = i + 4;
+      if (at + 8 <= body.length) {
+        const radius = f64(body, at);
+        if (Number.isFinite(radius) && radius >= 0 && radius < 1.5) return radius;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {Uint8Array} body
+ * @param {number} a
+ * @param {number} b
+ * @returns {number}
+ */
+function countBytePairs(body, a, b) {
+  let count = 0;
+  for (let i = 0; i + 1 < body.length; i += 1) if (body[i] === a && body[i + 1] === b) count += 1;
+  return count;
+}
+
+/**
+ * Rectangle primitive size in **local** millimetres (`|v0|`, `|v1|`).
+ *
+ * The object's `trfd` matrix supplies the scale, so this is the size before the
+ * matrix is applied (verified on `re18`: 87.19 mm local × 1.1469 = 100 mm).
+ *
+ * @param {LodaGeometry} geometry
+ * @returns {{width: number, height: number}|null}
+ */
+export function rectSizeMm(geometry) {
+  if (!geometry || geometry.kind !== 'rectangle') return null;
+  return {
+    width: Math.abs(geometry.v0) / UNITS_PER_MM,
+    height: Math.abs(geometry.v1) / UNITS_PER_MM,
+  };
+}
+
+/**
+ * Ellipse **local** radii in millimetres (half of the local bounding box).
+ *
+ * Verified on `re05`: local extent 48.42 mm, `trfd` scale 0.826, rendered
+ * diameter 40 mm.
+ *
+ * @param {LodaGeometry} geometry
+ * @returns {{rx: number, ry: number}|null}
+ */
+export function ellipseRadiiMm(geometry) {
+  if (!geometry || geometry.kind !== 'ellipse') return null;
+  return {
+    rx: Math.abs(geometry.a) / 2 / UNITS_PER_MM,
+    ry: Math.abs(geometry.b) / 2 / UNITS_PER_MM,
+  };
+}
+
+/**
+ * Decode a `loda` payload.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {object}
+ */
+export function decodeLoda(bytes) {
+  if (bytes.length < 8) throw new BinaryError(`loda payload too small: ${bytes.length} bytes`);
+  const first = u32(bytes, 0);
+  const second = u32(bytes, 4);
+  const declaredSize = first === bytes.length ? first : null;
+
+  /** @type {number[]} */
+  const offsets = [];
+  let sectionCount = null;
+  if (declaredSize !== null && second > 0 && second < 64) {
+    sectionCount = second;
+    let i = 8;
+    while (i + 4 <= bytes.length && offsets.length < sectionCount + 8) {
+      const value = u32(bytes, i);
+      if (value > bytes.length) break;
+      offsets.push(value);
+      i += 4;
+    }
+  }
+
+  let typeCode = null;
+  if (bytes.length >= 20) {
+    const code = u32(bytes, 16);
+    if (code > 0 && code < 32) typeCode = code;
+  }
+  const objectKind = kindFromCode(typeCode ?? -1);
+
+  const sectionAt = findGeometrySection(bytes);
+  const geometry = sectionAt >= 0 ? parseGeometry(bytes.subarray(sectionAt), objectKind) : null;
+  const inline = extractInlineJson(bytes);
+
+  return {
+    declaredSize,
+    sectionCount,
+    offsets,
+    typeCode,
+    objectKind,
+    geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
+    geometry,
+    fill: extractFill(bytes),
+    fillDescriptor: extractFillDescriptor(bytes),
+    outline: extractOutline(bytes),
+    fontFamily: extractFontFamily(bytes),
+    inlineJson: inline ? inline.json : null,
+    strings: extractUtf16Strings(bytes, 2).filter((s) => s.length <= 80).slice(0, 16),
+    asciiRuns: extractAsciiRuns(bytes, 8).slice(0, 8),
+    raw: bytes,
+  };
+}
+
+/**
+ * Rewrite the four CMYK channel digits of an inline `CMYK…,USER,` colour.
+ *
+ * The rewrite is length-preserving **as a block**: individual fields may gain
+ * or lose digits as long as the `c,m,y,k` span keeps its width (so `255,0,0,0`
+ * may become `0,255,0,0` but not `0,0,0,0`). This keeps every downstream stream
+ * offset valid, which is what makes round-trip edits safe without repacking.
+ *
+ * @param {Uint8Array} bytes
+ * @param {Uint8Array} needle prefix bytes such as `CMYK100,USER,`
+ * @param {number[]} channels four channel values
+ * @param {string} label used in errors
+ * @returns {{offset: number, span: number}}
+ */
+function rewriteChannelSpan(bytes, needle, channels, label) {
+  const at = indexOfBytes(bytes, needle);
+  if (at < 0) throw new EditError(`no inline ${label} found in loda payload`);
+  const start = at + needle.length;
+  let field = 0;
+  let cursor = start;
+  let end = start;
+  for (; cursor < bytes.length && field <= 4; cursor += 1) {
+    if (bytes[cursor] === 0x2c) {
+      field += 1;
+      if (field === 4) {
+        end = cursor;
+        break;
+      }
+    }
+  }
+  if (field < 4) throw new EditError(`unterminated inline ${label} value list`);
+  const oldText = new TextDecoder('latin1').decode(bytes.subarray(start, end));
+  const nextText = channels.join(',');
+  if (oldText.length !== nextText.length) {
+    throw new EditError(
+      `${label} must keep its width: "${oldText}" (${oldText.length}) → "${nextText}" (${nextText.length})`,
+    );
+  }
+  bytes.set(Uint8Array.from(nextText, (c) => c.charCodeAt(0)), start);
+  return { offset: at, span: end - start };
+}
+
+/**
+ * Patch the inline `CMYK…` fill of an object `loda` in place.
+ *
+ * Channel digits are matched against the colour model actually stored in the
+ * payload (`CMYK255,USER` / `CMYK100,USER` use 0..255, `CMYK,USER` uses 0..100).
+ *
+ * @param {Uint8Array} bytes
+ * @param {[number, number, number, number]} channels 0..255
+ * @param {{model?: 'cmyk100'|'cmyk255'}} [options]
+ * @returns {{replaced: string, offset: number}}
+ */
+export function patchLodaFill(bytes, channels, options = {}) {
+  const inline = extractInlineJson(bytes);
+  const primary = inline?.json?.fill?.primaryColor;
+  if (typeof primary === 'string') {
+    const match = /^(CMYK(?:100|255)?),USER,/.exec(primary);
+    if (!match) {
+      throw new EditError(`unsupported inline fill colour model: "${primary}"`);
+    }
+    const values =
+      match[1] === 'CMYK'
+        ? channels.map((v) => Math.round((v * 100) / 255))
+        : channels;
+    const prefix = `${match[1]},USER,`;
+    const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
+    const { offset } = rewriteChannelSpan(bytes, needle, values, 'CMYK fill');
+    return { replaced: prefix, offset };
+  }
+  // No fill block at all: only the explicit model option can help.
+  const model = options.model ?? 'cmyk100';
+  const prefix = model === 'cmyk255' ? 'CMYK255,USER,' : 'CMYK100,USER,';
+  const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
+  const { offset } = rewriteChannelSpan(bytes, needle, channels, 'CMYK fill');
+  return { replaced: prefix, offset };
+}
+
+/**
+ * Patch the inline outline colour, preserving the stored colour model.
+ *
+ * @param {Uint8Array} bytes
+ * @param {[number, number, number, number]} channels 0..255
+ */
+export function patchLodaOutlineColor(bytes, channels) {
+  const inline = extractInlineJson(bytes);
+  const outline = inline?.json?.outline;
+  if (!outline || typeof outline.color !== 'string') {
+    throw new EditError('no inline outline colour in loda payload');
+  }
+  const match = /^(CMYK(?:100|255)?),USER,/.exec(outline.color);
+  if (!match) throw new EditError(`unsupported outline colour model: "${outline.color}"`);
+  const values = match[1] === 'CMYK' ? channels.map((v) => Math.round((v * 100) / 255)) : channels;
+  const prefix = `${match[1]},USER,`;
+  const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
+  rewriteChannelSpan(bytes, needle, values, 'outline colour');
+}
+
+/**
+ * Patch the inline outline width (`"width":"<raw>"`) in place.
+ *
+ * Corel stores the width as an ASCII integer of page units inside the JSON
+ * string, so the digit count is fixed by the file being edited.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} widthRaw
+ */
+export function patchLodaOutlineWidth(bytes, widthRaw) {
+  const key = Uint8Array.from('"width":"', (c) => c.charCodeAt(0));
+  const at = indexOfBytes(bytes, key);
+  if (at < 0) throw new EditError('no inline outline width found in loda payload');
+  const start = at + key.length;
+  let end = start;
+  while (end < bytes.length && bytes[end] !== 0x22) end += 1;
+  if (end >= bytes.length) throw new EditError('unterminated outline width in loda');
+  const old = new TextDecoder('latin1').decode(bytes.subarray(start, end));
+  const next = String(widthRaw);
+  if (old.length !== next.length) {
+    throw new EditError(
+      `outline width must keep its width: "${old}" (${old.length}) → "${next}" (${next.length})`,
+    );
+  }
+  bytes.set(Uint8Array.from(next, (c) => c.charCodeAt(0)), start);
+}
+
+/**
+ * Human summary of a `loda` payload.
+ * @param {ReturnType<typeof decodeLoda>} loda
+ * @returns {object}
+ */
+export function lodaSummary(loda) {
+  return {
+    objectKind: loda.objectKind,
+    typeCode: loda.typeCode,
+    declaredSize: loda.declaredSize,
+    sectionCount: loda.sectionCount,
+    geometry: loda.geometry
+      ? loda.geometry.kind === 'path'
+        ? { kind: 'path', points: loda.geometry.points.length, closed: loda.geometry.closed }
+        : loda.geometry.kind === 'ellipse'
+          ? { kind: 'ellipse', a: loda.geometry.a, b: loda.geometry.b }
+          : loda.geometry.kind === 'rectangle'
+            ? { kind: 'rectangle', size: rectSizeMm(loda.geometry), cornerRadius: loda.geometry.cornerRadius }
+            : { kind: loda.geometry.kind }
+      : null,
+    fill: loda.fill,
+    outline: loda.outline,
+    fontFamily: loda.fontFamily,
+  };
+}
+
+/** Re-export for convenience: CMYK constructor used by callers. */
+export { cmyk };

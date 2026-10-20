@@ -1,0 +1,126 @@
+/**
+ * ZIP layer tests: byte-exact round-trip of every sample plus inflate checks
+ * against Node's zlib.
+ *
+ * Run: `node --test test/`
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { deflateRawSync, deflateSync } from 'node:zlib';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ZipArchive } from '../src/zip/reader.js';
+import { writeArchive } from '../src/zip/writer.js';
+import { inflateRaw, inflateZlib, adler32 } from '../src/zip/inflate.js';
+import { crc32 } from '../src/zip/crc32.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samplesDir = path.resolve(here, '../../samples');
+
+const samples = readdirSync(samplesDir)
+  .filter((name) => name.toLowerCase().endsWith('.cdr'))
+  .map((name) => path.join(samplesDir, name));
+
+/** @param {Uint8Array} a @param {Uint8Array} b */
+function assertBytesEqual(a, b, message) {
+  assert.equal(a.length, b.length, `${message}: length ${a.length} != ${b.length}`);
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) assert.fail(`${message}: byte ${i} differs (${a[i]} != ${b[i]})`);
+  }
+}
+
+test('crc32 matches known values', () => {
+  assert.equal(crc32(new TextEncoder().encode('')), 0);
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  assert.equal(crc32(new TextEncoder().encode('The quick brown fox jumps over the lazy dog')), 0x414fa339);
+});
+
+test('adler32 matches zlib', () => {
+  const payload = new TextEncoder().encode('coreldraw zcf and riff');
+  // Reference value from zlib.adler32(b'coreldraw zcf and riff').
+  assert.equal(adler32(payload), 1637025857);
+});
+
+test('inflateRaw decodes Node zlib deflate output', () => {
+  const cases = [
+    '',
+    'a',
+    'hello world',
+    'CorelDRAW '.repeat(500),
+    // Highly compressible + incompressible mix
+    Array.from({ length: 4000 }, (_, i) => String.fromCharCode((i * 31) % 256)).join(''),
+  ];
+  for (const text of cases) {
+    const input = Buffer.from(text, 'latin1');
+    const compressed = deflateRawSync(input);
+    const out = inflateRaw(new Uint8Array(compressed));
+    assert.equal(Buffer.from(out).toString('latin1'), text, `round-trip failed for ${text.length} bytes`);
+  }
+});
+
+test('inflateZlib verifies the Adler-32 trailer', () => {
+  const text = 'zlib framed payload '.repeat(50);
+  const compressed = new Uint8Array(deflateSync(Buffer.from(text, 'latin1')));
+  assert.equal(Buffer.from(inflateZlib(compressed)).toString('latin1'), text);
+  const corrupted = Uint8Array.from(compressed);
+  corrupted[corrupted.length - 1] ^= 0xff;
+  assert.throws(() => inflateZlib(corrupted), /Adler-32/);
+});
+
+for (const file of samples) {
+  const name = path.basename(file);
+
+  test(`zip: every entry inflates identically for ${name}`, () => {
+    const bytes = new Uint8Array(readFileSync(file));
+    const zip = ZipArchive.parse(bytes);
+    assert.ok(zip.entries.length > 0, 'archive has entries');
+    for (const entry of zip.entries) {
+      if (entry.isDirectory) continue;
+      const data = entry.data();
+      assert.equal(data.length, entry.uncompressedSize, `${entry.name} size`);
+      assert.equal(crc32(data), entry.crc >>> 0, `${entry.name} crc`);
+    }
+  });
+
+  test(`zip: parse → write is byte-identical for ${name}`, () => {
+    const bytes = new Uint8Array(readFileSync(file));
+    const zip = ZipArchive.parse(bytes);
+    const out = writeArchive(zip);
+    assertBytesEqual(out, bytes, name);
+  });
+
+  test(`zip: edited entry is re-encoded and reopens for ${name}`, () => {
+    const bytes = new Uint8Array(readFileSync(file));
+    const zip = ZipArchive.parse(bytes);
+    const target = zip.entries.find((entry) => !entry.isDirectory && entry.method === 0);
+    if (!target) return; // no stored entry to edit; covered elsewhere
+    zip.entry(target.name).setData(new TextEncoder().encode('patched-payload'));
+    const out = writeArchive(zip);
+    const reopened = ZipArchive.parse(out);
+    assert.equal(reopened.entry(target.name).text(), 'patched-payload');
+    // untouched entries keep their original compressed bytes
+    for (const entry of reopened.entries) {
+      if (entry.name === target.name) continue;
+      const original = zip.entries.find((e) => e.name === entry.name);
+      if (!original.isModified) {
+        assertBytesEqual(entry.rawData, original.rawData, `${entry.name} raw data`);
+      }
+    }
+  });
+
+  test(`zip: deflate recompression path works for ${name}`, () => {
+    const bytes = new Uint8Array(readFileSync(file));
+    const zip = ZipArchive.parse(bytes);
+    const target = zip.entries.find((entry) => !entry.isDirectory);
+    target.setData(new TextEncoder().encode('x'.repeat(1000)));
+    const out = writeArchive(zip, {
+      compression: 'deflate',
+      deflateRaw: (data) => new Uint8Array(deflateRawSync(data)),
+    });
+    const reopened = ZipArchive.parse(out);
+    assert.equal(reopened.entry(target.name).text(), 'x'.repeat(1000));
+  });
+}

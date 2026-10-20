@@ -1,0 +1,119 @@
+# @libcdr/cdr
+
+CorelDRAW (`.cdr` / ZCF) **reader, inspector, editor and lossless writer** —
+pure JavaScript, zero runtime dependencies, Node.js ≥ 18 and browsers.
+
+Built on the reverse-engineered format description in the repository:
+[`docs/CDR-FORMAT-SPEC.md`](../docs/CDR-FORMAT-SPEC.md) ·
+implementation notes: [`docs/JS-LIBRARY.md`](../docs/JS-LIBRARY.md).
+
+```bash
+npm install @libcdr/cdr
+# or straight from the repo
+node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
+```
+
+## What it does
+
+| Capability | Status |
+|------------|--------|
+| Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | ✅ full object graph |
+| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | ⚠️ container + metadata (object graph blocked by `cmpr` block table) |
+| Inspect ZIP / RIFF / indirection / payloads | ✅ |
+| Pages, layers, groups, shapes, text, fills, strokes, font sizes, layer names | ✅ |
+| SVG preview export, JSON document graph, ASCII tree | ✅ |
+| Edit transforms (translate / rotate / scale), fill, outline colour/width | ✅ in place |
+| Byte-identical round-trip of unmodified files | ✅ 51/51 corpus samples |
+| Add/remove objects, change text, repack streams | ❌ needs structural re-encoder (see [limits](../docs/JS-LIBRARY.md#5-editing-limits)) |
+
+## Quick start
+
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import { CdrDocument } from '@libcdr/cdr';
+
+const doc = CdrDocument.open(readFileSync('drawing.cdr'));
+
+console.log(doc.summary());
+// { layout: 'modern', riffForm: 'CDRT', coreVersion: 2600, product: '2026',
+//   pages: 1, layers: 5, objects: 1, pageSizeMm: { width: 210, height: 297 }, … }
+
+// Render a preview
+writeFileSync('preview.svg', doc.toSVG());
+
+// Edit: move the first shape 10 mm right, fill it magenta, save
+const shape = doc.findObject((o) => o.kind === 'shape' && o.bbox);
+doc.translateObjectMm(shape, 10, 0);
+doc.setObjectFill(shape, { c: 0, m: 255, y: 0, k: 0 });
+writeFileSync('edited.cdr', doc.write());
+
+// Or just verify that a file is re-serialised losslessly
+doc.write().length === readFileSync('drawing.cdr').length; // true
+```
+
+## Object model at a glance
+
+```js
+doc.pages[0].layers[0].objects[0];
+// {
+//   id: 9, kind: 'shape', name: 'Path',
+//   bbox: { x: -85.0713, y: 98.4947, width: 50, height: 30 },   // mm, Y-up, page centre origin
+//   transform: { matrix: {…}, rotationDeg: 0, scaleX: 1, scaleY: 1, txMm: …, tyMm: … },
+//   geometry: { type: 'path', commands: [...], closed: true, pointCount: 5 },
+//   fill: null, stroke: { color: { space: 'cmyk', c: 0, m: 0, y: 0, k: 255 }, widthPt: 0.5 },
+//   refs: { loda: { stream: 'content/data/page1.dat', offset: 716, size: 525 }, … },
+// }
+```
+
+## CLI
+
+```bash
+npx cdr-js info      drawing.cdr
+npx cdr-js objects   drawing.cdr
+npx cdr-js tree      drawing.cdr --chunks
+npx cdr-js dump      drawing.cdr --chunk loda --stream page1.dat
+npx cdr-js roundtrip drawing.cdr          # exit 0 when byte-identical
+npx cdr-js svg       drawing.cdr -o preview.svg
+npx cdr-js rotate    drawing.cdr --deg 45 -o rotated.cdr
+```
+
+Full command reference: [`docs/JS-LIBRARY.md` §7](../docs/JS-LIBRARY.md).
+
+## Design rules
+
+1. **Unknown bytes survive.** Untouched ZIP entries are emitted verbatim and
+   unknown chunks stay on `object.unknown`.
+2. **Nothing speculative is presented as fact.** Every decoder carries a
+   `verified` / `likely` / `hypothesis` label inherited from
+   [`docs/CDR-FORMAT-SPEC.md`](../docs/CDR-FORMAT-SPEC.md).
+3. **Edits are surgical.** Only fixed-width regions are patched (`trfd`
+   matrices, `bbox` quads, equal-width ASCII digits in `loda` JSON), so no
+   offset table ever has to be rebuilt. Unsafe edits throw `EditError` instead of
+   producing a corrupt file.
+4. **Layers are independent.** ZIP, RIFF, indirection, payload and document
+   graph APIs can be used separately — the CLI does exactly that.
+
+## TypeScript
+
+Hand-written declarations ship in [`types/index.d.ts`](types/index.d.ts) and are
+kept in sync by `test/types.test.js`:
+
+```ts
+import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
+```
+
+## Tests
+
+```bash
+npm test              # 299 tests
+npm run test:corpus   # corpus layer only (all 51 samples)
+```
+
+The suites verify the pure-JS inflater against `node:zlib`, every payload
+decoder against corpus facts, the object graph against bounding boxes, the
+editor against Corel-produced differential pairs, and byte-identical
+round-tripping for every sample.
+
+## Licence
+
+Apache-2.0 OR MIT, matching the rest of the LibCDR workspace.

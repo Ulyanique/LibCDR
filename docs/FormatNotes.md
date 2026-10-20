@@ -329,3 +329,44 @@ preserving the digit width of edited numbers — demonstrated by
 `research/python/patch_loda_fill_outline.py` (re03 fill 255→200, re02 width
 1764). The fixed-length `patch_fild_cmyk` / `patch_outl_*` helpers in `cdr-dat`
 apply to the shared style resources. See CH00029.
+
+---
+
+## JavaScript port (`js/`) — consolidated findings
+
+Date: 2026-10-20. Scope: 51 samples (5.7 MB, CoreVersion 1500 … 2600), verified
+by the `js/` test suite (299 tests). Full write-up:
+[`CDR-FORMAT-SPEC.md`](CDR-FORMAT-SPEC.md).
+
+* **X7 `riffData.cdr` is a block container — Verified.**
+  `RIFF <n> CDRF`, `vrsn` = 1500, then `LIST cmpr` groups. A group is a run of
+  `u32` pairs `(compressedSize, inflatedSize)` **without a count word**, ending
+  at the first `CPng` header; each frame is `CPng` + `u32 0x00040001` + a zlib
+  stream (`78 9c`). `compressedSize` includes the 8-byte `CPng` header.
+  A4 sample: pairs `(4995, 30242)` and `(174, 668)`, zlib at `0x76` / `0x13F9`,
+  total 30 910 inflated bytes; the remaining group is a 52-byte placeholder with
+  an empty frame. The inflated body has **zeroed RIFF sizes**
+  (`LIST 00 00 00 00 'doc ' mcfg`), so block boundaries — not sizes — drive
+  reconstruction.
+* **`loda` size field — Verified.** `u32` at offset 0 equals the payload length
+  for all 918 blobs in the modern corpus (0 mismatches).
+* **`loda` inline JSON — Verified.** The JSON text is preceded by its `u32` byte
+  length (e.g. `34 01 00 00` = 308). Colour rewriting is therefore only safe when
+  the `c,m,y,k` digit block keeps its **total** width: `255,0,0,0` → `0,255,0,0`
+  (cyan → magenta, reproduces `re04`) is fine, `0,255,255,0` → `255,0,0,0` is not.
+* **Corel form letters are a generation counter, not a formula — Verified.**
+  Minor releases consume letters (2430 → `CDRQ`, 2510 → `CDRS`), so a CoreVersion
+  outside the table must not be extrapolated.
+* **`trfd` matrices can be sheared — Verified.** Rotating `re02` by 45°
+  (`re12`) makes Corel re-express the geometry: `xx=0.4012`, `xy=-0.2535`,
+  `yx=0.4012`, `yy=0.2535` (45° with non-unit, sheared scale). Use a QR
+  decomposition; `hypot` scales are not 1.
+* **Object box vs. page box — Verified.** `page1.dat` contains both a page-level
+  `bbox` and the object `bbox`; the first occurrence in the stream is not the
+  object's. Always resolve payloads through the object's indirection record.
+* **ZIP layer details — Verified.** 781 corpus entries: no data descriptors
+  (flag bit 3 clear), no archive comments, `mimetype` stored first, UTF-8 flag
+  `0x0800`.
+* **Differential pairs reproduced by edits — Verified.** `re02`+translate(+10 mm)
+  ≡ `re11`; `re02`+rotate(45°) ≡ `re12` (tx/ty and AABB exact); `re02`+scale(2)
+  ≡ `re23`; `re13`+translate ≡ `re24` (children included).

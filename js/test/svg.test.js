@@ -1,0 +1,173 @@
+/**
+ * SVG export tests.
+ *
+ * The exporter is a *preview* renderer, but the geometry it emits must be
+ * pixel-faithful: Corel's own `previews/page1.png` thumbnails are the ground
+ * truth, and the coordinate conventions pinned here (page-centre origin, Y-up →
+ * Y-down flip, local coordinates + `matrix()`) were verified by rendering the
+ * corpus and comparing against those thumbnails.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { CdrDocument, documentToSvg } from '../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samples = path.resolve(here, '../../samples');
+const open = (name) => CdrDocument.open(new Uint8Array(readFileSync(path.join(samples, `${name}.cdr`))));
+
+/** Crude well-formedness check: every opened tag is closed. */
+function assertBalanced(svg) {
+  const stack = [];
+  for (const match of svg.matchAll(/<(\/?)([a-zA-Z:]+)([^>]*?)(\/?)>/g)) {
+    const [, closing, name, , selfClosing] = match;
+    if (closing) {
+      const expected = stack.pop();
+      assert.equal(name, expected, `unbalanced </${name}> (expected </${expected}>)`);
+    } else if (!selfClosing) {
+      stack.push(name);
+    }
+  }
+  assert.deepEqual(stack, [], `unclosed tags: ${stack.join(', ')}`);
+}
+
+test('svg: document envelope and coordinate flip', () => {
+  const svg = open('re02_rect').toSVG();
+  assert.match(svg, /^<\?xml version="1.0" encoding="UTF-8"\?>/);
+  assert.match(svg, /<svg xmlns="http:\/\/www.w3.org\/2000\/svg" width="210mm" height="297mm" viewBox="0 0 210 297">/);
+  // Corel puts the page origin at the centre; SVG is Y-down.
+  assert.match(svg, /translate\(105 148\.5\) scale\(1 -1\)/);
+  assert.match(svg, /<g id="page-1" data-page="1">/);
+  assert.match(svg, /<g class="layer" data-layer="/);
+  assertBalanced(svg);
+});
+
+test('svg: path geometry keeps absolute millimetres and the trfd matrix', () => {
+  const svg = open('re02_rect').toSVG();
+  // 5-point closed path: move + 3 lines + close marker.
+  const path = /<path[^>]*d="([^"]+)"/.exec(svg);
+  assert.ok(path, 'path element present');
+  const d = path[1];
+  assert.match(d, /^M/);
+  const numbers = d.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  // The rectangle is 50 × 30 mm, so its coordinates stay in that range.
+  assert.ok(numbers.every((n) => Math.abs(n) < 200));
+  assert.match(svg, /matrix\(/);
+});
+
+test('svg: fills, strokes and "no fill" rendering', () => {
+  const cyan = open('re03_rect_fill_c100').toSVG();
+  assert.match(cyan, /fill="#00ffff"/i);
+
+  const magenta = open('re04_rect_fill_m100').toSVG();
+  assert.match(magenta, /fill="#ff00ff"/i);
+
+  // No fill → the preview draws only the outline in the default stroke colour.
+  const empty = open('re02_rect').toSVG();
+  assert.match(empty, /fill="none"/);
+
+  // Stroke widths are emitted in millimetres: re21's 10 000 page units = 1 mm
+  // (10000 / 254000 in = 0.03937 in ≈ 2.83 pt).
+  const red = open('re21_outline_red').toSVG();
+  assert.match(red, /stroke="#ff0000"/i);
+  assert.match(red, /stroke-width="1"/);
+});
+
+test('svg: primitive geometry is emitted as rect / ellipse with local sizes', () => {
+  const rounded = open('re18_rect_rounded').toSVG();
+  assert.match(rounded, /<rect[^>]+rx="[1-9]/);
+
+  const ellipse = open('re05_ellipse').toSVG();
+  const ellipseTag = /<ellipse[^>]*rx="([\d.]+)"[^>]*ry="([\d.]+)"[^>]*transform="matrix\(([\d.-]+)/.exec(ellipse);
+  assert.ok(ellipseTag, 'ellipse element present');
+  // Local radii are scaled by `trfd`: 24.212 mm × 0.826 = 20 mm = the radius of
+  // the 40 mm circle in the drawing.
+  const [, rx, ry, scale] = ellipseTag;
+  assert.ok(Math.abs(Number(rx) * Number(scale) - 20) < 0.01, `rx=${rx} × ${scale}`);
+  assert.ok(Math.abs(Number(ry) * Number(scale) - 20) < 0.01, `ry=${ry} × ${scale}`);
+  assert.ok(Math.abs(Number(rx) - Number(ry)) < 1e-6, 'circle, not ellipse');
+});
+
+test('svg: rotation is transcribed into the matrix attribute', () => {
+  const svg = open('re12_rect_rotated45').toSVG();
+  const matrix = /matrix\(([^)]+)\)/.exec(svg);
+  assert.ok(matrix);
+  const [a, b, c, d] = matrix[1].split(/[\s,]+/).map(Number);
+  // A 45° rotation has |a| ≈ |b| (cos45).
+  assert.ok(Math.abs(Math.abs(a) - Math.abs(b)) < 0.02, `a=${a} b=${b}`);
+  assert.ok(Math.abs(Math.hypot(a, b) - 0.567) < 0.01, 'scale preserved from trfd');
+  assert.ok(c !== undefined && d !== undefined);
+});
+
+test('svg: text is counter-flipped and carries font-size in points', () => {
+  const svg = open('re19_text_hello_only').toSVG();
+  const text = /<text[^>]*>([\s\S]*?)<\/text>/.exec(svg);
+  assert.ok(text, 'text element present');
+  // Font size is exported in millimetres: 12 pt = 4.2333 mm.
+  const size = /font-size="([\d.]+)"/.exec(svg);
+  assert.ok(Math.abs(Number(size[1]) - 12 * 0.352778) < 0.001, `font-size=${size[1]}`);
+  assert.match(svg, /transform="scale\(1 -1\)"/);
+  assert.match(text[1], /Hello/);
+});
+
+test('svg: multi-page export and page selection', () => {
+  const doc = open('re25_page2');
+  const all = doc.toSVG();
+  assert.equal((all.match(/<g id="page-/g) ?? []).length, 2);
+  assert.equal((all.match(/<rect /g) ?? []).length, 1);
+
+  const firstOnly = doc.toSVG({ pageIndex: 1 });
+  assert.doesNotMatch(firstOnly, /<rect /);
+  const secondOnly = doc.toSVG({ pageIndex: 2 });
+  assert.match(secondOnly, /<rect /);
+  assert.throws(() => doc.toSVG({ pageIndex: 5 }), /page 5 not found/);
+});
+
+test('svg: options (origin, background, title, default stroke)', () => {
+  const doc = open('re02_rect');
+  const bottomLeft = doc.toSVG({ origin: 'bottom-left' });
+  assert.match(bottomLeft, /translate\(0 297\) scale\(1 -1\)/);
+
+  // The page background / title are emitted verbatim (escaped).
+  const styled = doc.toSVG({ background: '#ffffff', title: 'A & B' });
+  assert.match(styled, /<rect x="0" y="0" width="210" height="297" fill="#ffffff"\/>/);
+  assert.match(styled, /<title>A &amp; B<\/title>/);
+  assertBalanced(styled);
+
+  // An object with neither fill nor stroke falls back to `defaultStroke`.
+  const testDoc = CdrDocument.open(
+    new Uint8Array(readFileSync(path.join(samples, 'test.cdr'))),
+  );
+  const fallback = testDoc.toSVG({ defaultStroke: '#123456', defaultStrokeWidth: 0.3 });
+  assert.match(fallback, /stroke="#123456"/);
+  assert.match(fallback, /stroke-width="0\.3"/);
+});
+
+test('svg: master page is only rendered when requested', () => {
+  const doc = open('re14_layer2');
+  assert.doesNotMatch(doc.toSVG(), /id="master-page"/);
+  assert.match(doc.toSVG({ includeMasterPage: true }), /id="master-page"/);
+});
+
+test('svg: groups nest children with their own transforms', () => {
+  const group = open('re13_group').toSVG();
+  const outer = /<g data-id="\d+"[^>]*matrix\(/.exec(group);
+  assert.ok(outer, 'group carries its own matrix');
+  // Two children inside the group.
+  const groupBody = group.slice(group.indexOf('data-id'));
+  assert.ok((groupBody.match(/data-id="/g) ?? []).length >= 3);
+
+  const moved = open('re24_group_moved').toSVG();
+  const matrixOf = (svg) => /matrix\(([^)]+)\)/.exec(svg)[1].split(/[\s,]+/).map(Number)[4];
+  assert.ok(matrixOf(moved) > matrixOf(group), 'translated group has a larger x translation');
+});
+
+test('svg: standalone exporter matches CdrDocument#toSVG', () => {
+  const doc = open('re10_two_shapes');
+  assert.equal(documentToSvg(doc), doc.toSVG());
+  assert.equal(documentToSvg(doc, { pageIndex: 1 }), doc.toSVG({ pageIndex: 1 }));
+});
