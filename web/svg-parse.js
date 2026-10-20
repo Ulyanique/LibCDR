@@ -1087,6 +1087,7 @@ function readGeometry(token) {
  * @property {number} y1
  * @property {number} x2
  * @property {number} y2
+ * @property {string} transform `gradientTransform`, applied before the matrix
  */
 
 /**
@@ -1161,6 +1162,7 @@ function readGradients(tokens) {
     y1: 0,
     x2: 1,
     y2: 0,
+    transform: '',
   });
   const fraction = (value, fallback) => {
     if (value === undefined || value === '') return fallback;
@@ -1208,7 +1210,9 @@ function readGradients(tokens) {
         if (href.startsWith('#')) entry.href = href.slice(1);
         entry.type = token.name === 'radialgradient' ? 'radial' : 'linear';
         entry.units = token.attrs.gradientUnits === 'userSpaceOnUse' ? 'user' : 'bbox';
-        if (entry.type === 'linear') {
+        const transform = /** @type {string|undefined} */ (token.attrs.gradientTransform);
+    if (typeof transform === 'string' && transform.trim() !== '') entry.transform = transform;
+    if (entry.type === 'linear') {
           entry.x1 = fraction(token.attrs.x1, entry.x1);
           entry.y1 = fraction(token.attrs.y1, entry.y1);
           entry.x2 = fraction(token.attrs.x2, entry.x2);
@@ -1232,25 +1236,16 @@ function readGradients(tokens) {
     const entry = raw.get(id);
     if (!entry || depth > 8) return null;
     const inherited = entry.stops.length === 0 && entry.href ? resolve(entry.href, depth + 1) : null;
-    const gradient = inherited
-      ? {
-          stops: inherited.stops,
-          type: entry.type,
-          units: entry.units,
-          x1: entry.x1,
-          y1: entry.y1,
-          x2: entry.x2,
-          y2: entry.y2,
-        }
-      : {
-          stops: entry.stops,
-          type: entry.type,
-          units: entry.units,
-          x1: entry.x1,
-          y1: entry.y1,
-          x2: entry.x2,
-          y2: entry.y2,
-        };
+    const gradient = {
+      stops: entry.stops.length > 0 ? entry.stops : (inherited?.stops ?? []),
+      type: entry.type,
+      units: entry.units,
+      x1: entry.x1,
+      y1: entry.y1,
+      x2: entry.x2,
+      y2: entry.y2,
+      transform: entry.transform,
+    };
     resolved.set(id, gradient);
     return gradient;
   };
@@ -1317,8 +1312,14 @@ function gradientSpec(gradient, size, matrix) {
     gradient.units === 'user'
       ? gradient.y2 - gradient.y1
       : (gradient.y2 - gradient.y1) * height;
-  const vx = matrix.a * dx + matrix.c * dy;
-  const vy = matrix.b * dx + matrix.d * dy;
+  // `gradientTransform` rotates/skews the ramp inside the element; it is part
+  // of the gradient definition, so it applies before the element matrix.
+  // The ramp lives in gradient space, `gradientTransform` maps it into the
+  // element's user space, and the element matrix maps that onto the page:
+  // page = matrix · gradientTransform.
+  const local = gradient.transform ? multiply(matrix, parseTransform(gradient.transform)) : matrix;
+  const vx = local.a * dx + local.c * dy;
+  const vy = local.b * dx + local.d * dy;
   if (Math.hypot(vx, vy) < 1e-9) return null;
   const angle = (Math.atan2(vy, vx) * 180) / Math.PI;
   const from = gradientColorAt(gradient.stops, 0);

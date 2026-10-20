@@ -496,6 +496,18 @@ test('web: parseSvg() takes the gradient angle from the ramp, not from the box',
     from: [255, 0, 0],
     to: [0, 0, 255],
   });
+
+  // `gradientTransform` rotates the ramp inside the element: 90° clockwise on
+  // screen is a downward ramp, i.e. 270° in the Y-up page space.
+  const rotated = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs><linearGradient id="r" gradientTransform="rotate(90 0.5 0.5)">
+        <stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/>
+      </linearGradient></defs>
+      <rect x="10" y="10" width="40" height="40" fill="url(#r)"/>
+    </svg>`,
+  );
+  assert.equal(rotated.shapes[0].fillGradient.angleDeg, 270);
   assert.match(parsed.warnings.join(' '), /сведён к двум цветам/);
 });
 
