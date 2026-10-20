@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 372 tests, ~9 s
+npm test              # 373 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -270,7 +270,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
 | `test/build.test.js` | 22 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
-| `test/web.test.js` | 36 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/web.test.js` | 37 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 

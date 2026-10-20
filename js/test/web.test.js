@@ -436,6 +436,29 @@ test('web: parseSvg() expands <use> references, including symbols', () => {
   assert.match(parsed.warnings.join(' '), /<use> \(1\) не разрешён/);
 });
 
+test('web: parseSvg() paints a gradient with the colour it shows in the middle', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs>
+        <linearGradient id="base"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>
+        <linearGradient id="inherited" href="#base"/>
+        <radialGradient id="warm">
+          <stop offset="0" stop-color="#f00"/><stop offset="0.5" stop-color="#f00"/>
+          <stop offset="1" stop-color="#00f"/>
+        </radialGradient>
+      </defs>
+      <rect x="0" y="0" width="40" height="40" fill="url(#inherited)"/>
+      <rect x="50" y="0" width="40" height="40" fill="url(#warm)" stroke="url(#inherited)"/>
+    </svg>`,
+  );
+  const [first, second] = parsed.shapes;
+  // `href` inheritance is honoured, and a flat CMYK fill carries the mid colour.
+  assert.deepEqual(first.fill, [128, 128, 128]);
+  assert.deepEqual(second.fill, [255, 0, 0]);
+  assert.deepEqual(second.stroke, [128, 128, 128]);
+  assert.match(parsed.warnings.join(' '), /средний цвет градиента/);
+});
+
 test('web: parseSvg() reports clipping and masks it cannot carry', () => {
   const parsed = parseSvg(
     `<svg width="100mm" height="100mm" viewBox="0 0 100 100">

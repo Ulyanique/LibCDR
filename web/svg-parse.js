@@ -24,8 +24,9 @@
  *   set of names.
  *
  * Approximated, always with a warning: alpha is composited over the white page
- * (CDR's CMYK slots have no alpha), a sheared shape becomes an exact contour,
- * and a dashed stroke is written solid.
+ * (CDR's CMYK slots have no alpha), a gradient keeps the colour it shows in the
+ * middle, a sheared shape becomes an exact contour, and a dashed stroke is
+ * written solid.
  *
  * Not supported (counted and reported): `text`, `image`, gradients, patterns,
  * filters, clip paths and masks.
@@ -126,6 +127,7 @@ export function parseSvg(text, options = {}) {
   // reference is expanded into a `<g>` before the walk, so the rest of the
   // parser never needs to know that indirection exists.
   const tokens = expandUses(rawTokens);
+  const gradients = readGradients(tokens);
 
   // Editors (Illustrator, Inkscape, Figma) rarely write presentation
   // attributes; they ship a `<style>` block with `.cls-1 { fill: … }`. Without
@@ -237,8 +239,8 @@ export function parseSvg(text, options = {}) {
       continue;
     }
 
-    const fill = readPaint(style.fill, [0, 0, 0]);
-    const stroke = readPaint(style.stroke, null);
+    const fill = readPaintFrom(style.fill, gradients, [0, 0, 0]);
+    const stroke = readPaintFrom(style.stroke, gradients, null);
     if (/url\(/.test(style.fill ?? '') || /url\(/.test(style.stroke ?? '')) paintServers += 1;
 
     // `oriented` maps user units straight onto the page: the root transform
@@ -438,7 +440,7 @@ export function parseSvg(text, options = {}) {
   }
   if (paintServers > 0) {
     warnings.push(
-      `градиент/узор (${paintServers}) заменён плоским цветом: заливки-ссылки не переносятся`,
+      `градиент/узор (${paintServers}) заменён одним цветом: средний цвет градиента, плавный переход CDR-шаблон не хранит`,
     );
   }
   if (transparent > 0) {
@@ -1051,6 +1053,148 @@ function readGeometry(token) {
   const ry = num('ry', num('rx'));
   if (rx <= 0 || ry <= 0) return null;
   return { x: num('cx') - rx, y: num('cy') - ry, width: rx * 2, height: ry * 2 };
+}
+
+/**
+ * @typedef {object} GradientStop
+ * @property {number} offset 0..1
+ * @property {[number, number, number]} rgb
+ * @property {number} alpha
+ */
+
+/**
+ * Collect `<linearGradient>` / `<radialGradient>` definitions by id.
+ *
+ * A gradient without its own `<stop>` children inherits them through `href`
+ * (Illustrator and Figma both emit that pattern), so the table is resolved
+ * afterwards with a depth limit instead of during the scan.
+ *
+ * @param {Token[]} tokens
+ * @returns {Map<string, GradientStop[]>}
+ */
+function readGradients(tokens) {
+  /** @type {Map<string, {stops: GradientStop[], href: string}>} */
+  const raw = new Map();
+  /** @type {number[]} */
+  const stack = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind === 'close') {
+      stack.pop();
+      continue;
+    }
+    if (token.name === 'stop') {
+      const owner = stack[stack.length - 1];
+      if (owner === undefined) continue;
+      const gradient = tokens[owner];
+      if (!gradient.attrs.id) continue;
+      const entry = raw.get(gradient.attrs.id) ?? { stops: [], href: '' };
+      const attrs = { ...token.attrs };
+      const style = typeof attrs.style === 'string' ? parseDeclarations(attrs.style) : {};
+      const colour = attrs['stop-color'] ?? style['stop-color'];
+      const opacity = attrs['stop-opacity'] ?? style['stop-opacity'];
+      const rgb = readPaint(colour, [0, 0, 0]) ?? [0, 0, 0];
+      const offsetRaw = String(attrs.offset ?? '0').trim();
+      const offset = /%$/.test(offsetRaw)
+        ? Number.parseFloat(offsetRaw) / 100
+        : Number.parseFloat(offsetRaw);
+      entry.stops.push({
+        offset: Number.isFinite(offset) ? Math.max(0, Math.min(1, offset)) : 0,
+        rgb,
+        alpha: readAlpha(opacity, 1),
+      });
+      raw.set(gradient.attrs.id, entry);
+      continue;
+    }
+    if (token.name === 'lineargradient' || token.name === 'radialgradient') {
+      const id = token.attrs.id;
+      const href = (token.attrs.href ?? token.attrs['xlink:href'] ?? '').trim();
+      if (id) {
+        const entry = raw.get(id) ?? { stops: [], href: '' };
+        if (href.startsWith('#')) entry.href = href.slice(1);
+        raw.set(id, entry);
+        if (!token.selfClosing) stack.push(i);
+      }
+    }
+  }
+
+  /** @type {Map<string, GradientStop[]>} */
+  const resolved = new Map();
+  /**
+   * @param {string} id
+   * @param {number} depth
+   * @returns {GradientStop[]}
+   */
+  const stopsOf = (id, depth) => {
+    if (resolved.has(id)) return resolved.get(id) ?? [];
+    const entry = raw.get(id);
+    if (!entry || depth > 8) return [];
+    const stops = entry.stops.length > 0 ? entry.stops : entry.href ? stopsOf(entry.href, depth + 1) : [];
+    resolved.set(id, stops);
+    return stops;
+  };
+  for (const id of raw.keys()) stopsOf(id, 0);
+  return resolved;
+}
+
+/**
+ * Paint that may reference a gradient: `url(#id)` resolves to the colour the
+ * gradient shows at its midpoint, because a flat CMYK fill is all the template
+ * can store.
+ *
+ * @param {string|undefined} raw
+ * @param {Map<string, GradientStop[]>} gradients
+ * @param {[number, number, number]|null} fallback
+ * @returns {[number, number, number]|null}
+ */
+function readPaintFrom(raw, gradients, fallback) {
+  if (raw === undefined) return fallback;
+  const value = String(raw).trim();
+  const reference = /^url\(\s*#([^)\s]+)\s*\)$/i.exec(value);
+  if (reference) {
+    const stops = gradients.get(reference[1]) ?? [];
+    const colour = gradientColorAt(stops, 0.5);
+    return colour ?? readPaint(value, fallback);
+  }
+  return readPaint(value, fallback);
+}
+
+/**
+ * Colour of a gradient at `position` (0..1), interpolated between stops.
+ *
+ * @param {GradientStop[]} stops
+ * @param {number} position
+ * @returns {[number, number, number]|null}
+ */
+function gradientColorAt(stops, position) {
+  if (stops.length === 0) return null;
+  const sorted = [...stops].sort((a, b) => a.offset - b.offset);
+  // A translucent stop shows the page through it, so flatten each stop first.
+  const flat = (stop) => stop.rgb.map((channel) => channel * stop.alpha + 255 * (1 - stop.alpha));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (position <= first.offset) return toRgb(flat(first));
+  if (position >= last.offset) return toRgb(flat(last));
+  for (let i = 1; i < sorted.length; i += 1) {
+    const before = sorted[i - 1];
+    const after = sorted[i];
+    if (position > after.offset) continue;
+    const span = after.offset - before.offset || 1;
+    const t = (position - before.offset) / span;
+    const left = flat(before);
+    const right = flat(after);
+    return toRgb(left.map((channel, index) => channel + (right[index] - channel) * t));
+  }
+  return toRgb(flat(last));
+}
+
+/**
+ * @param {number[]} channels
+ * @returns {[number, number, number]}
+ */
+function toRgb(channels) {
+  const [r, g, b] = channels.map((value) => Math.max(0, Math.min(255, Math.round(value))));
+  return [r, g, b];
 }
 
 /**

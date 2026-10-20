@@ -683,6 +683,7 @@ Verified by rendering the corpus and comparing against Corel's own
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
 | ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
 | Effects / blends / lenses | unknown | not present in the corpus |
+| Fountain fill | likely | `samples/test.cdr` carries `fill.type` `"2"` with `angle` (306.41), `primaryColor` and `secondaryColor` — a two-stop linear gradient; the converter still writes the mid colour, and the angle convention is unchecked |
 | Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
 | `dashDotSpec` / `dotLength` | unknown | dashed outlines exist as keys in every style payload (`"0"` in the corpus); the pattern grammar is undocumented, so dashes are reported, not written |
