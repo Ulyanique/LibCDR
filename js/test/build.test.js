@@ -30,7 +30,25 @@ import {
   lodaJsonSpan,
   decodeLoda,
   EditError,
+  splitLoda,
+  joinLoda,
+  buildPathLoda,
+  polylinePoints,
+  rotatedExtents,
 } from '../src/index.js';
+
+
+/**
+ * Offset just past the inline JSON of a payload.
+ *
+ * @param {Uint8Array} payload
+ * @returns {number}
+ */
+function spanEnd(payload) {
+  const span = lodaJsonSpan(payload);
+  if (!span) throw new Error('no inline JSON');
+  return span.end;
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -136,6 +154,27 @@ test('build: rewriteLodaJson shifts section offsets and keeps the payload decoda
     out.length,
     'total_size follows the new payload length',
   );
+  // The directory (not the header words) is what moves: every section that
+  // starts after the JSON gains the length delta, the JSON length follows.
+  const viewBefore = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const viewAfter = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const dirOffset = viewBefore.getUint32(8, true);
+  const sectionCount = viewBefore.getUint32(4, true);
+  const delta = out.length - payload.length;
+  let moved = 0;
+  for (let index = 0; index <= sectionCount; index += 1) {
+    const at = dirOffset + index * 4;
+    const was = viewBefore.getUint32(at, true);
+    const now = viewAfter.getUint32(at, true);
+    const expected = was >= spanEnd(payload) ? was + delta : was;
+    assert.equal(now - was, expected - was, `section ${index} offset`);
+    if (now !== was) moved += 1;
+  }
+  assert.ok(moved > 0, 'at least one section start shifts');
+  // Header words other than the total size stay put.
+  assert.equal(viewAfter.getUint32(8, true), dirOffset, 'directory offset is untouched');
+  assert.equal(viewAfter.getUint32(16, true), viewBefore.getUint32(16, true), 'type code is untouched');
+
   // Unknown payloads are refused instead of corrupted.
   assert.throws(() => rewriteLodaJson(payload.subarray(4), () => '{}'), EditError);
 });
@@ -232,5 +271,173 @@ test('build: buildShapeDocument validates its input', () => {
       { kind: 'rectangle', box: { x: 0, y: 0, width: 0, height: 10 }, fill: [0, 0, 0] },
     ]),
     /zero-sized rectangle/,
+  );
+});
+
+test('build: splitLoda() and joinLoda() round-trip a path payload', () => {
+  const payload = lodaPayload('re17_polyline_3pts.cdr');
+  const parts = splitLoda(payload);
+  assert.equal(parts.typeCode, 3);
+  assert.equal(parts.sections.length, parts.sectionCount);
+  const rebuilt = joinLoda(parts);
+  assert.deepEqual(Buffer.from(rebuilt), Buffer.from(payload), 'byte-identical rebuild');
+});
+
+test('build: buildPathLoda() re-lays the geometry section', () => {
+  const payload = lodaPayload('re17_polyline_3pts.cdr');
+  const original = decodeLoda(payload).geometry.points;
+
+  // Same points, new payload: the directory must be recomputed exactly.
+  const same = buildPathLoda(payload, {
+    points: original.map((point) => ({ x: point.x, y: point.y })),
+  });
+  assert.deepEqual(Buffer.from(same), Buffer.from(payload));
+
+  // A closed triangle: three points plus the repeated closing point.
+  const triangle = buildPathLoda(payload, {
+    points: [
+      { x: -500_000, y: -400_000 },
+      { x: 500_000, y: -400_000 },
+      { x: 0, y: 400_000 },
+    ],
+    closed: true,
+  });
+  const decoded = decodeLoda(triangle);
+  assert.equal(decoded.objectKind, 'path');
+  assert.equal(decoded.geometry.closed, true);
+  assert.equal(decoded.geometry.points.length, 4);
+  assert.deepEqual(decoded.geometry.points.map((point) => point.flag), [0x0c, 0x44, 0x44, 0x48]);
+  assert.equal(decoded.geometry.points.at(-1).x, -500_000);
+});
+
+test('build: polylinePoints() marks contour starts and closes them', () => {
+  const open = polylinePoints([{ x: 0, y: 0 }, { x: 10, y: 0 }], false);
+  assert.deepEqual(open.map((point) => point.flag), [0x04, 0x44]);
+
+  const closed = polylinePoints([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 5, y: 9 }], true);
+  assert.equal(closed.length, 4);
+  assert.equal(closed[0].flag, 0x0c);
+  assert.equal(closed.at(-1).flag, 0x48);
+
+  // A contour that already ends where it starts only gets its flag changed.
+  const repeated = polylinePoints(
+    [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 0, y: 0 },
+    ],
+    true,
+  );
+  assert.equal(repeated.length, 3);
+  assert.equal(repeated.at(-1).flag, 0x48);
+  assert.throws(() => polylinePoints([{ x: 0, y: 0 }], false), /two points/);
+});
+
+test('build: rotatedExtents() matches the geometry the reader sees', () => {
+  const identity = { xx: 1, xy: 0, yx: 0, yy: 1 };
+  assert.deepEqual(rotatedExtents('rectangle', 60, 30, identity), {
+    minX: 0,
+    maxX: 60,
+    minY: -30,
+    maxY: 0,
+  });
+
+  const quarter = { xx: 0, xy: -1, yx: 1, yy: 0 }; // 90° counter-clockwise
+  const turned = rotatedExtents('rectangle', 60, 30, quarter);
+  assert.equal(Math.round(turned.maxX - turned.minX), 30);
+  assert.equal(Math.round(turned.maxY - turned.minY), 60);
+
+  // An ellipse is measured analytically, so a 45° rotation of a 60×30 ellipse
+  // gives 2·√((30·cos45)² + (15·sin45)²) and not the box of the rectangle.
+  const cos = Math.SQRT1_2;
+  const diagonal = { xx: cos, xy: -cos, yx: cos, yy: cos };
+  const ellipse = rotatedExtents('ellipse', 60, 30, diagonal);
+  const expected = 2 * Math.hypot(30 * cos, 15 * cos);
+  assert.ok(Math.abs(ellipse.maxX - ellipse.minX - expected) < 1e-9);
+});
+
+test('build: buildShapeDocument() writes rotation as an object matrix', () => {
+  /** @type {import('../src/model/build.js').ShapeSpec} */
+  const shape = {
+    kind: 'rectangle',
+    box: { x: -30, y: -10, width: 66.9615, height: 55.9808 },
+    size: { width: 60, height: 30 },
+    rotationDeg: 30,
+    fill: [200, 30, 30],
+  };
+  const result = buildShapeDocument(file('re10_two_shapes.cdr'), [shape]);
+  const object = [...CdrDocument.open(result.bytes).objects()].find((item) => item.bbox);
+  const matrix = object.transform.matrix;
+  assert.ok(Math.abs(matrix.xx - Math.cos(Math.PI / 6)) < 1e-6);
+  assert.ok(Math.abs(matrix.xy + Math.sin(Math.PI / 6)) < 1e-6);
+  // The outline, mapped through the matrix, lands on the requested box.
+  const drawn = object.aabbWithMatrix(matrix);
+  const mm = (value) => value / 10_000;
+  assert.ok(Math.abs(mm(drawn.x1) - shape.box.x) < 0.01);
+  assert.ok(Math.abs(mm(drawn.y1) - shape.box.y) < 0.01);
+  assert.ok(Math.abs(mm(drawn.x2 - drawn.x1) - shape.box.width) < 0.01);
+  assert.ok(Math.abs(mm(drawn.y2 - drawn.y1) - shape.box.height) < 0.01);
+});
+
+test('build: buildShapeDocument() writes the corner radius', () => {
+  const result = buildShapeDocument(file('re18_rect_rounded.cdr'), [
+    {
+      kind: 'rectangle',
+      box: { x: 0, y: 0, width: 40, height: 20 },
+      cornerRadiusMm: 5,
+      fill: [0, 0, 0],
+    },
+  ]);
+  const object = [...CdrDocument.open(result.bytes).objects()].find((item) => item.bbox);
+  // Corel stores the radius as a fraction of half the shorter side.
+  assert.ok(Math.abs(object.loda.geometry.cornerRadius - 0.5) < 1e-6);
+});
+
+test('build: buildShapeDocument() clones paths from a second template', () => {
+  /** @type {import('../src/model/build.js').ShapeSpec[]} */
+  const shapes = [
+    {
+      kind: 'path',
+      box: { x: 0, y: 0, width: 1, height: 1 },
+      points: [
+        { x: -20, y: -20 },
+        { x: 20, y: -20 },
+        { x: 20, y: 20 },
+      ],
+      closed: true,
+      fill: [20, 40, 200],
+    },
+  ];
+  const result = buildShapeDocument(file('re10_two_shapes.cdr'), shapes, {
+    templateDocuments: [file('re17_polyline_3pts.cdr')],
+  });
+  assert.equal(result.placed.length, 1);
+  assert.deepEqual(result.placed[0].boxMm, { x: -20, y: -20, width: 40, height: 40 });
+  assert.match(result.warnings.join(' '), /path template taken from a separate document/);
+
+  const doc = CdrDocument.open(result.bytes);
+  const object = [...doc.objects()].find((item) => item.bbox);
+  assert.equal(object.geometry.type, 'path');
+  assert.equal(object.loda.geometry.closed, true);
+  assert.deepEqual(object.loda.geometry.points.map((point) => point.x).slice(0, 3), [
+    -200_000, 200_000, 200_000,
+  ]);
+  assert.equal(object.fill.space, 'cmyk');
+
+  assert.throws(
+    () => buildShapeDocument(file('re10_two_shapes.cdr'), shapes),
+    /template has no path object/,
+  );
+});
+
+test('build: buildShapeDocument() rejects a path without extents', () => {
+  assert.throws(
+    () =>
+      buildShapeDocument(
+        file('re10_two_shapes.cdr'),
+        [{ kind: 'path', box: { x: 0, y: 0, width: 0, height: 0 }, points: [{ x: 0, y: 0 }, { x: 0, y: 0 }] }],
+        { templateDocuments: [file('re17_polyline_3pts.cdr')] },
+      ),
+    /non-zero extent/,
   );
 });

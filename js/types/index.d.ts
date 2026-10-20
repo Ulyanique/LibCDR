@@ -1006,7 +1006,12 @@ export declare function colorStringWithChannels(
 ): string;
 export declare function patchLodaGeometry(
   bytes: Uint8Array,
-  shape: { kind: 'rectangle' | 'ellipse'; width: number; height: number },
+  shape: {
+    kind: 'rectangle' | 'ellipse';
+    width: number;
+    height: number;
+    cornerRadius?: number;
+  },
 ): Uint8Array;
 export declare function assertConsistent(
   before: Uint8Array,
@@ -1024,9 +1029,17 @@ export declare function assertConsistent(
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface ShapeSpec {
-  kind: 'rectangle' | 'ellipse';
+  kind: 'rectangle' | 'ellipse' | 'path';
   /** Millimetres; `y` is the bottom edge in page coordinates. */
   box: { x: number; y: number; width: number; height: number };
+  /** Untransformed size in mm; defaults to the size of `box`. */
+  size?: { width: number; height: number };
+  /** Counter-clockwise rotation in page space; `box` is the rotated box. */
+  rotationDeg?: number;
+  /** Absolute page millimetres, `kind: 'path'` only. */
+  points?: { x: number; y: number }[];
+  /** Close the contour, `kind: 'path'` only. */
+  closed?: boolean;
   /** RGB 0..255; `null` or absent = no fill. */
   fill?: [number, number, number] | null;
   stroke?: [number, number, number] | null;
@@ -1060,5 +1073,71 @@ export declare function rgbToCmyk255(rgb: [number, number, number]): [number, nu
 export declare function buildShapeDocument(
   templateBytes: Uint8Array,
   shapes: ShapeSpec[],
-  options?: { document?: object },
+  options?: { templateDocuments?: Uint8Array[] },
 ): BuildResult;
+
+/** Axis-aligned extents of the local outline after a linear map, in mm. */
+export declare function rotatedExtents(
+  kind: 'rectangle' | 'ellipse',
+  width: number,
+  height: number,
+  linear: { xx: number; xy: number; yx: number; yy: number },
+): { minX: number; minY: number; maxX: number; maxY: number };
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Path payloads (`loda` geometry of type 3)
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface LodaPathPoint {
+  /** Page units (1/10 000 mm). */
+  x: number;
+  y: number;
+  flag: number;
+}
+
+export interface LodaParts {
+  sectionCount: number;
+  typeCode: number;
+  leading: Uint8Array;
+  sections: Uint8Array[];
+}
+
+/** Start of an open contour (`0x04`). */
+export declare const PATH_FLAG_MOVE: number;
+/** Start of a closed contour (`0x0c`). */
+export declare const PATH_FLAG_MOVE_CLOSED: number;
+/** Straight segment endpoint (`0x44`). */
+export declare const PATH_FLAG_LINE: number;
+/** Closing point, a copy of the first (`0x48`). */
+export declare const PATH_FLAG_CLOSE: number;
+/** Cubic control point (`0xc0`). */
+export declare const PATH_FLAG_CONTROL: number;
+/** Cubic segment endpoint (`0x94`). */
+export declare const PATH_FLAG_CURVE: number;
+/** Cubic endpoint that ends an open path (`0x84`). */
+export declare const PATH_FLAG_CURVE_END: number;
+
+/** Split a path `loda` payload into its directory, leading block and sections. */
+export declare function splitLoda(bytes: Uint8Array): LodaParts;
+/** Assemble a `loda` payload, recomputing the header and every offset. */
+export declare function joinLoda(parts: LodaParts): Uint8Array;
+/** Add contour markers to a point list and close it when asked. */
+export declare function polylinePoints(
+  points: { x: number; y: number; flag?: number }[],
+  closed: boolean,
+): LodaPathPoint[];
+/** Build a path `loda` from a template payload plus absolute page points. */
+export declare function buildPathLoda(
+  templateLoda: Uint8Array,
+  options: {
+    points: { x: number; y: number; flag?: number }[];
+    closed?: boolean;
+    appearance?: {
+      fill?: [number, number, number, number] | null;
+      outline?: {
+        color?: [number, number, number, number] | null;
+        widthRaw?: number | null;
+      };
+    };
+  },
+): Uint8Array;

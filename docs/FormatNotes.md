@@ -152,10 +152,24 @@ Grouped objects may use trailing-half tags `0A` / `0B` instead (`re13` ellipse/r
 
 - path: `u32 count` + points + flag bytes; `flag & 0xC0`:
   `00` move, `40` line, `80` curve knot, `C0` control (Camelot);
-  cubic = two controls + curve (`re16` → 3× `C` in SVG)
+  cubic = two controls + curve (`re16` → 3× `C` in SVG).
+  Verified flags: `04` open start, `0C` closed start, `44` line, `48` closing
+  duplicate of point 0, `C0` control, `94` curve end, `84` curve end of an open
+  path (`re02`, `re06`, `re16`, `re17`). Points are **absolute** page units.
 - ellipse: radii + micro-degree angles
-- rect primitive: scales + `0x0202` tags; corner radius `f64` (`re18` → `0.1`)
+- rect primitive: scales + `0x0202` tags; corner radius `f64` at tag + 44
+  (`re18` → `0.1`, a fraction of half the shorter side; `0` when sharp)
 - Group `bbox`/`trfd` must be read from the group's own `lgob` (not nested children).
+- **Write (Verified by re-reading):** a rotation is `xx=cos, xy=−sin, yx=sin,
+  yy=cos` plus `tx, ty` at the **origin of untransformed geometry**, which hangs
+  below that origin — `ty = bbox.y + height`, not `bbox.y`.
+- **Write (Verified by re-reading):** the directory holds `N + 1` offsets at
+  `directory_offset + i*4` (`directory_offset` = `u32 @ 8`, `20` on the corpus),
+  the last entry being the payload size. Shifting entries at `8 + i*4` instead
+  corrupts `directory_offset` / `first_section` / `type_code`.
+- **Write:** a path section is variable length, so changing the point count
+  means rebuilding `first_section`, the directory and `total_size`
+  (`splitLoda`/`joinLoda`).
 
 ### Text size (`stlt`) — Likely
 

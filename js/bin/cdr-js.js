@@ -27,7 +27,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import { CdrDocument, CdrArchive, buildShapeDocument } from '../src/index.js';
+import { CdrDocument, CdrArchive, buildShapeDocument, rotatedExtents } from '../src/index.js';
 import { collectIndirections, payloadOf } from '../src/indirection.js';
 import { decodeLoda, lodaSummary } from '../src/payload/loda.js';
 import { bitmapToPng, bitmapToPpm } from '../src/bitmap/bitmaps.js';
@@ -54,8 +54,9 @@ Rendering
 Building (experimental, writes nothing without -o)
 
   build <template.cdr>   new document from primitives in --shapes <file.json>
-                         or repeated --rect x,y,w,h[,r,g,b][,stroke=r,g,b][,sw=mm]
-                         and --ellipse ..., -o out.cdr
+                         or repeated --rect x,y,w,h[,r,g,b][,stroke=r,g,b][,sw=mm],
+                         --ellipse ... and --path "x1,y1 x2,y2 ...",
+                         -o out.cdr   (--path-template <cdr>, --rotate DEG)
 
 Editing (writes only with -o/--out or --in-place)
   translate <file>       --dx MM --dy MM
@@ -94,6 +95,8 @@ const COMMANDS = new Set([
 
 const VALUE_FLAGS = new Set([
   'out',
+  'path-template',
+  'rotate',
   'page',
   'master',
   'background',
@@ -112,6 +115,7 @@ const VALUE_FLAGS = new Set([
   'shapes',
   'rect',
   'ellipse',
+  'path',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -162,7 +166,7 @@ export function parseArgs(argv) {
         const value = inline ?? argv[i + 1];
         if (value === undefined) {
           errors.push(`--${name} requires a value`);
-        } else if (name === 'rect' || name === 'ellipse') {
+        } else if (name === 'rect' || name === 'ellipse' || name === 'path') {
           // Shape specs are repeatable: collect them into an array.
           const existing = flags[name];
           if (Array.isArray(existing)) existing.push(value);
@@ -292,9 +296,71 @@ function parseShapeSpec(raw, kind) {
       const width = Number(group.values[0]);
       if (!Number.isFinite(width) || width <= 0) fail(`--${flagName}: sw expects millimetres`);
       shape.strokeWidthMm = width;
+    } else if (group.key === 'rotate') {
+      const degrees = Number(group.values[0]);
+      if (!Number.isFinite(degrees)) fail(`--${flagName}: rotate expects degrees`);
+      shape.rotationDeg = degrees;
+    } else if (group.key === 'r') {
+      const radius = Number(group.values[0]);
+      if (!Number.isFinite(radius) || radius <= 0) fail(`--${flagName}: r expects millimetres`);
+      shape.cornerRadiusMm = radius;
+    } else if (group.key === 'size') {
+      const [width, height] = group.values
+        .flatMap((value) => value.split(/[;,\sx]+/))
+        .filter(Boolean)
+        .map(Number);
+      if (!Number.isFinite(width) || !Number.isFinite(height)) {
+        fail(`--${flagName}: size expects w,h millimetres`);
+      }
+      shape.size = { width, height };
     } else fail(`unknown shape option '${group.key}='`);
   }
+
+  // `rotate=25` on its own means "a w×h object turned by 25°": the size is the
+  // object's own, and the box grows to the rotated extents around the centre.
+  if (shape.rotationDeg !== undefined && shape.rotationDeg !== 0 && shape.size === undefined) {
+    shape.size = { width: shape.box.width, height: shape.box.height };
+    const angle = (shape.rotationDeg * Math.PI) / 180;
+    const linear = {
+      xx: Math.cos(angle),
+      xy: -Math.sin(angle),
+      yx: Math.sin(angle),
+      yy: Math.cos(angle),
+    };
+    const extents = rotatedExtents(kind, shape.size.width, shape.size.height, linear);
+    const width = extents.maxX - extents.minX;
+    const height = extents.maxY - extents.minY;
+    const centerX = shape.box.x + shape.box.width / 2;
+    const centerY = shape.box.y + shape.box.height / 2;
+    shape.box = { x: centerX - width / 2, y: centerY - height / 2, width, height };
+  }
   return shape;
+}
+
+/**
+ * Parse `--path "x1,y1 x2,y2 …"` (absolute page millimetres).
+ *
+ * @param {string} raw
+ * @returns {import('../src/model/build.js').ShapeSpec}
+ */
+function parsePathSpec(raw) {
+  const numbers = String(raw)
+    .split(/[\s;]+/)
+    .filter(Boolean)
+    .flatMap((pair) => pair.split(',').map(Number));
+  if (numbers.length < 4 || numbers.length % 2 !== 0 || numbers.some((value) => !Number.isFinite(value))) {
+    fail(`--path expects pairs of millimetres, e.g. "0,0 40,0 20,30" (got '${raw}')`);
+  }
+  /** @type {{x: number, y: number}[]} */
+  const points = [];
+  for (let i = 0; i < numbers.length; i += 2) points.push({ x: numbers[i], y: numbers[i + 1] });
+  return {
+    kind: 'path',
+    // Replaced with the real box by the writer.
+    box: { x: 0, y: 0, width: 1, height: 1 },
+    points,
+    closed: !String(raw).trim().startsWith('open:'),
+  };
 }
 
 /**
@@ -329,17 +395,39 @@ function runBuild(file, flags) {
   const listOf = (value) => (value === undefined ? [] : Array.isArray(value) ? value : [String(value)]);
   for (const value of listOf(flags.rect)) shapes.push(parseShapeSpec(value, 'rectangle'));
   for (const value of listOf(flags.ellipse)) shapes.push(parseShapeSpec(value, 'ellipse'));
+  for (const value of listOf(flags.path)) shapes.push(parsePathSpec(value));
+  if (flags.rotate !== undefined) {
+    const degrees = Number(flags.rotate);
+    if (!Number.isFinite(degrees)) {
+      process.stderr.write('cdr-js: --rotate expects degrees\n');
+      return 2;
+    }
+    // `--rotate` is a document-wide default; per-shape `rotate=` wins.
+    const unrotated = shapes.filter((shape) => shape.rotationDeg === undefined);
+    for (const shape of unrotated) shape.rotationDeg = degrees;
+  }
   if (shapes.length === 0) {
-    process.stderr.write('cdr-js: build needs --shapes <file.json> and/or --rect/--ellipse\n');
+    process.stderr.write(
+      'cdr-js: build needs --shapes <file.json> and/or --rect/--ellipse/--path\n',
+    );
     return 2;
   }
   if (typeof flags.out !== 'string') {
     process.stderr.write('cdr-js: refusing to write — pass -o/--out\n');
     return 2;
   }
+  /** @type {Uint8Array[]} */
+  const templateDocuments = [];
+  if (flags['path-template'] !== undefined) {
+    if (typeof flags['path-template'] !== 'string') {
+      process.stderr.write('cdr-js: --path-template expects a file\n');
+      return 2;
+    }
+    templateDocuments.push(readInput(flags['path-template']));
+  }
   let result;
   try {
-    result = buildShapeDocument(readInput(file), shapes);
+    result = buildShapeDocument(readInput(file), shapes, { templateDocuments });
   } catch (error) {
     process.stderr.write(`cdr-js: build failed: ${error instanceof Error ? error.message : error}\n`);
     return 1;

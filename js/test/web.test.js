@@ -23,6 +23,7 @@ import {
   formatBytes,
 } from '../../web/convert.js';
 import {
+  PATH_TEMPLATE,
   RASTER_TEMPLATES,
   VECTOR_TEMPLATE,
   buildRasterCdr,
@@ -30,7 +31,7 @@ import {
   fitBox,
   paintBitmaps,
 } from '../../web/svg-to-cdr.js';
-import { parseSvg, parseTransform } from '../../web/svg-parse.js';
+import { parsePathData, parseSvg, parseTransform } from '../../web/svg-parse.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -243,20 +244,80 @@ test('web: parseSvg() maps the SVG Y axis onto the CDR one', () => {
 
 test('web: parseSvg() reports what it cannot convert', () => {
   const parsed = parseSvg(
-    '<svg width="100" height="100"><path d="M0 0"/><polygon points="0,0 1,1"/><text>hi</text></svg>',
+    '<svg width="100" height="100"><image href="x.png"/><text>hi</text><use href="#a"/></svg>',
   );
   assert.equal(parsed.shapes.length, 0);
-  assert.deepEqual(parsed.skipped, { path: 1, polygon: 1, text: 1 });
+  assert.deepEqual(parsed.skipped, { image: 1, text: 1, use: 1 });
   assert.match(parsed.warnings.join(' '), /ни одной поддерживаемой фигуры/);
 });
 
-test('web: parseSvg() turns rotated shapes into their bounding box and says so', () => {
+test('web: parseSvg() keeps the rotation angle instead of a fake box', () => {
   const parsed = parseSvg(
     '<svg width="100mm" height="100mm"><rect x="10" y="10" width="30" height="20" transform="rotate(45 25 20)"/></svg>',
   );
   assert.equal(parsed.rotated, 1);
-  assert.equal(parsed.shapes[0].kind, 'ellipse');
-  assert.match(parsed.warnings[0], /повёрнут/);
+  const [shape] = parsed.shapes;
+  assert.equal(shape.kind, 'rectangle');
+  assert.equal(shape.rotationDeg, -45); // the page axis is flipped, so SVG turns the other way
+  // `size` is physical: 100 mm of viewport are fitted into 180 mm of page
+  assert.ok(Math.abs(shape.size.width / shape.size.height - 1.5) < 0.001);
+  assert.ok(shape.size.width < 30, 'millimetres, not user units');
+  assert.match(parsed.warnings[0], /поворот записан матрицей/);
+});
+
+test('web: parseSvg() keeps the corner radius of a rounded rect', () => {
+  const parsed = parseSvg('<svg width="100mm" height="100mm"><rect x="0" y="0" width="40" height="20" rx="5"/></svg>');
+  const [shape] = parsed.shapes;
+  // rx = 5 of a 20-unit side, so the radius is a quarter of the height.
+  assert.ok(Math.abs(shape.cornerRadiusMm / shape.size.height - 0.25) < 1e-3);
+  assert.match(parsed.warnings.join(' '), /скруглённые углы/);
+});
+
+test('web: parsePathData() reads the commands exported SVG uses', () => {
+  const polygon = parsePathData('M 0 0 L 10 0 L 10 10 Z');
+  assert.equal(polygon.length, 1);
+  assert.equal(polygon[0].closed, true);
+  assert.deepEqual(polygon[0].points, [
+    [0, 0],
+    [10, 0],
+    [10, 10],
+  ]);
+
+  const relative = parsePathData('m 10 10 h 20 v 20 h -20 z');
+  assert.deepEqual(relative[0].points.at(-1), [10, 30]);
+
+  const curve = parsePathData('M 0 0 C 0 10 10 10 10 0');
+  assert.ok(curve[0].points.length > 3, 'a cubic is flattened');
+
+  const arc = parsePathData('M 0 0 A 10 10 0 0 1 20 0');
+  const end = arc[0].points.at(-1);
+  assert.ok(Math.abs(end[0] - 20) < 0.01 && Math.abs(end[1]) < 0.01);
+});
+
+test('web: parseSvg() turns paths, polygons and lines into path objects', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm">
+      <path d="M 10 10 L 40 10 L 25 40 Z" fill="#ff0000"/>
+      <polygon points="50,10 90,10 70,40"/>
+      <line x1="10" y1="60" x2="90" y2="60" stroke="#000000" stroke-width="2"/>
+    </svg>`,
+  );
+  assert.deepEqual(parsed.skipped, {});
+  assert.equal(parsed.shapes.length, 3);
+  assert.deepEqual(
+    parsed.shapes.map((shape) => [shape.kind, shape.closed]),
+    [
+      ['path', true],
+      ['path', true],
+      ['path', false],
+    ],
+  );
+  const triangle = parsed.shapes[0];
+  assert.equal(triangle.points.length, 3);
+  // A 100 mm page fitted into 180 mm: 30 user units come out as 14.3 mm.
+  assert.ok(Math.abs(triangle.box.width / triangle.box.height - 30 / 30) < 0.01);
+  // A horizontal line keeps a zero-height box, exactly like Corel's own line.
+  assert.equal(parsed.shapes[2].box.height, 0);
 });
 
 test('web: parseTransform() composes matrix/translate/scale/rotate', () => {
@@ -301,14 +362,72 @@ test('web: buildVectorCdr() produces real CDR objects from SVG', () => {
 
 test('web: buildVectorCdr() reports skipped elements and refuses empty SVG', () => {
   const template = file(path.basename(VECTOR_TEMPLATE.path));
-  const mixed = `<svg width="100" height="100"><rect width="40" height="40"/><path d="M0 0"/></svg>`;
+  const mixed = `<svg width="100" height="100"><rect width="40" height="40"/><text>x</text></svg>`;
   const result = buildVectorCdr(template, mixed);
-  assert.deepEqual(result.skipped, { path: 1 });
+  assert.deepEqual(result.skipped, { text: 1 });
   assert.equal(result.placed.length, 1);
 
   assert.throws(
     () => buildVectorCdr(template, '<svg width="10" height="10"><text>x</text></svg>'),
     /нет поддерживаемых фигур.*text/,
+  );
+});
+
+test('web: buildVectorCdr() writes rotated objects as real matrices', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+    <rect x="60" y="80" width="60" height="30" fill="#dd2222" transform="rotate(30 90 95)"/>
+  </svg>`;
+  const pageMm = { width: 210, height: 297 };
+  const parsed = parseSvg(svg, { pageMm, marginMm: 15 });
+  const shape = parsed.shapes[0];
+  assert.equal(shape.rotationDeg, -30);
+
+  const result = buildVectorCdr(template, svg, { pageMm, marginMm: 15 });
+  const doc = CdrDocument.open(result.bytes);
+  const object = [...doc.objects()].find((item) => item.bbox);
+  const matrix = object.transform.matrix;
+  const angle = (shape.rotationDeg * Math.PI) / 180; // already in page space
+  assert.ok(Math.abs(matrix.xx - Math.cos(angle)) < 1e-6, 'the rotation survives');
+  assert.ok(Math.abs(matrix.yx - Math.sin(angle)) < 1e-6, 'the rotation survives');
+  assert.ok(Math.abs(Math.hypot(matrix.xx, matrix.yx) - 1) < 1e-6, 'pure rotation, no scale');
+  // The stored box is the box of the rotated rectangle, and it agrees with
+  // what the SVG parser measured before writing.
+  const placedBox = result.placed[0].boxMm;
+  assert.ok(Math.abs(placedBox.height - shape.box.height) < 0.05, 'rotated box height');
+  assert.ok(Math.abs(placedBox.width - shape.box.width) < 0.05, 'rotated box width');
+});
+
+test('web: buildVectorCdr() writes paths and polygons from the path template', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const pathTemplate = file(path.basename(PATH_TEMPLATE.path));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+    <path d="M 20 20 L 80 20 L 50 70 Z" fill="#2040c0"/>
+    <polyline points="100,20 160,40 100,70" fill="none" stroke="#000000" stroke-width="2"/>
+    <path d="M 20 120 C 40 90 80 150 120 120" fill="none" stroke="#c02020"/>
+  </svg>`;
+  const result = buildVectorCdr(template, svg, { pathTemplateBytes: pathTemplate });
+  assert.equal(result.placed.length, 3);
+  assert.ok(result.placed.every((item) => item.kind === 'path'));
+
+  const doc = CdrDocument.open(result.bytes);
+  const objects = [...doc.objects()].filter((item) => item.bbox);
+  assert.equal(objects.length, 3);
+  const [triangle, polyline, curve] = objects;
+  assert.equal(triangle.loda.geometry.closed, true);
+  // A closed contour repeats its first point, exactly like Corel's own paths.
+  assert.equal(triangle.loda.geometry.points.length, 4);
+  assert.equal(polyline.loda.geometry.closed, false);
+  assert.ok(curve.loda.geometry.points.length > 4, 'the curve is flattened into a polyline');
+  assert.ok(curve.stroke.widthMm > 0, 'the stroke width is written');
+  assert.equal(triangle.fill.space, 'cmyk');
+});
+
+test('web: buildVectorCdr() asks for the path template explicitly', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  assert.throws(
+    () => buildVectorCdr(template, '<svg width="100" height="100"><path d="M0 0 L 10 10 Z"/></svg>'),
+    /pathTemplateBytes/,
   );
 });
 

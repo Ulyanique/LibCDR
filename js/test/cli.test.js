@@ -253,3 +253,52 @@ test('cli: build accepts a shapes JSON file and validates its input', () => {
   assert.equal(badColour.status, 1);
   assert.match(badColour.stderr, /colour expects three/);
 });
+
+test('cli: build writes paths, rotation and rounded corners', () => {
+  const out = path.join(tmp, 'advanced.cdr');
+  const result = runRaw([
+    'build',
+    sample('re10_two_shapes.cdr'),
+    '--rect',
+    '-80,40,60,40,47,91,234,rotate=25',
+    '--ellipse',
+    '10,40,40,40,230,60,40',
+    '--path',
+    '-70,-90 10,-100 -20,-30',
+    '--path-template',
+    sample('re17_polyline_3pts.cdr'),
+    '-o',
+    out,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /3 object\(s\)/);
+  assert.match(result.stderr, /rectangle: 71\.\d+ × 61\.\d+ mm/);
+
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(out)));
+  const objects = [...doc.objects()].filter((object) => object.bbox);
+  assert.equal(objects.length, 3);
+
+  // The rectangle carries a real rotation matrix.
+  const matrix = objects[0].transform.matrix;
+  assert.ok(Math.abs(matrix.xx - Math.cos((25 * Math.PI) / 180)) < 1e-6);
+  assert.ok(Math.abs(matrix.yx - Math.sin((25 * Math.PI) / 180)) < 1e-6);
+
+  // The path is a closed triangle with four stored points.
+  const triangle = objects[2];
+  assert.equal(triangle.geometry.type, 'path');
+  assert.equal(triangle.loda.geometry.closed, true);
+  assert.equal(triangle.loda.geometry.points.length, 4);
+
+  assert.equal(run(['roundtrip', out]).includes('round-trip OK'), true);
+
+  // Bad path data is rejected before anything is written.
+  const badPath = path.join(tmp, 'bad-path.cdr');
+  const bad = runRaw(['build', sample('re10_two_shapes.cdr'), '--path', '1,2,3', '-o', badPath]);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--path expects pairs/);
+
+  // A path without a path template fails with a clear message.
+  const noTemplate = runRaw(['build', sample('re10_two_shapes.cdr'), '--path', '0,0 10,0 5,8', '-o', badPath]);
+  assert.equal(noTemplate.status, 1);
+  assert.match(noTemplate.stderr, /no path object/);
+});

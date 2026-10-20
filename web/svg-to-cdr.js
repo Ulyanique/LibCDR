@@ -45,6 +45,16 @@ export const VECTOR_TEMPLATE = Object.freeze({
   note: 're10: прямоугольник + эллипс с inline-заливками',
 });
 
+/**
+ * Template with a free-form polyline. Path payloads are rebuilt from it: the
+ * geometry section is regenerated, so the point count is not fixed.
+ */
+export const PATH_TEMPLATE = Object.freeze({
+  path: '/samples/re17_polyline_3pts.cdr',
+  label: 'Шаблон контуров',
+  note: 're17: полилиния из трёх точек',
+});
+
 /** @type {Record<string, RasterTemplate>} */
 export const RASTER_TEMPLATES = Object.freeze({
   draft: {
@@ -271,13 +281,17 @@ export function buildRasterCdr(templateBytes, options) {
 /**
  * Build a **vector** CDR from an SVG document.
  *
- * Only the primitives the writer understands are converted (`rect`, `circle`,
- * `ellipse`); the caller gets the skipped element histogram so the UI can say
- * what was left out instead of pretending the export is complete.
+ * Rectangles, circles, ellipses, paths, polygons, polylines and lines become
+ * real Corel objects (with fill, stroke, rotation and corner radius). Anything
+ * else is counted in `skipped`, so the UI can say what was left out instead of
+ * pretending the export is complete.
  *
  * @param {Uint8Array} templateBytes document with rect + ellipse templates
  * @param {string} svgText
- * @param {{pageMm?: {width: number, height: number}, marginMm?: number, maxShapes?: number}} [options]
+ * @param {{pageMm?: {width: number, height: number}, marginMm?: number, maxShapes?: number,
+ *   pathTemplateBytes?: Uint8Array}} [options]
+ *   `pathTemplateBytes` is required as soon as the SVG contains paths; it is a
+ *   Corel document with a free-form contour (see {@link PATH_TEMPLATE}).
  * @returns {VectorCdrResult}
  */
 export function buildVectorCdr(templateBytes, svgText, options = {}) {
@@ -295,13 +309,33 @@ export function buildVectorCdr(templateBytes, svgText, options = {}) {
       `в SVG нет поддерживаемых фигур${reasons ? ` (пропущено: ${reasons})` : ''}; используйте растровый режим`,
     );
   }
-  const result = buildShapeDocument(templateBytes, parsed.shapes);
+  const needsPath = parsed.shapes.some((shape) => shape.kind === 'path');
+  if (needsPath && !options.pathTemplateBytes) {
+    throw new Error('для контуров нужен шаблонный CDR с полилинией (pathTemplateBytes)');
+  }
+  const result = buildShapeDocument(templateBytes, parsed.shapes, {
+    templateDocuments: options.pathTemplateBytes ? [options.pathTemplateBytes] : [],
+  });
   return {
     bytes: result.bytes,
     placed: result.placed.map((item) => ({ kind: item.kind, boxMm: item.boxMm })),
     skipped: parsed.skipped,
-    warnings: [...parsed.warnings, ...result.warnings],
+    warnings: [...parsed.warnings, ...result.warnings.map(localizeWarning)],
   };
+}
+
+
+/**
+ * The writer speaks English (it is part of the library); the page speaks
+ * Russian. Only warnings the page can show are translated.
+ *
+ * @param {string} warning
+ * @returns {string}
+ */
+function localizeWarning(warning) {
+  const template = /^(\w+) template taken from a separate document$/.exec(warning);
+  if (template) return `шаблон для ${template[1]} взят из отдельного документа`;
+  return warning;
 }
 
 /**

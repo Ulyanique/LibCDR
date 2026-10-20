@@ -90,9 +90,9 @@ Full command reference: [`docs/JS-LIBRARY.md` §7](../docs/JS-LIBRARY.md).
 
 ## Building documents
 
-`buildShapeDocument(template, shapes)` writes rectangles and ellipses by cloning
-objects that CorelDRAW itself produced, patching verified fields and rebuilding
-`root.dat`:
+`buildShapeDocument(template, shapes)` writes rectangles, ellipses and paths by
+cloning objects that CorelDRAW itself produced, patching verified fields and
+rebuilding `root.dat`:
 
 ```js
 import { buildShapeDocument } from '@libcdr/cdr';
@@ -100,8 +100,16 @@ import { buildShapeDocument } from '@libcdr/cdr';
 const { bytes } = buildShapeDocument(readFileSync('template.cdr'), [
   { kind: 'rectangle', box: { x: -80, y: 40, width: 60, height: 40 }, fill: [47, 91, 234] },
   { kind: 'ellipse', box: { x: 10, y: 40, width: 40, height: 40 }, fill: [230, 60, 40] },
-]);
+  { kind: 'rectangle', box: { x: 20, y: -60, width: 66.96, height: 55.98 },
+    size: { width: 60, height: 40 }, rotationDeg: 30, fill: [0, 160, 90] },
+  { kind: 'path', box: { x: 0, y: 0, width: 1, height: 1 }, closed: true,
+    points: [{ x: -70, y: -90 }, { x: 10, y: -100 }, { x: -20, y: -30 }] },
+], { templateDocuments: [readFileSync('path-template.cdr')] });
 ```
+
+Rotation becomes a real object matrix (not an axis-aligned approximation), the
+rectangle corner radius is written into its `f64` slot, and paths get their
+geometry section rebuilt by `loda-path.js` — the point count is free.
 
 Experimental: payloads and the document are re-parsed and self-checked, but the
 result has not been opened in CorelDRAW. See `docs/JS-LIBRARY.md` §14.
@@ -132,7 +140,7 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ## Tests
 
 ```bash
-npm test              # 344 tests
+npm test              # 359 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```

@@ -44,6 +44,7 @@ import {
   patchLodaGeometry,
   rewriteLodaJson,
 } from '../payload/loda-write.js';
+import { buildPathLoda } from '../payload/loda-path.js';
 
 /** Page units per millimetre (verified across the corpus). */
 export const UNITS_PER_MM_BUILD = 10_000;
@@ -52,7 +53,7 @@ export const UNITS_PER_MM_BUILD = 10_000;
  * A primitive to place on the page.
  *
  * @typedef {object} ShapeSpec
- * @property {'rectangle'|'ellipse'} kind
+ * @property {'rectangle'|'ellipse'|'path'} kind
  * @property {{x: number, y: number, width: number, height: number}} box
  *   millimetres; `y` is the **bottom** edge in page coordinates, the same Y-up
  *   convention the document graph uses
@@ -60,6 +61,12 @@ export const UNITS_PER_MM_BUILD = 10_000;
  * @property {[number, number, number]|null} [stroke] RGB 0..255
  * @property {number} [strokeWidthMm]
  * @property {number} [cornerRadiusMm] rectangles only
+ * @property {number} [rotationDeg] counter-clockwise rotation in page space;
+ *   `box` stays the axis-aligned box of the **rotated** shape
+ * @property {{width: number, height: number}} [size] untransformed size in mm,
+ *   defaults to the size of `box`; needed when `rotationDeg` is set
+ * @property {{x: number, y: number}[]} [points] absolute page mm, `kind: 'path'`
+ * @property {boolean} [closed] path only
  */
 
 /**
@@ -97,6 +104,63 @@ export function rgbToCmyk255(rgb) {
  */
 function raw(mm) {
   return Math.round(mm * UNITS_PER_MM_BUILD);
+}
+
+/**
+ * Drop floating-point noise so a 90° rotation stores exact zeros.
+ *
+ * @param {number} value
+ * @returns {number}
+ */
+function clean(value) {
+  return Math.abs(value) < 1e-12 ? 0 : value;
+}
+
+/**
+ * Axis-aligned extents of the **local** template outline after a linear map.
+ *
+ * The cloned geometry sits below its origin (`x ∈ [0, w]`, `y ∈ [-h, 0]`), so
+ * the identity map yields `minY = -h`. For an ellipse the extents are computed
+ * analytically (`√((a·rx)² + (c·ry)²)`), because rotating the bounding rectangle
+ * would overstate the drawn ellipse.
+ *
+ * @param {'rectangle'|'ellipse'} kind
+ * @param {number} width mm
+ * @param {number} height mm
+ * @param {{xx: number, xy: number, yx: number, yy: number}} linear
+ * @returns {{minX: number, minY: number, maxX: number, maxY: number}} millimetres
+ */
+export function rotatedExtents(kind, width, height, linear) {
+  if (kind === 'ellipse') {
+    const rx = width / 2;
+    const ry = height / 2;
+    const cx = width / 2;
+    const cy = -height / 2;
+    const centerX = linear.xx * cx + linear.xy * cy;
+    const centerY = linear.yx * cx + linear.yy * cy;
+    const halfX = Math.hypot(linear.xx * rx, linear.xy * ry);
+    const halfY = Math.hypot(linear.yx * rx, linear.yy * ry);
+    return {
+      minX: centerX - halfX,
+      maxX: centerX + halfX,
+      minY: centerY - halfY,
+      maxY: centerY + halfY,
+    };
+  }
+  const corners = [
+    [0, 0],
+    [width, 0],
+    [width, -height],
+    [0, -height],
+  ];
+  const xs = corners.map(([x, y]) => linear.xx * x + linear.xy * y);
+  const ys = corners.map(([x, y]) => linear.yx * x + linear.yy * y);
+  return {
+    minX: Math.min(...xs),
+    maxX: Math.max(...xs),
+    minY: Math.min(...ys),
+    maxY: Math.max(...ys),
+  };
 }
 
 /**
@@ -196,11 +260,13 @@ function guidBytes(seed) {
  * @param {Uint8Array} templateBytes a Corel-authored document that already has
  *   rectangle and/or ellipse objects with inline colours
  * @param {ShapeSpec[]} shapes
- * @param {{document?: object}} [options] unused, reserved
+ * @param {{templateDocuments?: Uint8Array[]}} [options]
+ *   `templateDocuments` supplies extra source documents whose objects can be
+ *   cloned too — a document with path (polyline) objects is needed for
+ *   `kind: 'path'`.
  * @returns {BuildResult}
  */
 export function buildShapeDocument(templateBytes, shapes, options = {}) {
-  void options;
   if (!Array.isArray(shapes) || shapes.length === 0) {
     throw new EditError('buildShapeDocument needs at least one shape');
   }
@@ -208,6 +274,9 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
   const archive = doc.archive;
   const riff = archive.riff();
   const rootNode = toRiffNode(riff.root, riff.bytes);
+
+  /** @type {string[]} */
+  const warnings = [];
 
   const pages = findNodes(rootNode, 'page');
   if (pages.length === 0) throw new EditError('template has no LIST page');
@@ -225,44 +294,75 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
   }
   if (!layer) throw new EditError('template page has no layer with objects');
 
-  // Collect the template objects (rect / ellipse) with real inline colours.
-  /** @type {Map<string, {node: import('../riff-writer.js').RiffNode, streamId: number, loda: Uint8Array, ftil: Uint8Array|null, trfd: Uint8Array, obbxSize: number, flgs: Uint8Array}>} */
+  // Collect the template objects (rect / ellipse / path) with real inline
+  // colours. The main template supplies geometry templates; extra documents
+  // (see `options.templateDocuments`) supply kinds the main one lacks.
+  /** @typedef {{name: string, streamId: number, loda: Uint8Array, ftil: Uint8Array|null, trfd: Uint8Array, obbxSize: number, flgs: Uint8Array}} Clonable */
+  /** @type {Map<string, Clonable>} */
   const templates = new Map();
-  for (const obj of findNodes(rootNode, 'obj')) {
-    const lgob = findNodes(obj, 'lgob')[0];
-    const lodaNode = lgob && childWithId(lgob, 'loda');
-    if (!lodaNode?.payload) continue;
-    const record = descriptorOf(lodaNode.payload);
-    const stream = archive.streamByBasename(archive.dataFileList[record.streamId]);
-    if (!stream) continue;
-    const payload = stream.subarray(record.offset, record.offset + record.size);
-    const decoded = decodeLoda(payload);
-    const kind = decoded.objectKind;
-    if (kind !== 'rectangle' && kind !== 'ellipse') continue;
-    if (!templates.has(kind) && decoded.inlineJson?.fill?.primaryColor) {
-      const trfl = findNodes(lgob, 'trfl')[0];
-      const trfdNode = trfl && childWithId(trfl, 'trfd');
-      const ftilNode = childWithId(lgob, 'ftil');
-      /** @param {import('../riff-writer.js').RiffNode|undefined} node */
-      const readPayload = (node) => {
-        if (!node?.payload) return null;
-        const desc = descriptorOf(node.payload);
-        const source = archive.streamByBasename(archive.dataFileList[desc.streamId]);
-        if (!source) return null;
-        return source.subarray(desc.offset, desc.offset + desc.size);
-      };
-      const obbxNode = childWithId(obj, 'obbx');
-      const flgsNode = childWithId(obj, 'flgs');
-      if (!trfdNode?.payload) continue;
-      templates.set(kind, {
-        node: obj,
-        streamId: record.streamId,
-        loda: Uint8Array.from(payload),
-        ftil: readPayload(ftilNode),
-        trfd: /** @type {Uint8Array} */ (readPayload(trfdNode)),
-        obbxSize: obbxNode?.payload ? descriptorOf(obbxNode.payload).size : 32,
-        flgs: flgsNode?.payload ? Uint8Array.from(flgsNode.payload) : new Uint8Array(16),
-      });
+  /** @type {Map<string, number>} stream id in the *target* archive, per kind */
+  const sourceStreams = new Map();
+
+  /**
+   * @param {import('../riff-writer.js').RiffNode} node
+   * @param {import('../container/zcf.js').CdrArchive} sourceArchive
+   * @param {Map<string, Clonable>} into
+   * @returns {void}
+   */
+  const collect = (node, sourceArchive, into) => {
+    for (const obj of findNodes(node, 'obj')) {
+      const lgob = findNodes(obj, 'lgob')[0];
+      const lodaNode = lgob && childWithId(lgob, 'loda');
+      if (!lodaNode?.payload) continue;
+      const record = descriptorOf(lodaNode.payload);
+      const stream = sourceArchive.streamByBasename(sourceArchive.dataFileList[record.streamId]);
+      if (!stream) continue;
+      const payload = stream.subarray(record.offset, record.offset + record.size);
+      const decoded = decodeLoda(payload);
+      const kind = decoded.objectKind;
+      if (kind !== 'rectangle' && kind !== 'ellipse' && kind !== 'path') continue;
+      if (!into.has(kind) && decoded.inlineJson?.fill?.primaryColor) {
+        const trfl = findNodes(lgob, 'trfl')[0];
+        const trfdNode = trfl && childWithId(trfl, 'trfd');
+        const ftilNode = childWithId(lgob, 'ftil');
+        /** @param {import('../riff-writer.js').RiffNode|undefined} owner */
+        const readPayload = (owner) => {
+          if (!owner?.payload) return null;
+          const desc = descriptorOf(owner.payload);
+          const source = sourceArchive.streamByBasename(sourceArchive.dataFileList[desc.streamId]);
+          if (!source) return null;
+          return source.subarray(desc.offset, desc.offset + desc.size);
+        };
+        const obbxNode = childWithId(obj, 'obbx');
+        const flgsNode = childWithId(obj, 'flgs');
+        if (!trfdNode?.payload) continue;
+        into.set(kind, {
+          name: kind,
+          streamId: record.streamId,
+          loda: Uint8Array.from(payload),
+          ftil: readPayload(ftilNode),
+          trfd: /** @type {Uint8Array} */ (readPayload(trfdNode)),
+          obbxSize: obbxNode?.payload ? descriptorOf(obbxNode.payload).size : 32,
+          flgs: flgsNode?.payload ? Uint8Array.from(flgsNode.payload) : new Uint8Array(16),
+        });
+      }
+    }
+  };
+
+  collect(rootNode, archive, templates);
+  for (const [kind, template] of templates) sourceStreams.set(kind, template.streamId);
+
+  for (const extra of options.templateDocuments ?? []) {
+    const extraDoc = CdrDocument.open(extra);
+    const extraRiff = extraDoc.archive.riff();
+    const extraRoot = toRiffNode(extraRiff.root, extraRiff.bytes);
+    /** @type {Map<string, Clonable>} */
+    const extraTemplates = new Map();
+    collect(extraRoot, extraDoc.archive, extraTemplates);
+    for (const [kind, template] of extraTemplates) {
+      if (templates.has(kind)) continue;
+      templates.set(kind, template);
+      warnings.push(`${kind} template taken from a separate document`);
     }
   }
 
@@ -273,8 +373,10 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
     }
   }
 
-  // The stream that will receive every new payload.
-  const targetStreamId = [...templates.values()][0].streamId;
+  // The stream that will receive every new payload (always from the main
+  // template, so its descriptor ids stay valid for this archive).
+  const mainKind = [...templates.keys()].find((kind) => sourceStreams.has(kind)) ?? [...templates.keys()][0];
+  const targetStreamId = templates.get(mainKind).streamId;
   const streamPath = `content/data/${archive.dataFileList[targetStreamId]}`;
   const baseStream = archive.streamByPath(streamPath);
   if (!baseStream) throw new EditError(`template stream ${streamPath} is missing`);
@@ -293,7 +395,6 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
     return form !== 'obj' && form !== 'grp';
   });
 
-  const warnings = [];
   /** @type {BuildResult['placed']} */
   const placed = [];
   let nextUsdn = 1;
@@ -316,17 +417,7 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
   for (const shape of shapes) {
     const template = templates.get(shape.kind);
     if (!template) throw new EditError(`no template for ${shape.kind}`);
-    const widthRaw = raw(shape.box.width);
-    const heightRaw = raw(shape.box.height);
-    if (widthRaw <= 0 || heightRaw <= 0) {
-      throw new EditError(`zero-sized ${shape.kind} (${shape.box.width} × ${shape.box.height} mm)`);
-    }
 
-    let loda = patchLodaGeometry(template.loda, {
-      kind: shape.kind,
-      width: widthRaw,
-      height: heightRaw,
-    });
     const fillCmyk = shape.fill ? rgbToCmyk255(shape.fill) : null;
     const strokeCmyk = shape.stroke ? rgbToCmyk255(shape.stroke) : null;
     const widthRawMm = shape.strokeWidthMm
@@ -334,25 +425,90 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
       : shape.stroke
         ? 1764
         : 0;
-    loda = rewriteLodaJson(loda, (text) =>
-      applyAppearance(text, {
-        fill: fillCmyk,
-        outline: {
-          color: strokeCmyk,
-          widthRaw: widthRawMm,
-        },
-      }),
-    );
-    assertConsistent(template.loda, loda, {
-      kind: shape.kind,
-      width: widthRaw,
-      height: heightRaw,
-    });
+    const appearance = {
+      fill: fillCmyk,
+      outline: { color: strokeCmyk, widthRaw: widthRawMm },
+    };
 
-    const x0 = raw(shape.box.x);
-    const y0 = raw(shape.box.y);
-    const x1 = x0 + widthRaw;
-    const y1 = y0 + heightRaw;
+    /** @type {Uint8Array} */
+    let loda;
+    /** @type {{x: number, y: number, width: number, height: number}} */
+    let box = shape.box;
+    /** @type {{xx: number, xy: number, yx: number, yy: number, tx: number, ty: number}} */
+    let matrix;
+
+    if (shape.kind === 'path') {
+      const points = (shape.points ?? []).map((point) => ({
+        x: raw(point.x),
+        y: raw(point.y),
+      }));
+      if (points.length < 2) throw new EditError('a path shape needs at least two points');
+      const xs = points.map((point) => point.x);
+      const ys = points.map((point) => point.y);
+      const minX = Math.min(...xs);
+      const minY = Math.min(...ys);
+      const maxX = Math.max(...xs);
+      const maxY = Math.max(...ys);
+      if (maxX === minX && maxY === minY) {
+        throw new EditError('a path shape needs a non-zero extent');
+      }
+      box = {
+        x: minX / UNITS_PER_MM_BUILD,
+        y: minY / UNITS_PER_MM_BUILD,
+        width: (maxX - minX) / UNITS_PER_MM_BUILD,
+        height: (maxY - minY) / UNITS_PER_MM_BUILD,
+      };
+      loda = buildPathLoda(template.loda, {
+        points,
+        closed: Boolean(shape.closed),
+        appearance,
+      });
+      // Path points are absolute page coordinates; the matrix stays identity.
+      matrix = { xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 };
+    } else {
+      const size = shape.size ?? { width: shape.box.width, height: shape.box.height };
+      const widthRaw = raw(size.width);
+      const heightRaw = raw(size.height);
+      if (widthRaw <= 0 || heightRaw <= 0) {
+        throw new EditError(`zero-sized ${shape.kind} (${size.width} × ${size.height} mm)`);
+      }
+      // Corner radius is stored as a fraction of half the shorter side.
+      const cornerRadius =
+        shape.kind === 'rectangle' && shape.cornerRadiusMm
+          ? Math.min(1, (2 * shape.cornerRadiusMm) / Math.min(size.width, size.height))
+          : 0;
+      loda = patchLodaGeometry(template.loda, {
+        kind: shape.kind,
+        width: widthRaw,
+        height: heightRaw,
+        cornerRadius,
+      });
+      loda = rewriteLodaJson(loda, (text) => applyAppearance(text, appearance));
+      assertConsistent(template.loda, loda, {
+        kind: shape.kind,
+        width: widthRaw,
+        height: heightRaw,
+      });
+
+      // The cloned geometry hangs *below* its own origin (rect y in [-h, 0],
+      // ellipse likewise). Rotate it in page space, then shift the rotated
+      // outline so its axis-aligned box is the requested one.
+      const angle = ((shape.rotationDeg ?? 0) * Math.PI) / 180;
+      const cos = clean(Math.cos(angle));
+      const sin = clean(Math.sin(angle));
+      const linear = { xx: cos, xy: -sin, yx: sin, yy: cos };
+      const extents = rotatedExtents(shape.kind, size.width, size.height, linear);
+      matrix = {
+        ...linear,
+        tx: raw(box.x) - Math.round(extents.minX * UNITS_PER_MM_BUILD),
+        ty: raw(box.y) - Math.round(extents.minY * UNITS_PER_MM_BUILD),
+      };
+    }
+
+    const x0 = raw(box.x);
+    const y0 = raw(box.y);
+    const x1 = raw(box.x + box.width);
+    const y1 = raw(box.y + box.height);
 
     const bbox = new Uint8Array(16);
     const bboxView = new DataView(bbox.buffer);
@@ -366,12 +522,12 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
 
     const trfd = Uint8Array.from(template.trfd);
     const trfdView = new DataView(trfd.buffer);
-    trfdView.setFloat64(0x28, 1, true); // xx
-    trfdView.setFloat64(0x30, 0, true); // xy
-    trfdView.setFloat64(0x38, x0, true); // tx
-    trfdView.setFloat64(0x40, 0, true); // yx
-    trfdView.setFloat64(0x48, 1, true); // yy
-    trfdView.setFloat64(0x50, y0, true); // ty
+    trfdView.setFloat64(0x28, matrix.xx, true);
+    trfdView.setFloat64(0x30, matrix.xy, true);
+    trfdView.setFloat64(0x38, matrix.tx, true);
+    trfdView.setFloat64(0x40, matrix.yx, true);
+    trfdView.setFloat64(0x48, matrix.yy, true);
+    trfdView.setFloat64(0x50, matrix.ty, true);
 
     const lgobChildren = [
       appendPayload('loda', loda),
@@ -400,7 +556,7 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
     layer.children.push(object);
     placed.push({
       kind: shape.kind,
-      boxMm: shape.box,
+      boxMm: box,
       streamId: targetStreamId,
       offset: cursor,
       size: loda.length,
@@ -440,6 +596,34 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
       throw new EditError(
         `self-check failed for object ${index}: ${JSON.stringify(object.bbox)} != ${JSON.stringify(expected)}`,
       );
+    }
+
+    // The `bbox` chunk is metadata: it can say the right thing while the
+    // geometry sits elsewhere. Map the local outline through the written
+    // `trfd` matrix and compare *that* with the requested box.
+    const matrix = object.transform?.matrix;
+    const drawn = matrix ? object.aabbWithMatrix(matrix) : null;
+    if (drawn) {
+      const drawnBox = {
+        x: drawn.x1 / UNITS_PER_MM_BUILD,
+        y: drawn.y1 / UNITS_PER_MM_BUILD,
+        width: (drawn.x2 - drawn.x1) / UNITS_PER_MM_BUILD,
+        height: (drawn.y2 - drawn.y1) / UNITS_PER_MM_BUILD,
+      };
+      // A sampled ellipse outline sits a hair inside its true extents, so the
+      // tolerance grows with the shape; a misplaced object is off by whole
+      // millimetres and is still caught.
+      const tolerance = Math.max(0.05, 0.002 * Math.max(expected.width, expected.height));
+      const drawnOk =
+        Math.abs(drawnBox.x - expected.x) < tolerance &&
+        Math.abs(drawnBox.y - expected.y) < tolerance &&
+        Math.abs(drawnBox.width - expected.width) < tolerance &&
+        Math.abs(drawnBox.height - expected.height) < tolerance;
+      if (!drawnOk) {
+        throw new EditError(
+          `self-check failed for object ${index}: drawn geometry is at ${JSON.stringify(drawnBox)}, expected ${JSON.stringify(expected)}`,
+        );
+      }
     }
   }
 

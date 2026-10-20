@@ -143,7 +143,7 @@ ZIP → RIFF → indirection → payloads → document graph — with a lossless
 editing API and a CLI:
 
 ```bash
-cd js && npm test                     # 344 tests, 51/51 samples round-trip
+cd js && npm test                     # 359 tests, 51/51 samples round-trip
 node js/bin/cdr-js.js info samples/re02_rect.cdr
 node js/bin/cdr-js.js objects samples/re13_group.cdr
 node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
@@ -166,13 +166,14 @@ node web/server.js        # http://0.0.0.0:4173
 
 - **CDR → SVG** — real vector export: pages, layers, shapes, text, fills and
   embedded rasters, with SVG/JSON download.
-- **SVG → CDR — experimental, two strategies.** `rect`/`circle`/`ellipse` become
-  real Corel objects (`buildShapeDocument`: cloned template objects with patched
-  geometry, colours and placement). Anything the writer cannot express is
-  reported instead of dropped. A raster mode embeds the whole SVG as one picture
-  in `Bitmaps.dat` when fidelity matters more than editability. Both paths
-  re-parse their own output before offering the download; neither has been
-  opened in CorelDRAW itself.
+- **SVG → CDR — experimental, two strategies.** `rect` (with `rx`), `circle`,
+  `ellipse`, `path`, `polygon`, `polyline` and `line` become real Corel objects
+  (`buildShapeDocument`: cloned template objects with patched geometry, colours
+  and placement; rotation is written as an object matrix, curves are flattened).
+  Anything the writer cannot express is reported instead of dropped. A raster
+  mode embeds the whole SVG as one picture in `Bitmaps.dat` when fidelity
+  matters more than editability. Both paths re-parse their own output before
+  offering the download; neither has been opened in CorelDRAW itself.
 - The page also documents the library API and the container/RIFf layout.
 
 See [`web/README.md`](web/README.md) for the details and the known limits.

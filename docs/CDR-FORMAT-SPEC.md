@@ -263,6 +263,18 @@ Corel may **re-express** geometry when rotating: `re12` (45° rotation of
 45°`). Decompose with QR (`matrixDecomposition`) rather than assuming
 `hypot` scales are 1.
 
+**Writing** a rotation is simpler than reading one: a pure rotation
+(`xx = cos θ, xy = −sin θ, yx = sin θ, yy = cos θ`, `θ` counter-clockwise in page
+space) together with a proper `bbox` is what this library emits, and the result
+re-reads correctly. The translation is not the bbox centre: local geometry hangs
+*below* the object origin (`x ∈ [0, w]`, `y ∈ [−h, 0]`), so `tx, ty` is the
+origin of the **untransformed** outline — for an unrotated rectangle that is
+`(bbox.x, bbox.y + h)`, i.e. the top-left corner in page coordinates. A rotated
+outline is placed by mapping its local corners through the matrix and shifting
+so the axis-aligned extents land on the requested box (`rotatedExtents()` in
+`src/model/build.js`; ellipses use `√((a·rx)² + (c·ry)²)` rather than the box
+of the rectangle).
+
 ---
 
 ## 7. Payload catalogue
@@ -375,17 +387,21 @@ Shared resources vs per-object appearance is important:
 
 ```text
 u32 total_size        // == payload length (Verified on 918 corpus blobs)
-u32 section_count     // == number of u32 entries that follow (not the same as
-u32 offset table…     //    the number of entries some files actually list)
+u32 section_count     // N, number of sections
+u32 directory_offset  // 20 on every blob in the corpus
+u32 first_section     // offset of the first section body
 u32 type_code @ 16    // 1 = rectangle, 2 = ellipse, 3 = path, 4 = text
-…
-UTF-16LE strings      // layer / style / font names near the end
-inline JSON           // appearance: fill, outline, … (length-prefixed)
+u32 offsets[N + 1]    // section starts, the last entry == total_size
+…                     // unlisted block (style ids)
+section 0 … N-1       // the sections themselves
 ```
 
-* The offset table is **not** a reliable table of contents: `section_count`
-  disagrees with the number of plausible offsets on several samples. Treat it
-  as a hint, never as validation.
+* The directory starts at `directory_offset` and holds **`N + 1`** absolute
+  offsets; the last one is the payload size, not a section start. Verified on
+  `re10` (N = 6, offsets `72, 88, 447, 451, 579, 583, 587`) and `re17`
+  (N = 5, `64, 380, 384, 424, 428, 432`).
+* `section_count` does **not** always agree with the entries a file lists, so a
+  reader must treat it as a hint and bound-check every offset it uses.
 * Names are UTF-16LE and may start at an **odd** byte offset (verified on
   `re14_layer2`), so name scanning must try both parities.
 
@@ -402,18 +418,20 @@ next section …        // its offset is a table entry that points past the JSON
 
 Verified on `re10` (`json_len` 351 at `jsonStart - 4`) and `re02` (577): the
 current library rewrites a colour, stores the new length, adds the delta to
-`total_size` and to every table entry that points past the JSON. Re-decoding
-the result — object kind, geometry, UTF-16 names — is the acceptance test; a
-wrong shift shows up immediately, and the writer refuses to use the payload.
+`total_size` and to every directory entry that points at or past the JSON end.
 
-Two details matter for re-serialization:
+Three details matter for re-serialization:
 
-* `section_count` counts a prefix of the table, not the table itself: on
-  `re10` (455 bytes) the u32 run after the header starts `20, 44, 2, 64, 423,
-  427, 447, 451, 455` — 20…64 describe the pre-JSON sections, 423…455 the post-JSON
-  ones, and the numbers do **not** line up with `section_count` 5/6.
-* Only entries whose value is greater than the JSON end offset move; entries
-  that point before it (or into the geometry block) stay untouched.
+* the entries live at `directory_offset + i * 4` for `i = 0 … N` — **not** at
+  `8 + i * 4`, which is where the header (`directory_offset`, `first_section`,
+  `type_code`) sits. Shifting the wrong words silently corrupts the header
+  while leaving the payload decodable enough to look fine.
+* only entries whose value is **≥** the JSON end offset move; entries that
+  point before it (or into the geometry block) stay untouched.
+* the directory sits *before* the JSON, so every byte **after** the JSON must
+  stay identical (only shifted by the delta). The writer checks that
+  byte-by-byte, then re-decodes the result (kind, geometry, directory order,
+  `json_len`) and refuses the payload otherwise.
 
 ### 8.1 Geometry section
 
@@ -423,12 +441,43 @@ The geometry section is found by taking the **last** `09 00 00 00` marker
 
 | Type | Body | Notes |
 |------|------|-------|
-| path (3) | `u32 count`, `count × (i32 x, i32 y)`, then `count` flag bytes | flags: `00` move, `40` line, `80` curve knot, `C0` control; bit `0x08` closes the path |
+| path (3) | `u32 count`, `count × (i32 x, i32 y)`, then `count` flag bytes | absolute page units, see the flag table below |
 | ellipse (2) | `i32 a`, `i32 b`, `i32 angle0`, `i32 angle1` | `a`/`b` are **local bbox extents**, not radii: `rx = |a|/2`, `ry = |b|/2`, `b` negative |
 | rectangle (1) | `f64 v0`, `f64 v1`, `f64 scaleX`, `f64 scaleY`, then `0x0202` corner records (`f64` radius) | `|v0| × |v1|` is the local size |
 
 Verification examples: `re18_rect_rounded` local 87.19 mm × scale 1.1469 = 100
 mm; `re05_ellipse` local 48.42 mm × scale 0.826 = 40 mm.
+
+The rectangle body is followed by the corner-radius slot: `f64` at tag + 44
+(`body + 40`), a fraction of half the shorter side (`0.1` on `re18`, whose
+100 mm square is drawn with a 5 mm radius). It is `0` on square-cornered
+rectangles, so writing it is a single number and costs no bytes.
+
+### 8.1.1 Path flags (Verified on re02, re06, re16, re17)
+
+A path section is `u32 count` + `count × (i32 x, i32 y)` + `count × u8 flag`.
+The section is **variable length** — this is the one geometry kind that cannot
+be patched in place, because the section size, `first_section`, every later
+directory entry and `total_size` all depend on the point count.
+
+| Flag | Meaning | Seen in |
+|------|---------|---------|
+| `0x04` | start of an open contour | `re06`, `re16`, `re17` |
+| `0x0C` | start of a closed contour (`0x04 | 0x08`) | `re02`, `re23` |
+| `0x44` | straight segment endpoint (`0x40 | 0x04`) | `re02`, `re17` |
+| `0x48` | closing point: a **copy of the first point** (`0x40 | 0x08`) | `re02` |
+| `0xC0` | cubic control point | `re16` |
+| `0x94` | cubic segment endpoint (`0x80 | 0x14`) | `re16` |
+| `0x84` | cubic endpoint that ends an open path (`0x80 | 0x04`) | `re16` |
+
+Bit `0x08` means "close the contour"; bits `0xC0` select the segment role
+(`0x40` line, `0x80`/`0xC0` curve). Path coordinates are **absolute page units**
+(1/10 000 mm) and the object matrix stays identity, unlike rectangles and
+ellipses, whose geometry is local.
+
+A straight line stores a zero-height box: `re06_line` has `bbox`
+`(-0.0715, -40.0053, 0.0004, 80)`, so a horizontal or vertical line is a legal
+object and must not be rejected as degenerate.
 
 ### 8.2 Inline JSON
 

@@ -121,14 +121,34 @@ export function rewriteLodaJson(bytes, transform) {
   view.setUint32(span.lengthField, newBytes.length, true);
 
   if (delta !== 0) {
+    // Header: total_size, section_count, directory offset, first section, type
+    // code, then `section_count + 1` absolute offsets starting at the directory
+    // offset (`20` on every payload in the corpus). The last entry is the
+    // payload size itself.
     const sectionCount = u32(bytes, 4);
-    for (let index = 0; index < sectionCount; index += 1) {
-      const at = 8 + index * 4;
-      if (at + 4 > span.lengthField) break;
+    const dirOffset = u32(bytes, 8);
+    if (dirOffset < 20 || dirOffset + 4 * (sectionCount + 1) > span.start) {
+      throw new EditError('loda section directory is not where the rewrite expects it');
+    }
+    for (let index = 0; index <= sectionCount; index += 1) {
+      const at = dirOffset + index * 4;
       const value = view.getUint32(at, true);
-      // Only sections that live after the JSON text move.
-      if (value > span.end) {
+      // Only sections that start at or after the JSON text move.
+      if (value >= span.end) {
         view.setUint32(at, value + delta, true);
+      }
+    }
+    // The directory sits before the JSON, so every byte after the JSON must
+    // still be exactly where it was (only shifted). Anything else means the
+    // rewrite damaged the payload.
+    const tailBefore = bytes.subarray(span.end);
+    const tailAfter = out.subarray(span.start + newBytes.length);
+    if (tailBefore.length !== tailAfter.length) {
+      throw new EditError('sections after the inline JSON changed length');
+    }
+    for (let i = 0; i < tailBefore.length; i += 1) {
+      if (tailBefore[i] !== tailAfter[i]) {
+        throw new EditError(`byte ${i} after the inline JSON moved`);
       }
     }
   }
@@ -220,14 +240,23 @@ export function applyAppearance(text, settings) {
     const span = jsonObjectSpan(out, '"fill"');
     if (!span) throw new EditError('inline JSON has no fill object');
     let fillText = out.slice(span.start, span.end);
+    // Path objects written by some Corel versions omit `"type"` altogether;
+    // the colour string is what carries the fill, so patching it is enough.
+    const hasType = json.fill && Object.prototype.hasOwnProperty.call(json.fill, 'type');
     if (settings.fill === null) {
-      fillText = replaceJsonValue(fillText, '"type"', '"0"');
+      if (hasType) fillText = replaceJsonValue(fillText, '"type"', '"0"');
     } else {
       const primary = json.fill?.primaryColor;
       if (typeof primary !== 'string') {
         throw new EditError('object has no inline fill colour to replace');
       }
-      fillText = replaceJsonValue(fillText, '"type"', '"1"');
+      if (hasType) {
+        fillText = replaceJsonValue(fillText, '"type"', '"1"');
+      } else {
+        // ...and if it is absent, add it: the reader treats a fill without
+        // `"type"` as "no fill", so the colour alone would be invisible.
+        fillText = `{"type":"1",${fillText.slice(1)}`;
+      }
       fillText = replaceJsonValue(
         fillText,
         '"primaryColor"',
@@ -306,8 +335,9 @@ export function replaceJsonValue(text, key, value) {
  * Patch the geometry section of a cloned payload.
  *
  * @param {Uint8Array} bytes
- * @param {{kind: 'rectangle'|'ellipse', width: number, height: number}} shape
- *   local extents in 1/10 000 mm (no matrix applied)
+ * @param {{kind: 'rectangle'|'ellipse', width: number, height: number, cornerRadius?: number}} shape
+ *   local extents in 1/10 000 mm (no matrix applied); `cornerRadius` is a
+ *   fraction of half the shorter side, as Corel stores it
  * @returns {Uint8Array} a new payload
  */
 export function patchLodaGeometry(bytes, shape) {
@@ -327,6 +357,11 @@ export function patchLodaGeometry(bytes, shape) {
     view.setFloat64(body + 8, -shape.height, true);
     view.setFloat64(body + 16, 1, true);
     view.setFloat64(body + 24, 1, true);
+    // The corner radius follows the four geometry doubles; older payloads stop
+    // before it, so only write it when the slot exists.
+    if (shape.cornerRadius !== undefined && body + 48 <= out.length) {
+      view.setFloat64(body + 40, Math.max(0, Math.min(1, shape.cornerRadius)), true);
+    }
   } else {
     if (body + 16 > out.length) throw new EditError('ellipse geometry section is too short');
     view.setInt32(body, Math.round(shape.width), true);
@@ -373,10 +408,29 @@ export function assertConsistent(before, after, expected) {
       );
     }
   }
-  const namesBefore = extractUtf16Names(before);
-  const namesAfter = extractUtf16Names(after);
-  if (namesBefore.join('\u0000') !== namesAfter.join('\u0000')) {
-    throw new EditError('UTF-16 names moved during the JSON rewrite');
+  // The rewritten payload must still be self-consistent: its directory has to
+  // cover the whole payload in order and the JSON length field has to match.
+  // (The byte-level "nothing after the JSON moved" check lives in
+  // `rewriteLodaJson`, where the pre-rewrite payload is at hand.)
+  const spanAfter = lodaJsonSpan(after);
+  if (spanAfter) {
+    const declared = u32(after, spanAfter.lengthField);
+    const actual = spanAfter.end - spanAfter.start;
+    if (declared !== actual) {
+      throw new EditError(`inline JSON length field says ${declared}, payload has ${actual}`);
+    }
+  }
+  const sectionCount = u32(after, 4);
+  const dirOffset = u32(after, 8);
+  if (sectionCount > 1 && sectionCount < 64 && dirOffset + 4 * (sectionCount + 1) <= after.length) {
+    const offsets = [];
+    for (let index = 0; index <= sectionCount; index += 1) {
+      offsets.push(u32(after, dirOffset + index * 4));
+    }
+    const ordered = offsets.every((value, index) => index === 0 || value >= offsets[index - 1]);
+    if (!ordered || offsets[sectionCount] !== after.length) {
+      throw new EditError('loda directory no longer covers the payload');
+    }
   }
 }
 

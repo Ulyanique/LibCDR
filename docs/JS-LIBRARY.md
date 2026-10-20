@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 344 tests, ~9 s
+npm test              # 359 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -267,10 +267,10 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/svg.test.js` | 11 | envelope, coordinate flip, primitives, rotation, text, multi-page, options |
 | `test/bitmap.test.js` | 11 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, PNG/PPM round-trip, stored DEFLATE |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
-| `test/cli.test.js` | 12 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export |
+| `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
-| `test/build.test.js` | 11 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with offset shifting, geometry patches, template-based document building and its self-check |
-| `test/web.test.js` | 20 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
+| `test/build.test.js` | 19 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
+| `test/web.test.js` | 26 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 
@@ -345,15 +345,16 @@ no build step and no duplicated parser.
 * **CDR → SVG** is the real, vector path: `doc.toSVG({ pageIndex })` per page,
   rendered through an `<img>` blob (so embedded SVG scripts never execute),
   plus JSON export and per-page/all-page downloads.
-* **SVG → CDR is deliberately not a vector writer.** The library reads `loda`
-  but does not synthesise CorelDRAW objects, so the page rasterises the SVG into
-  the `Bitmaps.dat` stream of a Corel-authored template and rewrites three
-  numeric fields that the reader already verifies — `bbox`, `obbx` and the
-  `trfd` matrix. Payload lengths are untouched, so no descriptor moves and every
-  other byte Corel wrote survives. `buildRasterCdr()` re-opens its own output and
-  refuses to return a file whose raster dimensions or object box disagree; the
-  download is labelled *experimental* because CorelDRAW itself has not been used
-  to open the result.
+* **SVG → CDR has two paths.** The default is the vector writer from §14:
+  `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
+  into `ShapeSpec`s (rotation as an angle, curves flattened to segments) and
+  `buildVectorCdr()` clones template objects, so the download is an editable
+  Corel document. The raster fallback draws the whole SVG into canvas and paints
+  it into the `Bitmaps.dat` stream of a Corel-authored template, rewriting only
+  `bbox`, `obbx` and the `trfd` matrix; payload lengths are untouched, so no
+  descriptor moves. Both re-open their own output and refuse to return a file
+  whose raster dimensions or object boxes disagree. Both downloads are labelled
+  *experimental*: CorelDRAW itself has not been used to open the result.
 
 The DOM-free half (`web/convert.js`, `web/svg-to-cdr.js`) is covered by
 `test/web.test.js`, so the demo cannot silently rot as the library changes.
@@ -368,8 +369,9 @@ documents, and it is deliberately template-based.
 | Module | What it does |
 |--------|--------------|
 | `src/riff-writer.js` | Re-serializes a parsed RIFF tree with sizes **re-measured** from the tree, so children can be added, removed or replaced. Untouched modern files come out byte-identical (50/50, verified by `test/build.test.js`), pad bytes included. |
-| `src/payload/loda-write.js` | Length-changing surgery on `loda`: locate the inline JSON, replace one value while keeping every other byte, fix `json_len`, `total_size` and the section offsets that point past the JSON, then **re-decode** the payload and refuse it if the object kind, geometry or UTF-16 names moved. |
-| `src/model/build.js` | `buildShapeDocument(template, shapes)` clones a rectangle/ellipse object that CorelDRAW itself wrote, patches its geometry (`f64 × 4` / `i32 × 4`) and colours, writes fresh `bbox`/`obbx`/`trfd`/`spid` descriptors, appends payloads to the template's data stream and rebuilds `root.dat`. |
+| `src/payload/loda-write.js` | Length-changing surgery on `loda`: locate the inline JSON, replace one value while keeping every other byte, fix `json_len`, `total_size` and the directory entries that point past the JSON, then **re-decode** the payload and refuse it if the object kind, geometry or directory moved. The byte check is exact: nothing after the JSON may change except its position. |
+| `src/payload/loda-path.js` | Path (`type_code 3`) payloads: `splitLoda` / `joinLoda` rebuild the header and the `N + 1` directory around a **new** geometry section, so the point count is free. `buildPathLoda` takes absolute page points, applies contour flags and patches the fill/stroke JSON, then re-decodes to prove the point count survived. |
+| `src/model/build.js` | `buildShapeDocument(template, shapes)` clones a rectangle/ellipse/path object that CorelDRAW itself wrote, patches its geometry and colours, writes fresh `bbox`/`obbx`/`trfd`/`spid` descriptors, appends payloads to the template's data stream and rebuilds `root.dat`. Rotation becomes a real object matrix; paths come from a second template document. |
 
 ```js
 import { buildShapeDocument } from '@libcdr/cdr';
@@ -378,8 +380,26 @@ const { bytes } = buildShapeDocument(template, [
   { kind: 'rectangle', box: { x: -80, y: 40, width: 60, height: 40 }, fill: [47, 91, 234] },
   { kind: 'ellipse', box: { x: 10, y: 40, width: 40, height: 40 }, fill: [230, 60, 40],
     stroke: [0, 0, 0], strokeWidthMm: 0.5 },
-]);
+  // A 60 × 40 rectangle turned by 30°: `size` is the object's own size, `box`
+  // is the axis-aligned box of the rotated result.
+  { kind: 'rectangle', box: { x: 20, y: -60, width: 66.96, height: 55.98 },
+    size: { width: 60, height: 40 }, rotationDeg: 30, cornerRadiusMm: 3, fill: [0, 160, 90] },
+  // Free-form contour, absolute page millimetres.
+  { kind: 'path', box: { x: 0, y: 0, width: 1, height: 1 }, closed: true, fill: [40, 40, 200],
+    points: [{ x: -70, y: -90 }, { x: 10, y: -100 }, { x: -20, y: -30 }] },
+], {
+  // A document that already contains a path object — the writer clones its
+  // payload layout instead of inventing one.
+  templateDocuments: [pathTemplate],
+});
 ```
+
+`rotationDeg` is counter-clockwise in page space (Y-up), so it is the same
+number an SVG user computes as `-rotate(θ)`. `cornerRadiusMm` writes the
+rectangle's `f64` radius slot (a fraction of half the shorter side);
+`box` must be the box of the **rotated** shape — `rotatedExtents()` computes it
+when you know the size and angle. Paths accept a zero-height box, because a
+horizontal line is a legal Corel object (`re06_line`).
 
 Rules that keep this honest:
 
@@ -403,4 +423,14 @@ cdr-js build template.cdr --rect -80,40,60,40,47,91,234 \
                          --ellipse 10,40,40,40,230,60,40 \
                          --rect -80,-60,120,50,20,160,90,stroke=0,0,0,sw=0.5 -o new.cdr
 cdr-js build template.cdr --shapes shapes.json -o new.cdr
+
+# rotation, rounded corners and a contour (needs a path-bearing template)
+cdr-js build template.cdr --rect -80,40,60,40,47,91,234,rotate=25 \
+                         --path "-70,-90 10,-100 -20,-30" \
+                         --path-template path_template.cdr -o new.cdr
 ```
+
+Per-shape options after the box: `r,g,b` (bare colour), `fill=r,g,b`, `none`,
+`stroke=r,g,b`, `sw=MM`, `rotate=DEG`, `r=MM` (corner radius) and `size=w,h`
+(untransformed size, needed when the box is already rotated). A bare
+`--rotate DEG` applies to every shape that does not carry its own.

@@ -13,11 +13,15 @@
  *
  * - nesting (`<g>`), `transform` (`matrix`, `translate`, `scale`, `rotate`),
  * - `width`/`height`/`viewBox` on the root, units `mm`, `cm`, `in`, `pt`, `px`,
+ * - `rect` (including `rx`/`ry`), `circle`, `ellipse`,
+ * - `path`, `polygon`, `polyline`, `line` — path data `M L H V C S Q T Z`,
+ *   curves are flattened to straight segments,
+ * - rotation: the angle is kept and written as an object matrix,
  * - `fill` / `stroke` / `stroke-width` (presentation attributes and `style`),
  * - colours `#rgb`, `#rrggbb`, `rgb()`, a small set of names.
  *
- * Not supported (counted and reported): `path`, `polygon`, `polyline`, `line`,
- * `text`, `image`, `use`, gradients, patterns, filters, clip paths, opacity.
+ * Not supported (counted and reported): `text`, `image`, `use`, gradients,
+ * patterns, filters, clip paths, opacity, arcs (`A`) and skew.
  *
  * @module web/svg-parse
  */
@@ -57,17 +61,25 @@ const NAMED_COLORS = {
   orange: [255, 165, 0],
 };
 
-/** Elements that become CDR primitives. */
+/** Elements that become closed primitives. */
 const SHAPE_TAGS = new Set(['rect', 'circle', 'ellipse']);
+/** Elements that become CDR path objects. */
+const PATH_TAGS = new Set(['path', 'polygon', 'polyline', 'line']);
 
 /**
  * @typedef {object} SvgShape
- * @property {'rectangle'|'ellipse'} kind
- * @property {{x: number, y: number, width: number, height: number}} box page mm
+ * @property {'rectangle'|'ellipse'|'path'} kind
+ * @property {{x: number, y: number, width: number, height: number}} box page mm,
+ *   axis-aligned box of the **drawn** shape
+ * @property {{width: number, height: number}} [size] untransformed size, mm
+ * @property {number} [rotationDeg] counter-clockwise rotation in page space
+ * @property {{x: number, y: number}[]} [points] absolute page mm, `path` only
+ * @property {boolean} [closed] `path` only
+ * @property {number} [cornerRadiusMm] `rect` only
  * @property {[number, number, number]|null} fill
  * @property {[number, number, number]|null} stroke
  * @property {number|undefined} strokeWidthMm
- * @property {boolean} [rounded] rounded corners were replaced by a sharp corner
+ * @property {boolean} [rounded] the rectangle has a corner radius
  */
 
 /**
@@ -76,7 +88,7 @@ const SHAPE_TAGS = new Set(['rect', 'circle', 'ellipse']);
  * @property {{width: number, height: number, unit: string}} viewportMm physical size
  * @property {Record<string, number>} skipped elements that cannot be converted
  * @property {string[]} warnings
- * @property {number} rotated shapes whose rotation was replaced by an axis-aligned box
+ * @property {number} rotated shapes that carry a rotation matrix
  */
 
 /**
@@ -110,6 +122,18 @@ export function parseSvg(text, options = {}) {
     y: box.y + (box.height - viewport.height * scale) / 2,
   };
 
+  // SVG is Y-down, the CDR page is Y-up: the page matrix flips the axis and
+  // shifts the viewport into the fitted box.
+  /** @type {{a: number, b: number, c: number, d: number, e: number, f: number}} */
+  const pageMatrix = {
+    a: scale,
+    b: 0,
+    c: 0,
+    d: -scale,
+    e: offset.x,
+    f: offset.y + viewport.height * scale,
+  };
+
   /** @type {SvgShape[]} */
   const shapes = [];
   /** @typedef {{a: number, b: number, c: number, d: number, e: number, f: number}} Matrix */
@@ -120,6 +144,7 @@ export function parseSvg(text, options = {}) {
 
   let rotated = 0;
   let truncated = false;
+  let skewWarned = false;
 
   for (const token of tokens) {
     if (token.kind === 'close') {
@@ -143,8 +168,59 @@ export function parseSvg(text, options = {}) {
       void name;
       continue;
     }
-    if (!SHAPE_TAGS.has(token.name)) {
+    if (!SHAPE_TAGS.has(token.name) && !PATH_TAGS.has(token.name)) {
       skipped[token.name] = (skipped[token.name] ?? 0) + 1;
+      continue;
+    }
+
+    const fill = readPaint(style.fill, [0, 0, 0]);
+    const stroke = readPaint(style.stroke, null);
+    const strokeWidth = readLength(style['stroke-width'], 1); // user units
+    const strokeWidthMm =
+      stroke && Number.isFinite(strokeWidth) && strokeWidth > 0
+        ? round(strokeWidth * scale)
+        : undefined;
+    const common = { fill, stroke, strokeWidthMm };
+
+    // `oriented` maps user units straight onto the page: the root transform
+    // (fit + Y flip) closes on the right, the element transform on the left.
+    const oriented = multiply(pageMatrix, matrix);
+
+    if (PATH_TAGS.has(token.name)) {
+      const contours = readContours(token);
+      if (!contours) {
+        warnings.push(`<${token.name}> без данных о пути пропущен`);
+        continue;
+      }
+      let emitted = 0;
+      for (const contour of contours) {
+        const points = contour.points.map(([x, y]) => transformPoint(oriented, x, y));
+        if (points.length < 2) continue;
+        const box = boxOf(points);
+        // A horizontal or vertical line has a zero-height (or zero-width) box,
+        // which is exactly what Corel stores for a line object; only a point
+        // is dropped.
+        if (box.width < 0.01 && box.height < 0.01) continue;
+        shapes.push({
+          kind: 'path',
+          box: {
+            x: round(box.x),
+            y: round(box.y),
+            width: round(box.width),
+            height: round(box.height),
+          },
+          points: points.map((point) => ({ x: round(point.x), y: round(point.y) })),
+          closed: contour.closed,
+          ...common,
+        });
+        emitted += 1;
+        if (shapes.length >= maxShapes) break;
+      }
+      if (emitted === 0) warnings.push(`<${token.name}> не дал ни одного контура`);
+      if (shapes.length >= maxShapes) {
+        truncated = true;
+        break;
+      }
       continue;
     }
 
@@ -153,65 +229,51 @@ export function parseSvg(text, options = {}) {
       warnings.push(`<${token.name}> без размеров пропущен`);
       continue;
     }
-    // Local user units → page millimetres. The root transform maps the SVG
-    // viewport onto the page, so it is applied last.
-    const local = {
-      a: geometry.width,
-      b: 0,
-      c: 0,
-      d: geometry.height,
-      e: geometry.x,
-      f: geometry.y,
-    };
-    // SVG is Y-down, the CDR page is Y-up: the page matrix flips the axis and
-    // shifts the viewport into the fitted box.
-    /** @type {Matrix} */
-    const pageMatrix = {
-      a: scale,
-      b: 0,
-      c: 0,
-      d: -scale,
-      e: offset.x,
-      f: offset.y + viewport.height * scale,
-    };
-    // Matrices compose left-to-right: page ∘ element transform ∘ local box.
-    const combined = multiply(multiply(pageMatrix, matrix), local);
-    const corners = [
-      transformPoint(combined, 0, 0),
-      transformPoint(combined, 1, 0),
-      transformPoint(combined, 0, 1),
-      transformPoint(combined, 1, 1),
-    ];
-    const xs = corners.map((point) => point.x);
-    const ys = corners.map((point) => point.y);
-    const minX = Math.min(...xs);
-    const minY = Math.min(...ys);
-    const width = Math.max(...xs) - minX;
-    const height = Math.max(...ys) - minY;
-    const isRotated = Math.abs(combined.b) > 1e-6 || Math.abs(combined.c) > 1e-6;
+
+    const scaleX = Math.hypot(oriented.a, oriented.b);
+    const scaleY = Math.hypot(oriented.c, oriented.d);
+    const angle = Math.atan2(oriented.b, oriented.a);
+    const isRotated = Math.abs(oriented.b) > 1e-9 * Math.max(1, scaleX);
     if (isRotated) rotated += 1;
 
-    const fill = readPaint(style.fill, [0, 0, 0]);
-    const stroke = readPaint(style.stroke, null);
-    const strokeWidth = readLength(style['stroke-width'], 1); // user units
-    const kind =
-      token.name === 'rect' && !isRotated ? 'rectangle' : 'ellipse';
+    // Non-orthogonal axes cannot be a rotated rectangle; report the skew once.
+    const dot = oriented.a * oriented.c + oriented.b * oriented.d;
+    if (Math.abs(dot) > 1e-6 * Math.max(1, scaleX * scaleY) && !skewWarned) {
+      skewWarned = true;
+      warnings.push('скошенные (skew) элементы записаны как повёрнутые рамки');
+    }
 
+    const widthMm = geometry.width * scaleX;
+    const heightMm = geometry.height * scaleY;
+    const box =
+      token.name === 'rect'
+        ? boxOf(
+            [
+              [geometry.x, geometry.y],
+              [geometry.x + geometry.width, geometry.y],
+              [geometry.x + geometry.width, geometry.y + geometry.height],
+              [geometry.x, geometry.y + geometry.height],
+            ].map(([x, y]) => transformPoint(oriented, x, y)),
+          )
+        : ellipseBox(oriented, geometry);
+
+    const rounded = token.name === 'rect' && readCornerRadius(token) > 0;
     shapes.push({
-      kind,
+      kind: token.name === 'rect' ? 'rectangle' : 'ellipse',
       box: {
-        x: round(minX),
-        y: round(minY),
-        width: round(width),
-        height: round(height),
+        x: round(box.x),
+        y: round(box.y),
+        width: round(box.width),
+        height: round(box.height),
       },
-      fill,
-      stroke,
-      strokeWidthMm:
-        stroke && Number.isFinite(strokeWidth) && strokeWidth > 0
-          ? round(strokeWidth * scale)
-          : undefined, // scale = millimetres per user unit
-      rounded: token.name === 'rect' && Number(token.attrs.rx ?? 0) > 0,
+      size: { width: round(widthMm), height: round(heightMm) },
+      rotationDeg: isRotated ? round(angle * (180 / Math.PI)) : 0,
+      // `scale` is millimetres per user unit on the page.
+      cornerRadiusMm: rounded
+        ? Math.min(readCornerRadius(token) * scale, Math.min(widthMm, heightMm) / 2)
+        : undefined,
+      ...common,
+      rounded,
     });
 
     if (shapes.length >= maxShapes) {
@@ -222,12 +284,12 @@ export function parseSvg(text, options = {}) {
 
   if (rotated > 0) {
     warnings.push(
-      `${rotated} ${rotated === 1 ? 'элемент повёрнут' : 'элементов повёрнуты'}: записаны axis-aligned рамки, поворот не сохраняется`,
+      `${rotated} ${rotated === 1 ? 'элемент повёрнут' : 'элементов повёрнуты'}: поворот записан матрицей объекта`,
     );
   }
   const rounded = shapes.filter((shape) => shape.rounded).length;
   if (rounded > 0) {
-    warnings.push(`скруглённые углы (${rounded}) заменены прямыми: радиус не записывается`);
+    warnings.push(`скруглённые углы (${rounded}) записаны радиусом в 1/10 000 мм`);
   }
   if (truncated) warnings.push(`обработаны только первые ${maxShapes} фигур`);
   if (shapes.length === 0) {
@@ -372,6 +434,349 @@ function readLength(raw, fallback) {
   const factor = UNIT_MM[unit];
   if (factor === undefined) return value; // unknown unit: treat as user units already
   return value * (factor / USER_UNIT_MM);
+}
+
+/**
+ * Axis-aligned box of a list of page points.
+ *
+ * @param {{x: number, y: number}[]} points
+ * @returns {{x: number, y: number, width: number, height: number}}
+ */
+function boxOf(points) {
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+/**
+ * Box of a (possibly rotated) ellipse. Rotating the bounding rectangle would
+ * overstate the ellipse, so the half extents are computed analytically.
+ *
+ * @param {{a: number, b: number, c: number, d: number, e: number, f: number}} matrix
+ * @param {{x: number, y: number, width: number, height: number}} geometry
+ * @returns {{x: number, y: number, width: number, height: number}}
+ */
+function ellipseBox(matrix, geometry) {
+  const rx = geometry.width / 2;
+  const ry = geometry.height / 2;
+  const center = transformPoint(matrix, geometry.x + rx, geometry.y + ry);
+  const halfX = Math.hypot(matrix.a * rx, matrix.c * ry);
+  const halfY = Math.hypot(matrix.b * rx, matrix.d * ry);
+  return { x: center.x - halfX, y: center.y - halfY, width: halfX * 2, height: halfY * 2 };
+}
+
+/**
+ * Corner radius of a `<rect>`, in user units.
+ *
+ * @param {Token} token
+ * @returns {number}
+ */
+function readCornerRadius(token) {
+  const rx = readLength(token.attrs.rx, 0);
+  if (Number.isFinite(rx) && rx > 0) return rx;
+  const ry = readLength(token.attrs.ry, 0);
+  return Number.isFinite(ry) && ry > 0 ? ry : 0;
+}
+
+/**
+ * Contours of a path-like element, in user units.
+ *
+ * @typedef {{points: [number, number][], closed: boolean}} Contour
+ * @param {Token} token
+ * @returns {Contour[]|null} `null` when the element carries no usable data
+ */
+function readContours(token) {
+  if (token.name === 'path') return parsePathData(token.attrs.d ?? '');
+  if (token.name === 'line') {
+    const num = (key) => readLength(token.attrs[key], 0);
+    return [
+      {
+        points: [
+          [num('x1'), num('y1')],
+          [num('x2'), num('y2')],
+        ],
+        closed: false,
+      },
+    ];
+  }
+  const values = (token.attrs.points ?? '')
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(Number)
+    .filter((value) => Number.isFinite(value));
+  if (values.length < 4) return null;
+  /** @type {[number, number][]} */
+  const points = [];
+  for (let i = 0; i + 1 < values.length; i += 2) points.push([values[i], values[i + 1]]);
+  return [{ points, closed: token.name === 'polygon' }];
+}
+
+/**
+ * Parse SVG path data into straight-line contours.
+ *
+ * `M/m L/l H/h V/v C/c S/s Q/q T/t Z/z` are supported; cubic and quadratic
+ * segments are flattened to lines within a fraction of a millimetre, which is
+ * the only geometry the CDR writer currently emits. Arcs (`A`) are flattened
+ * directly from their centre parameterisation.
+ *
+ * @param {string} d
+ * @returns {Contour[]|null}
+ */
+export function parsePathData(d) {
+  const parts = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+  if (!parts || parts.length === 0) return null;
+
+  /** @type {Contour[]} */
+  const contours = [];
+  /** @type {[number, number][]} */
+  let current = [];
+  let x = 0;
+  let y = 0;
+  let startX = 0;
+  let startY = 0;
+  let command = '';
+  let index = 0;
+  let lastCubic = null;
+  let lastQuad = null;
+  const tolerance = 0.05; // user units; the page scale is applied later
+
+  const flush = (closed = false) => {
+    if (current.length >= 2) contours.push({ points: current, closed });
+    current = [];
+  };
+  const next = () => Number(parts[index++]);
+
+  while (index < parts.length) {
+    const token = parts[index];
+    if (/^[a-zA-Z]$/.test(token)) {
+      command = token;
+      index += 1;
+      if (command === 'Z' || command === 'z') {
+        flush(true);
+        x = startX;
+        y = startY;
+        lastCubic = null;
+        lastQuad = null;
+        continue;
+      }
+    } else if (command === '') {
+      return null;
+    }
+    const relative = command === command.toLowerCase();
+    const baseX = relative ? x : 0;
+    const baseY = relative ? y : 0;
+    const upper = command.toUpperCase();
+
+    if (upper === 'M') {
+      const nx = next() + baseX;
+      const ny = next() + baseY;
+      flush();
+      x = nx;
+      y = ny;
+      startX = nx;
+      startY = ny;
+      current.push([x, y]);
+      command = relative ? 'l' : 'L';
+      lastCubic = null;
+      lastQuad = null;
+    } else if (upper === 'L') {
+      x = next() + baseX;
+      y = next() + baseY;
+      current.push([x, y]);
+      lastCubic = null;
+      lastQuad = null;
+    } else if (upper === 'H') {
+      x = next() + baseX;
+      current.push([x, y]);
+      lastCubic = null;
+      lastQuad = null;
+    } else if (upper === 'V') {
+      y = next() + baseY;
+      current.push([x, y]);
+      lastCubic = null;
+      lastQuad = null;
+    } else if (upper === 'C' || upper === 'S') {
+      let c1x;
+      let c1y;
+      if (upper === 'C') {
+        c1x = next() + baseX;
+        c1y = next() + baseY;
+      } else {
+        c1x = lastCubic ? 2 * x - lastCubic[0] : x;
+        c1y = lastCubic ? 2 * y - lastCubic[1] : y;
+      }
+      const c2x = next() + baseX;
+      const c2y = next() + baseY;
+      const ex = next() + baseX;
+      const ey = next() + baseY;
+      flattenCubic(
+        [
+          [x, y],
+          [c1x, c1y],
+          [c2x, c2y],
+          [ex, ey],
+        ],
+        current,
+        tolerance,
+      );
+      lastCubic = [c2x, c2y];
+      lastQuad = null;
+      x = ex;
+      y = ey;
+    } else if (upper === 'Q' || upper === 'T') {
+      let qx;
+      let qy;
+      if (upper === 'Q') {
+        qx = next() + baseX;
+        qy = next() + baseY;
+      } else {
+        qx = lastQuad ? 2 * x - lastQuad[0] : x;
+        qy = lastQuad ? 2 * y - lastQuad[1] : y;
+      }
+      const ex = next() + baseX;
+      const ey = next() + baseY;
+      flattenCubic(
+        [
+          [x, y],
+          [x + (2 / 3) * (qx - x), y + (2 / 3) * (qy - y)],
+          [ex + (2 / 3) * (qx - ex), ey + (2 / 3) * (qy - ey)],
+          [ex, ey],
+        ],
+        current,
+        tolerance,
+      );
+      lastQuad = [qx, qy];
+      lastCubic = null;
+      x = ex;
+      y = ey;
+    } else if (upper === 'A') {
+      const rx = Math.abs(next());
+      const ry = Math.abs(next());
+      const rotation = next();
+      const largeArc = next() !== 0;
+      const sweep = next() !== 0;
+      const ex = next() + baseX;
+      const ey = next() + baseY;
+      flattenArc(x, y, rx, ry, rotation, largeArc, sweep, ex, ey, current, tolerance);
+      x = ex;
+      y = ey;
+      lastCubic = null;
+      lastQuad = null;
+    } else {
+      return null; // unknown command: refuse the whole element
+    }
+  }
+  flush();
+  return contours.length > 0 ? contours : null;
+}
+
+/**
+ * Flatten a cubic Bézier with recursive subdivision.
+ *
+ * @param {[number, number][]} points `[p0, c1, c2, p3]`
+ * @param {[number, number][]} out destination, the start point is not added
+ * @param {number} tolerance maximum deviation, user units
+ * @param {number} [depth]
+ */
+function flattenCubic(points, out, tolerance, depth = 0) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
+  const dx = x3 - x0;
+  const dy = y3 - y0;
+  const d1 = Math.abs((x1 - x3) * dy - (y1 - y3) * dx);
+  const d2 = Math.abs((x2 - x3) * dy - (y2 - y3) * dx);
+  const length = Math.hypot(dx, dy) || 1;
+  if (depth >= 12 || (d1 + d2) / length <= tolerance) {
+    out.push([x3, y3]);
+    return;
+  }
+  /**
+   * @param {[number, number]} a
+   * @param {[number, number]} b
+   * @returns {[number, number]}
+   */
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const p01 = mid(points[0], points[1]);
+  const p12 = mid(points[1], points[2]);
+  const p23 = mid(points[2], points[3]);
+  const p012 = mid(p01, p12);
+  const p123 = mid(p12, p23);
+  const p0123 = mid(p012, p123);
+  flattenCubic([points[0], p01, p012, p0123], out, tolerance, depth + 1);
+  flattenCubic([p0123, p123, p23, points[3]], out, tolerance, depth + 1);
+}
+
+/**
+ * Flatten an SVG elliptical arc using its centre parameterisation.
+ *
+ * @param {number} x1
+ * @param {number} y1
+ * @param {number} rx
+ * @param {number} ry
+ * @param {number} rotationDeg
+ * @param {boolean} largeArc
+ * @param {boolean} sweep
+ * @param {number} x2
+ * @param {number} y2
+ * @param {[number, number][]} out
+ * @param {number} tolerance
+ */
+function flattenArc(x1, y1, rx, ry, rotationDeg, largeArc, sweep, x2, y2, out, tolerance) {
+  if (rx === 0 || ry === 0) {
+    out.push([x2, y2]);
+    return;
+  }
+  const phi = (rotationDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx = (x1 - x2) / 2;
+  const dy = (y1 - y2) / 2;
+  const x1p = cosPhi * dx + sinPhi * dy;
+  const y1p = -sinPhi * dx + cosPhi * dy;
+  let radiusX = Math.abs(rx);
+  let radiusY = Math.abs(ry);
+  const lambda = (x1p * x1p) / (radiusX * radiusX) + (y1p * y1p) / (radiusY * radiusY);
+  if (lambda > 1) {
+    const factor = Math.sqrt(lambda);
+    radiusX *= factor;
+    radiusY *= factor;
+  }
+  const sign = largeArc === sweep ? -1 : 1;
+  const numerator =
+    radiusX * radiusX * radiusY * radiusY -
+    radiusX * radiusX * y1p * y1p -
+    radiusY * radiusY * x1p * x1p;
+  const denominator = radiusX * radiusX * y1p * y1p + radiusY * radiusY * x1p * x1p;
+  const coefficient = sign * Math.sqrt(Math.max(0, numerator / denominator));
+  const cxp = (coefficient * radiusX * y1p) / radiusY;
+  const cyp = (-coefficient * radiusY * x1p) / radiusX;
+  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+  const angle = (ux, uy, vx, vy) => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const value = Math.acos(Math.max(-1, Math.min(1, dot / (len || 1))));
+    return ux * vy - uy * vx < 0 ? -value : value;
+  };
+  const startAngle = angle(1, 0, (x1p - cxp) / radiusX, (y1p - cyp) / radiusY);
+  let delta = angle(
+    (x1p - cxp) / radiusX,
+    (y1p - cyp) / radiusY,
+    (-x1p - cxp) / radiusX,
+    (-y1p - cyp) / radiusY,
+  );
+  if (!sweep && delta > 0) delta -= Math.PI * 2;
+  if (sweep && delta < 0) delta += Math.PI * 2;
+  const radius = Math.max(radiusX, radiusY);
+  const step = Math.max(0.05, Math.min(0.5, Math.acos(Math.max(-1, 1 - tolerance / Math.max(radius, 1))) || 0.2));
+  const count = Math.max(2, Math.ceil(Math.abs(delta) / step));
+  for (let i = 1; i <= count; i += 1) {
+    const theta = startAngle + (delta * i) / count;
+    const px = cx + radiusX * Math.cos(theta) * cosPhi - radiusY * Math.sin(theta) * sinPhi;
+    const py = cy + radiusX * Math.cos(theta) * sinPhi + radiusY * Math.sin(theta) * cosPhi;
+    out.push([px, py]);
+  }
 }
 
 /**

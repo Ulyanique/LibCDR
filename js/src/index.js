@@ -199,7 +199,12 @@ export {
 export { CdrDocument, CdrPage, CdrLayer, CdrObject } from './model/document.js';
 
 // Building documents from primitives (experimental, template-based)
-export { buildShapeDocument, rgbToCmyk255, UNITS_PER_MM_BUILD } from './model/build.js';
+export {
+  buildShapeDocument,
+  rgbToCmyk255,
+  rotatedExtents,
+  UNITS_PER_MM_BUILD,
+} from './model/build.js';
 
 // Structural RIFF writer (sizes are re-measured from the tree)
 export {
@@ -222,6 +227,21 @@ export {
   patchLodaGeometry,
   assertConsistent,
 } from './payload/loda-write.js';
+
+// Path payloads: variable-length geometry, rebuilt around the template
+export {
+  splitLoda,
+  joinLoda,
+  buildPathLoda,
+  polylinePoints,
+  PATH_FLAG_MOVE,
+  PATH_FLAG_MOVE_CLOSED,
+  PATH_FLAG_LINE,
+  PATH_FLAG_CLOSE,
+  PATH_FLAG_CONTROL,
+  PATH_FLAG_CURVE,
+  PATH_FLAG_CURVE_END,
+} from './payload/loda-path.js';
 
 // Bitmaps
 export {

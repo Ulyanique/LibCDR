@@ -18,6 +18,7 @@ import {
 import {
   RASTER_TEMPLATES,
   VECTOR_TEMPLATE,
+  PATH_TEMPLATE,
   buildRasterCdr,
   buildVectorCdr,
 } from './svg-to-cdr.js';
@@ -555,10 +556,12 @@ async function loadSvg(file) {
       ui.notice.append(
         strong,
         document.createTextNode(
-          'Поддерживаются <rect>, <circle>, <ellipse>, группы и transform; заливка, обводка и толщина ' +
-            'переносятся. Текст, пути, полигоны, градиенты и повороты не конвертируются — о них сообщит ' +
-            'отчёт после сборки. Объекты клонируются из Corel-шаблона, поэтому документ остаётся ' +
-            'настоящим CDR; в CorelDRAW результат не проверялся.',
+          'Поддерживаются <rect> (в том числе со скруглением), <circle>, <ellipse>, <path>, ' +
+            '<polygon>, <polyline>, <line>, группы и transform — включая поворот: он пишется ' +
+            'матрицей объекта, а не рамкой. Кривые и дуги раскладываются в отрезки. Текст, ' +
+            'градиенты, clip-path и прозрачность не конвертируются — о них сообщит отчёт после ' +
+            'сборки. Объекты клонируются из Corel-шаблона, поэтому документ остаётся настоящим ' +
+            'CDR; в CorelDRAW результат не проверялся.',
         ),
       );
     } else {
@@ -606,8 +609,11 @@ async function convertSvg(base, button) {
  */
 async function convertToVector(base) {
   setStatus('Разбираем SVG и собираем векторные объекты…');
-  const templateBytes = await loadVectorTemplate();
-  const result = buildVectorCdr(templateBytes, state.svgText);
+  const [templateBytes, pathTemplateBytes] = await Promise.all([
+    loadVectorTemplate(),
+    loadPathTemplate(),
+  ]);
+  const result = buildVectorCdr(templateBytes, state.svgText, { pathTemplateBytes });
   download(new Blob([result.bytes], { type: 'application/zip' }), `${base}.cdr`);
 
   const skipped = Object.entries(result.skipped);
@@ -704,12 +710,30 @@ async function loadTemplate(key) {
  * @returns {Promise<Uint8Array>}
  */
 async function loadVectorTemplate() {
-  const cached = templateCache.get('vector');
+  return loadTemplateFile('vector', VECTOR_TEMPLATE.path);
+}
+
+/**
+ * Template for free-form contours; only fetched when the SVG has paths.
+ *
+ * @returns {Promise<Uint8Array>}
+ */
+async function loadPathTemplate() {
+  return loadTemplateFile('path', PATH_TEMPLATE.path);
+}
+
+/**
+ * @param {string} key
+ * @param {string} path
+ * @returns {Promise<Uint8Array>}
+ */
+async function loadTemplateFile(key, path) {
+  const cached = templateCache.get(key);
   if (cached) return cached;
-  const response = await fetch(VECTOR_TEMPLATE.path);
-  if (!response.ok) throw new Error(`шаблон ${VECTOR_TEMPLATE.path} не найден (${response.status})`);
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`шаблон ${path} не найден (${response.status})`);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  templateCache.set('vector', bytes);
+  templateCache.set(key, bytes);
   return bytes;
 }
 
