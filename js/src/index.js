@@ -198,6 +198,17 @@ export {
 // Document Graph
 export { CdrDocument, CdrPage, CdrLayer, CdrObject } from './model/document.js';
 
+// Bitmaps
+export {
+  parseBitmaps,
+  bitmapToRgb,
+  bitmapToPng,
+  bitmapToPpm,
+  BITMAPS_SIGNATURE,
+  BITMAP_RECORD_HEADER,
+} from './bitmap/bitmaps.js';
+export { encodePng, zlibStore } from './bitmap/png.js';
+
 // Exporters
 export { documentToSvg } from './export/svg.js';
 export { documentToJson, objectTree } from './export/json.js';

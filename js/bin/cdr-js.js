@@ -29,6 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { CdrDocument, CdrArchive } from '../src/index.js';
 import { collectIndirections, payloadOf } from '../src/indirection.js';
 import { decodeLoda, lodaSummary } from '../src/payload/loda.js';
+import { bitmapToPng, bitmapToPpm } from '../src/bitmap/bitmaps.js';
 import { hexPreview } from '../src/payload/common.js';
 import { objectTree } from '../src/export/json.js';
 
@@ -43,6 +44,7 @@ Inspection
   json <file>            full document graph as JSON
   streams <file>         data streams with their sizes
   dump <file>            hex dump of a payload (--chunk <name>, --stream <basename>)
+  bitmap <file>          list embedded rasters, or export one (--index N, -o out.png)
   roundtrip <file>       verify the file re-serializes byte-identically
 
 Rendering
@@ -72,6 +74,7 @@ const COMMANDS = new Set([
   'json',
   'streams',
   'dump',
+  'bitmap',
   'roundtrip',
   'svg',
   'translate',
@@ -431,6 +434,57 @@ export function main(argv) {
       }
       lines.push(hexPreview(bytes, Math.min(bytes.length, 512)));
       emitText(lines.join('\n'), flags);
+      return 0;
+    }
+    case 'bitmap': {
+      const bitmaps = doc.bitmaps();
+      if (bitmaps.length === 0) {
+        process.stderr.write('cdr-js: document has no embedded rasters\n');
+        return 1;
+      }
+      if (flags.list || flags.out === undefined) {
+        const rows = bitmaps.map((bitmap) => ({
+          index: bitmap.index,
+          width: bitmap.width,
+          height: bitmap.height,
+          bitsPerPixel: bitmap.bitsPerPixel,
+          stride: bitmap.stride,
+          bytes: bitmap.pixelBytes,
+          padded: bitmap.hasRowPadding,
+        }));
+        if (flags.json) emitText(JSON.stringify(rows, null, 2), flags);
+        else {
+          emitText(
+            rows
+              .map(
+                (row) =>
+                  `#${row.index}  ${row.width}×${row.height}  ${row.bitsPerPixel} bpp  ` +
+                  `${row.bytes} bytes${row.padded ? ' (padded rows)' : ''}`,
+              )
+              .join('\n'),
+            flags,
+          );
+        }
+        return 0;
+      }
+      const index = flags.index === undefined ? 0 : numberFlag(flags, 'index');
+      const bitmap = bitmaps[index];
+      if (!bitmap) {
+        process.stderr.write(`cdr-js: --index ${index} out of range (found ${bitmaps.length})\n`);
+        return 1;
+      }
+      const format = String(flags.format ?? (String(flags.out).toLowerCase().endsWith('.ppm') ? 'ppm' : 'png'));
+      if (format !== 'png' && format !== 'ppm') {
+        process.stderr.write(`cdr-js: unsupported --format '${format}' (png or ppm)\n`);
+        return 2;
+      }
+      const bytes = format === 'ppm' ? bitmapToPpm(bitmap) : bitmapToPng(bitmap);
+      writeFileSync(flags.out, bytes);
+      if (!flags.quiet) {
+        process.stderr.write(
+          `wrote ${flags.out} (${bitmap.width}×${bitmap.height} ${format.toUpperCase()}, ${bytes.length} bytes)\n`,
+        );
+      }
       return 0;
     }
     case 'svg': {

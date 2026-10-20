@@ -39,6 +39,7 @@ import { decodeFild } from '../payload/fild.js';
 import { decodeOutl } from '../payload/outl.js';
 import { decodeSpnd, decodeSpriteId, parseBitmapsHeader } from '../payload/misc.js';
 import { decodeTxtj } from '../payload/misc.js';
+import { parseBitmaps } from '../bitmap/bitmaps.js';
 import {
   UNITS_PER_MM,
   extractUtf16StringsAnyParity,
@@ -296,6 +297,8 @@ export class CdrDocument {
     this._nextId = 1;
     /** offsets → indirection entries, filled during enrichment */
     this._indirections = new Map();
+    /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
+    this._bitmaps = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
     if (this._options.enrich !== false) {
@@ -329,6 +332,24 @@ export class CdrDocument {
       (sum, page) => sum + page.layers.reduce((s, layer) => s + layer.objectCount, 0),
       0,
     );
+  }
+
+  /**
+   * Embedded rasters from `content/data/Bitmaps.dat` (parsed lazily).
+   *
+   * @returns {import('../bitmap/bitmaps.js').CdrBitmap[]}
+   */
+  bitmaps() {
+    if (this._bitmaps) return this._bitmaps;
+    const bytes = this.archive.streamByBasename('Bitmaps.dat');
+    if (!bytes) {
+      this._bitmaps = [];
+      return this._bitmaps;
+    }
+    const parsed = parseBitmaps(bytes);
+    if (parsed.warnings.length) this.warnings.push(...parsed.warnings);
+    this._bitmaps = parsed.bitmaps;
+    return this._bitmaps;
   }
 
   /** Depth-first search over every object on every page. */
@@ -396,6 +417,13 @@ export class CdrDocument {
         fillStyles: this.resources.fillStyles,
         outlineStyles: this.resources.outlineStyles,
         bitmaps: this.resources.bitmaps,
+        bitmapImages: this.bitmaps().map((bitmap) => ({
+          index: bitmap.index,
+          width: bitmap.width,
+          height: bitmap.height,
+          bitsPerPixel: bitmap.bitsPerPixel,
+          pixelBytes: bitmap.pixelBytes,
+        })),
       },
       warnings: this.warnings,
     };

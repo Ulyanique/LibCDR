@@ -40,6 +40,8 @@ bytes ──► ZipArchive ──► CdrArchive ──► CdrDocument ──► 
 | `src/container/x7.js` | X7 `LIST cmpr` zlib inflation (`decodeX7Riff`) |
 | `src/format-version.js` | CoreVersion ⇄ RIFF form letter table (corpus-verified only) |
 | `src/payload/*.js` | one decoder + patcher per payload (`bbox`, `obbx`, `trfd`, `loda`, `fild`, `outl`, `font`, `stlt`, `txsm`, `txtj`, `spnd`, `spid`, `flgs`, `usdn`, `ftil`, `misc`) |
+| `src/bitmap/bitmaps.js` | `Bitmaps.dat` parser (BGR24 records, stride padding) + RGB/PPM/PNG conversion |
+| `src/bitmap/png.js` | dependency-free PNG encoder (stored-DEFLATE IDAT), `zlibStore()` |
 | `src/xml.js` | tiny XML field reader for `META-INF/metadata.xml` |
 | `src/model/document.js` | document graph + edits |
 | `src/export/svg.js`, `json.js` | preview SVG, document JSON, ASCII tree |
@@ -140,7 +142,24 @@ recompute an AABB after an edit); `object.aabbWithMatrix(m)` maps them.
 All edits mutate the in-memory copy-on-write stream; `doc.write()` re-emits the
 ZIP with only the touched entries re-encoded.
 
-### 4.5 Exports
+### 4.5 Embedded rasters
+
+```js
+for (const bitmap of doc.bitmaps()) {
+  bitmap.width; bitmap.height;      // pixels
+  bitmap.bitsPerPixel;              // 24
+  bitmap.stride;                    // padded row size
+  bitmap.pixels;                    // raw BGR24 rows (bottom-up)
+  writeFileSync(`raster-${bitmap.index}.png`, bitmapToPng(bitmap));
+}
+```
+
+`bitmapToRgb(bitmap, { flipY })` converts BGR → RGB and (by default) flips the
+bottom-up rows; `bitmapToPpm()` writes the same pixels as a binary PPM. The PNG
+encoder uses stored DEFLATE blocks, so it needs no compressor and no
+dependencies — files are larger than usual but pixel-exact.
+
+### 4.6 Exports
 
 ```js
 doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
@@ -205,6 +224,7 @@ cdr-js objects drawing.cdr [--json]
 cdr-js json    drawing.cdr [-o graph.json]
 cdr-js streams drawing.cdr [--json]
 cdr-js dump    drawing.cdr --chunk loda [--stream page1.dat] [--index N]
+cdr-js bitmap  drawing.cdr [--list | --index N -o raster.png] [--format png|ppm]
 cdr-js roundtrip drawing.cdr            # exit 0 = byte-identical
 cdr-js svg     drawing.cdr -o preview.svg [--page N] [--master] [--background '#fff']
 
@@ -223,6 +243,8 @@ Conventions:
   `roundtrip`;
 * exit codes: `0` success, `1` runtime failure (`roundtrip` mismatch included),
   `2` usage error.
+* `bitmap` prints a list unless `-o` is given; the output format follows the
+  file extension (`.ppm` → PPM, otherwise PNG).
 
 ---
 
@@ -230,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 299 tests, ~6 s
+npm test              # 309 tests, ~9 s
 npm run test:corpus   # corpus layer only
 ```
 
@@ -242,6 +264,7 @@ npm run test:corpus   # corpus layer only
 | `test/model.test.js` | 12 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
 | `test/svg.test.js` | 11 | envelope, coordinate flip, primitives, rotation, text, multi-page, options |
+| `test/bitmap.test.js` | 9 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, PNG/PPM round-trip, stored DEFLATE |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 11 | every CLI command as a subprocess, exit codes, write guards |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |

@@ -95,6 +95,28 @@ test('cli: dump resolves an indirection payload', () => {
   assert.match(missing.stderr, /no 'zzzz' payload found/);
 });
 
+test('cli: bitmap lists and exports embedded rasters', () => {
+  const list = run(['bitmap', sample('btm06_64x64_checker.cdr')]);
+  assert.match(list, /#0\s+64×64\s+24 bpp\s+12288 bytes/);
+
+  const json = JSON.parse(run(['bitmap', sample('btm04_256x256_red24.cdr'), '--json']));
+  assert.equal(json.length, 1);
+  assert.equal(json[0].width, 256);
+
+  const out = path.join(tmp, 'raster.png');
+  run(['bitmap', sample('btm03_64x64_red24.cdr'), '-o', out, '--quiet']);
+  const png = readFileSync(out);
+  assert.deepEqual(Array.from(png.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  const ppm = path.join(tmp, 'raster.ppm');
+  run(['bitmap', sample('btm01_10x10_red24.cdr'), '-o', ppm, '--quiet']);
+  assert.equal(readFileSync(ppm, 'latin1').slice(0, 9), 'P6\n10 10\n');
+
+  const missing = runRaw(['bitmap', sample('re02_rect.cdr')]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no embedded rasters/);
+});
+
 test('cli: roundtrip exits 0 when bytes are identical', () => {
   const out = run(['roundtrip', sample('test.cdr')]);
   assert.match(out, /round-trip OK/);

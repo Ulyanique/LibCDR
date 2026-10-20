@@ -693,15 +693,71 @@ export declare function encodeTxsm(
   existing?: TxsmString,
 ): Uint8Array;
 export declare function decodeConfigBlock(bytes: Uint8Array): { words: number[]; preview: string };
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Embedded rasters (`Bitmaps.dat`)
+// ──────────────────────────────────────────────────────────────────────────────
+
+/** `'UI'` signature stored at `Bitmaps.dat + 0x08`. */
+export declare const BITMAPS_SIGNATURE: 0x4955;
+/** Record header size: pixel data begins at `record + 78`. */
+export declare const BITMAP_RECORD_HEADER: 78;
+
+export interface CdrBitmap {
+  /** 0-based position in the stream. */
+  index: number;
+  offset: number;
+  width: number;
+  height: number;
+  bitsPerPixel: number;
+  /** Bytes per row, padded to a 4-byte boundary. */
+  stride: number;
+  pixelBytes: number;
+  compression: number;
+  planes: number;
+  imageCount: number;
+  resolutionX: number;
+  resolutionY: number;
+  /** Raw BGR24 rows, padding included. */
+  pixels: Uint8Array;
+  hasRowPadding: boolean;
+}
+
+export interface BitmapsFile {
+  serial: number;
+  bitmapCount: number;
+  signature: number;
+  totalBytes: number;
+  bitmaps: CdrBitmap[];
+  warnings: string[];
+}
+
+export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
+export declare function bitmapToRgb(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
+export declare function bitmapToPng(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
+export declare function bitmapToPpm(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
+
+/** PNG encoder (8-bit RGB/RGBA, stored-DEFLATE IDAT). */
+export declare function encodePng(image: {
+  width: number;
+  height: number;
+  pixels: Uint8Array;
+  channels?: 3 | 4;
+}): Uint8Array;
+/** zlib stream built from stored DEFLATE blocks. */
+export declare function zlibStore(raw: Uint8Array): Uint8Array;
 export declare function decodeSpndValue(record: { size: number; offset: number }): {
   value: number;
   declaredSize: number;
 };
 export interface BitmapsHeader {
+  /** Per-file counter stored at offset 0. */
+  serial: number;
   bitmapCount: number;
-  version: number;
-  unknown: number;
-  totalDataSize: number;
+  signature: number;
+  totalBytes: number;
+  /** Number of bitmap records actually parsed. */
+  records: number;
   /** Byte length of the whole `Bitmaps.dat` stream (added by the document model). */
   size?: number;
 }
@@ -831,12 +887,14 @@ export declare class CdrDocument {
     fillStyles: unknown[];
     outlineStyles: unknown[];
     bitmaps: BitmapsHeader | null;
+    bitmapImages: { index: number; width: number; height: number; bitsPerPixel: number; pixelBytes: number }[];
   };
   readonly rootRiff: RiffFile | null;
   readonly warnings: string[];
   readonly objectCount: number;
 
   pageSizeMm(): { width: number; height: number };
+  bitmaps(): CdrBitmap[];
   objects(): Generator<CdrObject>;
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
   summary(): DocumentSummary;

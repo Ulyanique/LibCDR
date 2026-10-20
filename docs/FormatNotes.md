@@ -370,3 +370,26 @@ by the `js/` test suite (299 tests). Full write-up:
 * **Differential pairs reproduced by edits — Verified.** `re02`+translate(+10 mm)
   ≡ `re11`; `re02`+rotate(45°) ≡ `re12` (tx/ty and AABB exact); `re02`+scale(2)
   ≡ `re23`; `re13`+translate ≡ `re24` (children included).
+
+### `Bitmaps.dat` — Verified (full record layout)
+
+Embedded rasters are **not** opaque. File header (40 bytes) then bitmap records:
+
+- header: `u32 serial` (328…333 across `btm01`…`btm06`), `u32 bitmapCount` (1),
+  `u32 0x4955` (`'UI'`), `u32 totalBytes = len - 8`, `u32 0`, `u32 32`, zeros,
+  `u32 2`, `u32 255`.
+- record at `0x28`: `'RI'`, `u32 bodySize`, `u32 0`,
+  `u32 headerSize = 78`, `u32 imageCount = 1`, `u32 planes = 1`,
+  `u32 width`, `u32 height`, `u32 compression = 1`, `u32 bpp = 24`,
+  `u32 stride`, `u32 pixelBytes = stride × height`, `u32 0`, two identical
+  `u32 0x002B40D5` resolution words, `u32 0`, `u32 64`, zeros to 78.
+- pixels: **BGR24**, rows **bottom-up**, each row padded to a multiple of four
+  bytes. `btm01` (10 px wide) therefore has a 32-byte stride for 30 bytes of
+  data, and 320 pixel bytes in total.
+- padding is **not zeroed**: `btm01` stores the ASCII run `YOrwea06c2` in its
+  2 padding bytes per row, so the container must be preserved, not rebuilt.
+
+Orientation evidence: the checker sample's stored first row begins black, while
+Corel's `previews/page1.png` for the same file has a white top-left pixel ⇒ rows
+are flipped on export. Sizes verified against the corpus: 10×10/320, 64×64/12 288,
+256×256/196 608, 2000×1500/9 000 000.

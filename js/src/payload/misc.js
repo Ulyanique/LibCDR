@@ -12,6 +12,7 @@
 import { BinaryError } from '../errors.js';
 import { decodeLatin1, u32 } from '../binary/reader.js';
 import { hexPreview } from './common.js';
+import { parseBitmaps } from '../bitmap/bitmaps.js';
 
 /**
  * `flgs` — immediate `u32` bit flags, stored at page / layer / object level.
@@ -128,18 +129,24 @@ export function decodeLinkRecord(bytes) {
 }
 
 /**
- * Header of `content/data/Bitmaps.dat` (container only; pixel codec unknown).
+ * Header of `content/data/Bitmaps.dat`.
+ *
+ * The full record layout (BGR24 rows, stride padding) lives in
+ * {@link import('../bitmap/bitmaps.js')}; this helper only exposes the file
+ * header for callers that do not need pixels.
  *
  * @param {Uint8Array} bytes
- * @returns {{bitmapCount: number, version: number, unknown: number, totalDataSize: number}}
+ * @returns {{serial: number, bitmapCount: number, signature: number, totalBytes: number, records: number}}
  */
 export function parseBitmapsHeader(bytes) {
-  if (bytes.length < 16) throw new BinaryError('Bitmaps.dat header too small');
+  if (bytes.length < 40) throw new BinaryError('Bitmaps.dat header too small');
+  const parsed = parseBitmaps(bytes);
   return {
-    bitmapCount: u32(bytes, 0),
-    version: u32(bytes, 4),
-    unknown: u32(bytes, 8),
-    totalDataSize: u32(bytes, 12),
+    serial: parsed.serial,
+    bitmapCount: parsed.bitmapCount,
+    signature: parsed.signature,
+    totalBytes: parsed.totalBytes,
+    records: parsed.bitmaps.length,
   };
 }
 

@@ -287,7 +287,68 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `flgs` | immediate | bit flags, `0x00010000` = master/desktop scope | Likely |
 | `usdn` | immediate | sequential document-order id | Likely |
 | `ftil` | 48 B | fill transform, identity on corpus | Likely |
-| `Bitmaps.dat` | var | `u32 count`, `u32 version`, `u32 unknown`, `u32 totalDataSize`; pixel codec unknown | Hypothesis |
+| `Bitmaps.dat` | var | file header + `'RI'` bitmap records, BGR24 rows (see §7.1) | Verified |
+
+### 7.1 `Bitmaps.dat` — embedded rasters
+
+Verified on `btm01` … `btm06` (10×10 red, 64×64 red, 256×256 red, 2000×1500
+red, 64×64 checker).
+
+File header (40 bytes):
+
+```text
+0x00 u32 serial        // per-file counter, 328 … 333 in the corpus
+0x04 u32 bitmapCount   // 1 on every sample
+0x08 u32 signature     // 0x4955 = 'UI' little-endian
+0x0C u32 totalBytes    // stream length - 8
+0x10 u32 0
+0x14 u32 32
+0x18 u32 0
+0x1C u32 0
+0x20 u32 2
+0x24 u32 255           // alpha slot?
+0x28 → first record
+```
+
+Bitmap record (78-byte header, then pixels):
+
+```text
+0x00 [2] 'RI'
+0x02 u32 bodySize        // bytes from the record start to end of stream
+0x06 u32 0
+0x0A u32 headerSize      // 78 → pixel data starts at record + 78
+0x0E u32 imageCount      // 1
+0x12 u32 planes          // 1
+0x16 u32 width
+0x1A u32 height
+0x1E u32 compression     // 1 = none
+0x22 u32 bitsPerPixel    // 24
+0x26 u32 stride          // row bytes padded to a multiple of 4
+0x2A u32 pixelBytes      // stride × height
+0x2E u32 0
+0x32 u32 resolutionX     // 0x002B40D5 on every sample
+0x36 u32 resolutionY     // same value
+0x3A u32 0
+0x3E u32 64
+0x42 … zeros up to headerSize
+0x4E pixels: BGR24, rows bottom-up, padding bytes arbitrary
+```
+
+Verified invariants (five samples, 9 MB of pixels in total):
+
+| Sample | Size | Stride | Pixel bytes |
+|--------|------|--------|-------------|
+| `btm01` | 10 × 10 | 32 (30 + 2 pad) | 320 |
+| `btm03` / `btm06` | 64 × 64 | 192 | 12 288 |
+| `btm04` | 256 × 256 | 768 | 196 608 |
+| `btm05` | 2000 × 1500 | 6000 | 9 000 000 |
+
+* Colour order is **BGR**; a solid red sample stores `00 00 FF`.
+* Rows are stored **bottom-up**: the checker sample's stored first row starts
+  black while Corel's own `previews/page1.png` has a white top-left pixel.
+* Row padding is **not zeroed** (`btm01` carries the ASCII run `YOrwea06c2` in
+  its 2 padding bytes per row), so a writer must preserve the container instead
+  of regenerating it.
 
 Shared resources vs per-object appearance is important:
 
@@ -452,7 +513,7 @@ Verified by rendering the corpus and comparing against Corel's own
 | X7 body lowering | blocked | zeroed container sizes in the inflated stream; needs a `cmpr` block-table decoder |
 | `cmpr` semantics | unknown | two block tables, `CPng` frames, flags `0x00040001` |
 | `mcfg` / `pref` / `ptrt` | hypothesis | config blocks, first words only |
-| `Bitmaps.dat` pixel codec | unknown | header only (`count`, `version`, `totalDataSize`) |
+| `Bitmaps.dat` beyond 24-bit BGR | likely | 32 bpp / multi-record streams exist in the wild; only 24-bit, single-record samples are in the corpus |
 | `styles/document.cdss` | unknown | Corel style sheet, probably XML-ish |
 | Layer ordering | likely | `usdn` order; layer z-order inside `gobj` not fully verified |
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |

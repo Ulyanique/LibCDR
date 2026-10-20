@@ -143,10 +143,11 @@ ZIP → RIFF → indirection → payloads → document graph — with a lossless
 editing API and a CLI:
 
 ```bash
-cd js && npm test                     # 299 tests, 51/51 samples round-trip
+cd js && npm test                     # 309 tests, 51/51 samples round-trip
 node js/bin/cdr-js.js info samples/re02_rect.cdr
 node js/bin/cdr-js.js objects samples/re13_group.cdr
 node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
+node js/bin/cdr-js.js bitmap samples/btm06_64x64_checker.cdr -o raster.png
 ```
 
 - [CDR format specification](docs/CDR-FORMAT-SPEC.md) — the consolidated,

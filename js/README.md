@@ -22,6 +22,7 @@ node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
 | Inspect ZIP / RIFF / indirection / payloads | ✅ |
 | Pages, layers, groups, shapes, text, fills, strokes, font sizes, layer names | ✅ |
 | SVG preview export, JSON document graph, ASCII tree | ✅ |
+| Embedded raster extraction (`Bitmaps.dat` → RGB / PPM / PNG) | ✅ 24-bit BGR records |
 | Edit transforms (translate / rotate / scale), fill, outline colour/width | ✅ in place |
 | Byte-identical round-trip of unmodified files | ✅ 51/51 corpus samples |
 | Add/remove objects, change text, repack streams | ❌ needs structural re-encoder (see [limits](../docs/JS-LIBRARY.md#5-editing-limits)) |
@@ -46,6 +47,12 @@ const shape = doc.findObject((o) => o.kind === 'shape' && o.bbox);
 doc.translateObjectMm(shape, 10, 0);
 doc.setObjectFill(shape, { c: 0, m: 255, y: 0, k: 0 });
 writeFileSync('edited.cdr', doc.write());
+
+// Export an embedded raster (no native modules, no dependencies)
+import { bitmapToPng } from '@libcdr/cdr';
+for (const bitmap of doc.bitmaps()) {
+  writeFileSync(`raster-${bitmap.index}.png`, bitmapToPng(bitmap));
+}
 
 // Or just verify that a file is re-serialised losslessly
 doc.write().length === readFileSync('drawing.cdr').length; // true
@@ -75,6 +82,8 @@ npx cdr-js dump      drawing.cdr --chunk loda --stream page1.dat
 npx cdr-js roundtrip drawing.cdr          # exit 0 when byte-identical
 npx cdr-js svg       drawing.cdr -o preview.svg
 npx cdr-js rotate    drawing.cdr --deg 45 -o rotated.cdr
+npx cdr-js bitmap    drawing.cdr --list
+npx cdr-js bitmap    drawing.cdr -o raster.png
 ```
 
 Full command reference: [`docs/JS-LIBRARY.md` §7](../docs/JS-LIBRARY.md).
@@ -105,7 +114,7 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ## Tests
 
 ```bash
-npm test              # 299 tests
+npm test              # 309 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
 ```
 
