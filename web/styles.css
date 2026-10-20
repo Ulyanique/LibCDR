@@ -376,6 +376,7 @@ main { padding: 0 24px; }
 }
 .btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 .btn[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
+select.btn { display: inline-block; max-width: 100%; }
 
 details.tree {
   margin-top: 14px;
