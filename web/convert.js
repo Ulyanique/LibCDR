@@ -78,13 +78,14 @@ export function describe(doc) {
  *
  * @param {CdrDocument} doc
  * @param {number} pageIndex
- * @param {{background?: string}} [options]
+ * @param {{background?: string|null}} [options] `background: null` keeps the
+ *   page transparent; the default paints it white like Corel's canvas
  * @returns {string}
  */
 export function pageSvg(doc, pageIndex, options = {}) {
   return doc.toSVG({
     pageIndex,
-    background: options.background,
+    background: options.background === null ? undefined : (options.background ?? '#ffffff'),
     title: doc.metadata.title || undefined,
   });
 }
@@ -97,6 +98,22 @@ export function pageSvg(doc, pageIndex, options = {}) {
  */
 export function allPageSvgs(doc) {
   return doc.pages.map((page) => ({ page: page.index, svg: pageSvg(doc, page.index) }));
+}
+
+/**
+ * Text tree of the root RIFF (`content/root.dat`), for the "inside this file"
+ * details panel. Returns `null` when the layout has no parseable root.
+ *
+ * @param {CdrDocument} doc
+ * @param {{maxDepth?: number}} [options]
+ * @returns {string|null}
+ */
+export function chunkTree(doc, options = {}) {
+  try {
+    return doc.archive.riff().tree({ maxDepth: options.maxDepth ?? 5 });
+  } catch {
+    return null;
+  }
 }
 
 /**

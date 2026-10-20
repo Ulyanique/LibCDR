@@ -17,6 +17,7 @@ import {
   openDocument,
   describe,
   pageSvg,
+  chunkTree,
   bitmapPreview,
   splitName,
   formatBytes,
@@ -182,4 +183,23 @@ test('web: the template list stays in sync with the corpus', () => {
     assert.equal(bitmap.width, template.width, `${key} width`);
     assert.equal(bitmap.height, template.height, `${key} height`);
   }
+});
+
+test('web: chunkTree() renders the root RIFF for the details panel', () => {
+  const doc = open('re02_rect.cdr');
+  const tree = chunkTree(doc);
+  assert.ok(tree);
+  assert.match(tree, /^RIFF 'CDRT'/);
+  assert.match(tree, /LIST 'page'/);
+  assert.match(tree, /loda/);
+  const shallow = chunkTree(doc, { maxDepth: 0 });
+  assert.equal(shallow.trim().split('\n').length, 1);
+});
+
+test('web: pageSvg() paints the page white by default and can stay transparent', () => {
+  const doc = open('re02_rect.cdr');
+  const white = pageSvg(doc, 1);
+  assert.match(white, /<rect[^>]+fill="#ffffff"/);
+  const transparent = pageSvg(doc, 1, { background: null });
+  assert.doesNotMatch(transparent, /fill="#ffffff"/);
 });

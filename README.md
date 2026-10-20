@@ -143,7 +143,7 @@ ZIP → RIFF → indirection → payloads → document graph — with a lossless
 editing API and a CLI:
 
 ```bash
-cd js && npm test                     # 311 tests, 51/51 samples round-trip
+cd js && npm test                     # 323 tests, 51/51 samples round-trip
 node js/bin/cdr-js.js info samples/re02_rect.cdr
 node js/bin/cdr-js.js objects samples/re13_group.cdr
 node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg

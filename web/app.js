@@ -10,6 +10,7 @@ import {
   openDocument,
   describe,
   pageSvg,
+  chunkTree,
   bitmapPreview,
   splitName,
   formatBytes,
@@ -316,6 +317,20 @@ async function loadCdr(file) {
     );
   });
   ui.actions.append(json);
+
+  const tree = chunkTree(doc);
+  if (tree) {
+    const details = document.createElement('details');
+    details.className = 'tree';
+    const summary = document.createElement('summary');
+    summary.textContent = 'RIFF-дерево root.dat этого файла';
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = tree;
+    pre.append(code);
+    details.append(summary, pre);
+    ui.actions.after(details);
+  }
 
   renderRasters(doc);
 

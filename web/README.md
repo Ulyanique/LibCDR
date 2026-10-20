@@ -68,7 +68,7 @@ web/
 ## Проверки
 
 ```bash
-cd js && npm test              # 321 тест, включая js/test/web.test.js
+cd js && npm test              # 323 теста, включая js/test/web.test.js
 cd js && ./node_modules/.bin/tsc -p ../web/jsconfig.json   # 0 ошибок
 ```
 

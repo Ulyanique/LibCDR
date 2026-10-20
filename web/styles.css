@@ -189,6 +189,13 @@ main { padding: 0 24px; }
 .tab:hover { color: var(--ink); }
 .tab.is-active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
 .tab span { color: var(--muted); }
+.tag {
+  display: inline-block; margin-left: 4px;
+  font: 500 9.5px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 3px 5px; border-radius: 4px;
+  border: 1px solid var(--line-strong); color: var(--muted);
+  vertical-align: 1px;
+}
 
 .drop {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -369,6 +376,31 @@ main { padding: 0 24px; }
 }
 .btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 .btn[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
+
+details.tree {
+  margin-top: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+details.tree summary {
+  cursor: pointer; padding: 10px 13px;
+  font: 500 12px/1.4 var(--sans); color: var(--ink-soft);
+  list-style: none;
+}
+details.tree summary::-webkit-details-marker { display: none; }
+details.tree summary::before {
+  content: "▸"; display: inline-block; margin-right: 8px;
+  color: var(--muted); transition: transform 0.15s ease;
+}
+details.tree[open] summary::before { transform: rotate(90deg); }
+details.tree pre {
+  margin: 0; padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  max-height: 320px; overflow: auto;
+  font-size: 11.5px; line-height: 1.7; color: var(--ink-soft);
+}
 
 .notice {
   margin-top: 16px; padding: 12px 14px;

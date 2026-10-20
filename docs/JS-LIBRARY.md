@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 321 tests, ~7 s
+npm test              # 323 tests, ~7 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,7 +269,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 12 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
-| `test/web.test.js` | 10 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
+| `test/web.test.js` | 12 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
 
 ---
 
