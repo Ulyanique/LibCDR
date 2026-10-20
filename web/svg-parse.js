@@ -12,6 +12,7 @@
  * Supported:
  *
  * - nesting (`<g>`), `transform` (`matrix`, `translate`, `scale`, `rotate`),
+ * - `<use>` references, including `<symbol viewBox>` scaling and nested groups,
  * - `width`/`height`/`viewBox` on the root, units `mm`, `cm`, `in`, `pt`, `px`,
  * - `rect` (including `rx`/`ry`), `circle`, `ellipse`,
  * - `path`, `polygon`, `polyline`, `line` — path data `M L H V C S Q T Z`
@@ -26,8 +27,8 @@
  * (CDR's CMYK slots have no alpha), a sheared shape becomes an exact contour,
  * and a dashed stroke is written solid.
  *
- * Not supported (counted and reported): `text`, `image`, `use`, gradients,
- * patterns, filters, clip paths.
+ * Not supported (counted and reported): `text`, `image`, gradients, patterns,
+ * filters, clip paths and masks.
  *
  * @module web/svg-parse
  */
@@ -119,8 +120,12 @@ export function parseSvg(text, options = {}) {
   /** @type {Record<string, number>} */
   const skipped = {};
 
-  const tokens = tokenize(text);
-  if (tokens.length === 0) throw new Error('в файле нет элементов SVG');
+  const rawTokens = tokenize(text);
+  if (rawTokens.length === 0) throw new Error('в файле нет элементов SVG');
+  // `<use>` is how editors store repeated artwork (icon sprites, clones). The
+  // reference is expanded into a `<g>` before the walk, so the rest of the
+  // parser never needs to know that indirection exists.
+  const tokens = expandUses(rawTokens);
 
   // Editors (Illustrator, Inkscape, Figma) rarely write presentation
   // attributes; they ship a `<style>` block with `.cls-1 { fill: … }`. Without
@@ -163,6 +168,8 @@ export function parseSvg(text, options = {}) {
   let truncated = false;
   let skewed = 0;
   let dashed = 0;
+  let clipped = 0;
+  let unresolvedUse = 0;
   let transparent = 0;
   let paintServers = 0;
   let hidden = 0;
@@ -219,6 +226,12 @@ export function parseSvg(text, options = {}) {
       if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
       continue;
     }
+    if (token.name === 'use') {
+      // Only references that could not be resolved survive the expansion.
+      unresolvedUse += 1;
+      skipped[token.name] = (skipped[token.name] ?? 0) + 1;
+      continue;
+    }
     if (!SHAPE_TAGS.has(token.name) && !PATH_TAGS.has(token.name)) {
       skipped[token.name] = (skipped[token.name] ?? 0) + 1;
       continue;
@@ -251,6 +264,7 @@ export function parseSvg(text, options = {}) {
         ? 1
         : groupOpacity * readAlpha(style['stroke-opacity'], 1) * paintAlpha(style.stroke);
     if (fillAlpha < 0.999 || strokeAlpha < 0.999) transparent += 1;
+    if (style['clip-path'] || style.mask || style.filter) clipped += 1;
     const dashArray = String(style['stroke-dasharray'] ?? '').trim();
     if (stroke && dashArray && !/^(none|0)$/.test(dashArray)) dashed += 1;
     const common = {
@@ -400,6 +414,16 @@ export function parseSvg(text, options = {}) {
   if (hidden > 0) {
     warnings.push(
       `скрытые элементы (${hidden}) пропущены: display:none / visibility:hidden не переносятся`,
+    );
+  }
+  if (clipped > 0) {
+    warnings.push(
+      `обрезка/маска (${clipped}) не переносится: clip-path, mask и filter пропущены`,
+    );
+  }
+  if (unresolvedUse > 0) {
+    warnings.push(
+      `<use> (${unresolvedUse}) не разрешён: ссылка не найдена в документе`,
     );
   }
   if (dashed > 0) {
@@ -1030,6 +1054,108 @@ function readGeometry(token) {
 }
 
 /**
+ * Expand every `<use>` into the element it references.
+ *
+ * The resolver keeps a token index (`id` → matching open/close pair), wraps the
+ * referenced subtree in a `<g>` that carries the `x`/`y` offset and the
+ * reference's own `transform`, and copies the `<use>` attributes onto that
+ * group so inherited styles still cascade. Cycles are cut at depth 16.
+ *
+ * @param {Token[]} tokens
+ * @returns {Token[]}
+ */
+function expandUses(tokens) {
+  /** @type {Map<string, {start: number, end: number}>} */
+  const ids = new Map();
+  /** @type {number[]} */
+  const stack = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind === 'close') {
+      const start = stack.pop();
+      if (start !== undefined) {
+        const open = tokens[start];
+        const id = open.attrs.id;
+        if (id && !ids.has(id)) ids.set(id, { start, end: i });
+      }
+      continue;
+    }
+    if (token.selfClosing) {
+      const id = token.attrs.id;
+      if (id && !ids.has(id)) ids.set(id, { start: i, end: i });
+      continue;
+    }
+    stack.push(i);
+  }
+  if (!tokens.some((token) => token.name === 'use')) return tokens;
+
+  /**
+   * @param {number} from
+   * @param {number} to exclusive
+   * @param {Set<string>} active
+   * @param {number} depth
+   * @returns {Token[]}
+   */
+  const expand = (from, to, active, depth) => {
+    /** @type {Token[]} */
+    const out = [];
+    for (let i = from; i < to; i += 1) {
+      const token = tokens[i];
+      if (token.name !== 'use' || token.kind === 'close') {
+        out.push(token);
+        continue;
+      }
+      const reference = (token.attrs.href ?? token.attrs['xlink:href'] ?? '').trim();
+      const id = reference.startsWith('#') ? reference.slice(1) : '';
+      const target = id ? ids.get(id) : undefined;
+      if (!target || active.has(id) || depth >= 16) {
+        out.push(token); // left for the walk, which reports it as unresolved
+        continue;
+      }
+      const use = token.attrs;
+      const x = readLength(use.x, 0);
+      const y = readLength(use.y, 0);
+      const translate = [x, y].some((value) => Number.isFinite(value) && value !== 0)
+        ? `translate(${Number.isFinite(x) ? x : 0} ${Number.isFinite(y) ? y : 0})`
+        : '';
+      // `<use width height>` on a `<symbol viewBox>` scales the artwork.
+      let symbolic = '';
+      const targetToken = tokens[target.start];
+      if (targetToken.name === 'symbol' && targetToken.attrs.viewBox) {
+        const viewBox = parseViewBox(targetToken.attrs.viewBox);
+        const width = readLength(use.width, NaN);
+        const height = readLength(use.height, NaN);
+        if (viewBox && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+          const scaleX = width / viewBox.width;
+          const scaleY = height / viewBox.height;
+          symbolic = `scale(${scaleX} ${scaleY})`;
+        }
+      }
+      const transform = [use.transform, symbolic, translate].filter(Boolean).join(' ');
+      /** @type {Record<string, string>} */
+      const attrs = { ...use };
+      delete attrs.href;
+      delete attrs['xlink:href'];
+      delete attrs.x;
+      delete attrs.y;
+      delete attrs.width;
+      delete attrs.height;
+      delete attrs.id;
+      delete attrs.transform;
+      if (transform) attrs.transform = transform;
+
+      const inner = expand(target.start + 1, target.end, new Set([...active, id]), depth + 1);
+      out.push({ kind: 'open', name: 'g', attrs, selfClosing: false });
+      out.push(...inner);
+      out.push({ kind: 'close', name: 'g', attrs: {}, selfClosing: false });
+    }
+    return out;
+  };
+
+  return expand(0, tokens.length, new Set(), 0);
+}
+
+/**
  * Outline of a rectangle or ellipse as a closed polygon in user units.
  *
  * Used when the element transform shears the shape: a CDR rectangle holds only
@@ -1100,6 +1226,9 @@ function collectStyle(attrs) {
     'stroke-linejoin',
     'stroke-miterlimit',
     'stroke-dasharray',
+    'clip-path',
+    'mask',
+    'filter',
     'fill-opacity',
     'stroke-opacity',
     'opacity',

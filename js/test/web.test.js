@@ -417,6 +417,37 @@ test('web: parseSvg() carries stroke caps and joins, and reports dashes', () => 
   assert.match(parsed.warnings.join(' '), /пунктирная обводка \(1\) записана сплошной/);
 });
 
+test('web: parseSvg() expands <use> references, including symbols', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs>
+        <symbol id="dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#c00"/></symbol>
+        <g id="pair"><use href="#dot" x="0"/><use href="#dot" x="30"/></g>
+      </defs>
+      <use href="#pair" x="10" y="20"/>
+      <use href="#missing" x="50"/>
+    </svg>`,
+  );
+  // Two circles per group, one group: the sprite is cloned, not skipped.
+  assert.equal(parsed.shapes.length, 2);
+  assert.equal(parsed.shapes[0].kind, 'ellipse');
+  // The unresolved reference is reported instead of vanishing.
+  assert.equal(parsed.skipped.use, 1);
+  assert.match(parsed.warnings.join(' '), /<use> \(1\) не разрешён/);
+});
+
+test('web: parseSvg() reports clipping and masks it cannot carry', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs><clipPath id="c"><rect width="10" height="10"/></clipPath></defs>
+      <rect x="0" y="0" width="40" height="40" fill="#0c0" clip-path="url(#c)"/>
+      <rect x="50" y="0" width="40" height="40" fill="#00c" mask="url(#m)"/>
+    </svg>`,
+  );
+  assert.equal(parsed.shapes.length, 2);
+  assert.match(parsed.warnings.join(' '), /обрезка\/маска \(2\)/);
+});
+
 test('web: parseTransform() composes matrix/translate/scale/rotate', () => {
   assert.deepEqual(parseTransform('translate(10,5)'), { a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 });
   const scaled = parseTransform('scale(2) translate(3,0)');
