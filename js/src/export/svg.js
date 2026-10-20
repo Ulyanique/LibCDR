@@ -130,7 +130,7 @@ function renderObject(object, options, out) {
   if (geometry?.type === 'path' && geometry.commands?.length) {
     const d = pathData(geometry.commands, geometry.closed);
     out.push(
-      `        <path${id} d="${d}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${attrs}/>`,
+      `        <path${id} d="${d}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -140,7 +140,7 @@ function renderObject(object, options, out) {
     const h = geometry.localHeight ?? geometry.height;
     const rx = geometry.cornerRadius ? geometry.cornerRadius * Math.min(w, h) * 0.5 : 0;
     out.push(
-      `        <rect${id} x="0" y="${fmt(-h, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${attrs}/>`,
+      `        <rect${id} x="0" y="${fmt(-h, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -150,7 +150,7 @@ function renderObject(object, options, out) {
     const rx = geometry.localRx ?? geometry.rx;
     const ry = geometry.localRy ?? geometry.ry;
     out.push(
-      `        <ellipse${id} cx="${fmt(rx, 4)}" cy="${fmt(-ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${attrs}/>`,
+      `        <ellipse${id} cx="${fmt(rx, 4)}" cy="${fmt(-ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -218,7 +218,7 @@ function pathData(commands, closed) {
  * @param {object} object
  * @param {boolean} fillIsNone
  * @param {SvgOptions} options
- * @returns {{color: string, width: number}}
+ * @returns {{color: string, width: number, attrs: string}}
  */
 function strokePaint(object, fillIsNone, options) {
   const stroke = object.stroke;
@@ -227,14 +227,37 @@ function strokePaint(object, fillIsNone, options) {
       return {
         color: stroke.color ? colorToCss(stroke.color) : '#000000',
         width: stroke.widthMm,
+        attrs: strokeAttrs(stroke),
       };
     }
-    return { color: 'none', width: 0 };
+    return { color: 'none', width: 0, attrs: '' };
   }
   if (fillIsNone) {
-    return { color: options.defaultStroke, width: options.defaultStrokeWidth };
+    return { color: options.defaultStroke, width: options.defaultStrokeWidth, attrs: '' };
   }
-  return { color: 'none', width: 0 };
+  return { color: 'none', width: 0, attrs: '' };
+}
+
+/**
+ * `stroke-linecap` / `stroke-linejoin` / `stroke-miterlimit` for an outline.
+ *
+ * Corel numbers caps 0 butt / 1 round / 2 square and joins 0 miter / 1 round /
+ * 2 bevel, i.e. the SVG order, so the values travel unchanged. Defaults are
+ * omitted to keep the markup quiet.
+ *
+ * @param {{caps?: number|null, join?: number|null, miterLimit?: number|null}} stroke
+ * @returns {string}
+ */
+function strokeAttrs(stroke) {
+  const caps = ['butt', 'round', 'square'][stroke.caps ?? 0] ?? 'butt';
+  const join = ['miter', 'round', 'bevel'][stroke.join ?? 0] ?? 'miter';
+  let attrs = '';
+  if (caps !== 'butt') attrs += ` stroke-linecap="${caps}"`;
+  if (join !== 'miter') attrs += ` stroke-linejoin="${join}"`;
+  if (Number.isFinite(stroke.miterLimit) && stroke.miterLimit !== 4) {
+    attrs += ` stroke-miterlimit="${fmt(stroke.miterLimit, 4)}"`;
+  }
+  return attrs;
 }
 
 /**

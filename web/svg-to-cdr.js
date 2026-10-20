@@ -335,6 +335,8 @@ export function buildVectorCdr(templateBytes, svgText, options = {}) {
 function localizeWarning(warning) {
   const template = /^(\w+) template taken from a separate document$/.exec(warning);
   if (template) return `шаблон для ${template[1]} взят из отдельного документа`;
+  const caps = /^(\w+) template does not store outline caps\/joins/.exec(warning);
+  if (caps) return `шаблон не хранит форму концов и соединений линии: обводка остаётся с прямыми концами`;
   return warning;
 }
 

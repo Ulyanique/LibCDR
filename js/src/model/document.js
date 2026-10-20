@@ -71,7 +71,7 @@ export class CdrObject {
     this.geometry = init.geometry ?? null;
     /** @type {import('../payload/common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null} */
     this.fill = init.fill ?? null;
-    /** @type {{color: object|null, widthPt: number|null, widthMm: number|null}|null} */
+    /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
     this.stroke = init.stroke ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
     this.text = init.text ?? null;
@@ -1237,6 +1237,9 @@ export class CdrDocument {
         color: loda.outline.color,
         widthPt: loda.outline.widthPt,
         widthMm: loda.outline.widthPt !== null ? (loda.outline.widthPt * 25.4) / 72 : null,
+        caps: loda.outline.caps,
+        join: loda.outline.join,
+        miterLimit: loda.outline.miterLimit,
       };
     }
   }

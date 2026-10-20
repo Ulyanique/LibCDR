@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 366 tests, ~9 s
+npm test              # 370 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,8 +269,8 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
-| `test/build.test.js` | 19 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
-| `test/web.test.js` | 29 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/build.test.js` | 22 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
+| `test/web.test.js` | 34 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 
@@ -347,9 +347,11 @@ no build step and no duplicated parser.
   plus JSON export and per-page/all-page downloads.
 * **SVG → CDR has two paths.** The default is the vector writer from §14:
   `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
-  into `ShapeSpec`s (rotation as an angle, curves flattened to segments, all
-  subpaths of one element kept in one object so holes stay holes, `<style>`
-  classes and `display:none` honoured) and
+  into `ShapeSpec`s (rotation as an angle, curves and arcs flattened to segments,
+  all subpaths of one element kept in one object so holes stay holes, `<style>`
+  classes and `display:none` honoured, sheared shapes emitted as exact contours,
+  alpha composited over the white page, stroke caps/joins carried where the
+  template can store them) and
   `buildVectorCdr()` clones template objects, so the download is an editable
   Corel document. The raster fallback draws the whole SVG into canvas and paints
   it into the `Bitmaps.dat` stream of a Corel-authored template, rewriting only
@@ -397,7 +399,11 @@ const { bytes } = buildShapeDocument(template, [
 ```
 
 `rotationDeg` is counter-clockwise in page space (Y-up), so it is the same
-number an SVG user computes as `-rotate(θ)`. `cornerRadiusMm` writes the
+number an SVG user computes as `-rotate(θ)`. `strokeCap` / `strokeJoin` use
+Corel's numbering (0 butt / 1 round / 2 square, 0 miter / 1 round / 2 bevel) and
+are only stored when the template payload actually has `endCaps` / `joinType` —
+object payloads written by this Corel version carry just colour and width, so
+`buildShapeDocument()` warns instead of pretending. `cornerRadiusMm` writes the
 rectangle's `f64` radius slot (a fraction of half the shorter side);
 `box` must be the box of the **rotated** shape — `rotatedExtents()` computes it
 when you know the size and angle. Paths accept a zero-height box, because a

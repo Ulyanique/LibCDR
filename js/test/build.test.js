@@ -142,6 +142,23 @@ test('build: applyAppearance rewrites only the fill and outline objects', () => 
   assert.ok(out.endsWith(rest), 'untouched tail must stay byte-identical');
 });
 
+test('build: applyAppearance writes outline caps only where the payload has the fields', () => {
+  const withFields =
+    '{"fill":{},"outline":{"color":"CMYK,USER,0,0,0,100,g","endCaps":"0","joinType":"0","miterLimit":"5","width":"1"}}';
+  const out = applyAppearance(withFields, { outline: { caps: 1, join: 2, miterLimit: 10 } });
+  assert.match(out, /"endCaps":"1"/);
+  assert.match(out, /"joinType":"2"/);
+  assert.match(out, /"miterLimit":"10"/);
+
+  // Object payloads in the corpus carry only colour + width: adding a key there
+  // would be guesswork, so it must stay untouched.
+  const payload = lodaPayload('re10_two_shapes.cdr');
+  const span = lodaJsonSpan(payload);
+  const text = new TextDecoder('latin1').decode(payload.subarray(span.start, span.end));
+  const untouched = applyAppearance(text, { outline: { caps: 1 } });
+  assert.equal(untouched, text);
+});
+
 test('build: rewriteLodaJson shifts section offsets and keeps the payload decodable', () => {
   const payload = lodaPayload('re10_two_shapes.cdr');
   const before = decodeLoda(payload);

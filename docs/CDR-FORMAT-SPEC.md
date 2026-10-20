@@ -519,6 +519,33 @@ Outline block:
 "outline": { "color": "CMYK255,USER,0,255,255,0,100,cccd19cb-…", "overprint": "0", "width": "10000" }
 ```
 
+Two different outline blocks appear in a document:
+
+* **object payloads** (one per shape) carry only `color`, `overprint` and
+  `width` — verified on every object blob in the corpus;
+* **style payloads** (the long one, 733 bytes in `re10`/`re17`) carry the full
+  property set: `angle`, `aspect`, `behindFill`, `dashAdjust`, `dashDotSpec`,
+  `dotLength`, `endCaps`, `joinType`, `justification`, arrow ids, `matrix`,
+  `miterLimit`, `scaleWithObject`, `screenSpec`, `shareArrow`, `type`,
+  `variableAttributes`.
+
+That split is why the writer can restyle colour and width of a single object but
+cannot give it round caps: `endCaps` / `joinType` / `miterLimit` exist only on
+the shared style payload. `applyAppearance()` therefore rewrites those keys
+**only where they are present** and `buildShapeDocument()` warns when an SVG
+stroke asks for caps the template cannot store.
+
+Enum values follow Corel's numbering, which is also what the binary `outl` chunk
+uses (`libcdr` maps 1 → round, 2 → square for caps and 1 → round, 2 → bevel for
+joins, everything else → butt / miter):
+
+| field | 0 | 1 | 2 |
+|-------|---|---|---|
+| `endCaps` | butt | round | square |
+| `joinType` | miter | round | bevel |
+
+`miterLimit` is a plain ASCII number (`"5"` is Corel's default, SVG's is 4).
+
 **Verified colour rules (corpus):**
 
 * A fill is *applied* only when `fill.type == 1` (solid). Objects that carry the
@@ -532,7 +559,43 @@ Outline block:
 Consequences for the object model: `re03` cyan `255,0,0,0`, `re04` magenta
 `0,255,0,0`, `re05` black, `re21` red stroke `0,255,255,0`.
 
-### 8.3 Layer names
+### 8.3 `loda` argument table (verified against `libcdr`)
+
+The blob is not only a directory plus sections: the first five words are the
+header of an **argument table**, and the geometry is just one argument in it.
+`CDRParser::readLoda()` (libcdr) reads:
+
+```text
+u32 chunk_length        // == payload length
+u32 num_of_args
+u32 start_of_args       // offsets, relative to the blob start
+u32 start_of_arg_types
+u32 chunk_type          // 0x01 rect, 0x02 ellipse, 0x03 line/curve,
+                        // 0x04 artistic text, 0x05 bitmap, 0x06 paragraph text,
+                        // 0x14 polygon, 0x25 path, 0x26 spline
+u32 offsets[num_of_args]  @ start_of_args
+u32 types[num_of_args]    @ start_of_arg_types, stored **back to front**
+```
+
+Each argument starts at its offset and begins with a `u32` type tag:
+
+| tag | meaning |
+|-----|---------|
+| `0x1e` (30) | geometry (rectangle / ellipse / path / text / bitmap / polygon) |
+| `0x14` (20) | fill style id |
+| `0x0a` (10) | line (outline) style id |
+| `0x64` (100) | transform matrix (X4+; `trfd`) |
+| `0xc8` (200) | style id |
+| `0x2af8` (11000) | polygon transform |
+| `0x1f40` (8000) | **fill opacity**: skip 10 bytes (`< 1300`) or 14 bytes, then `u16 / 1000` |
+| `0x4aba` (19130) | page size |
+
+The opacity argument is the only place a translucent fill could be stored — it
+is **not** part of the inline JSON (`"transparency": {}` is empty in every
+corpus blob). The converter therefore flattens SVG alpha over the white page
+instead of inventing an argument whose first 10–14 bytes are undocumented.
+
+### 8.4 Layer names
 
 Layer names are UTF-16LE strings at the end of the layer's `loda` payload,
 sometimes at an odd offset. Heuristic scoring (Latin/Cyrillic letters, spaces,
@@ -620,6 +683,10 @@ Verified by rendering the corpus and comparing against Corel's own
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
 | ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
 | Effects / blends / lenses | unknown | not present in the corpus |
+| Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
+| Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
+| `dashDotSpec` / `dotLength` | unknown | dashed outlines exist as keys in every style payload (`"0"` in the corpus); the pattern grammar is undocumented, so dashes are reported, not written |
+| Object JSON vs style JSON | likely | object payloads hold `color`/`width`, style payloads the full property set; whether CorelDRAW reads both is untested |
 
 Anything unknown is preserved byte-for-byte and surfaced as `unknown[]` on the
 object/page level, so no information is silently dropped.
@@ -644,6 +711,28 @@ node bin/cdr-js.js objects samples/re13_group.cdr
 # Render and compare against Corel's preview
 node bin/cdr-js.js svg samples/re10_two_shapes.cdr -o /tmp/x.svg
 ```
+
+## 14. External references
+
+Nothing in Corel's documentation describes the payload layer, so every claim
+above was checked against our own corpus and cross-read with the open-source
+implementations. Useful sources, in the order they help:
+
+| Source | What it is good for | What it is not |
+|--------|---------------------|----------------|
+| [`LibreOffice/libcdr`](https://github.com/LibreOffice/libcdr) (`src/lib/CDRParser.cpp`, `CDRContentCollector.cpp`) | the authoritative *reader*: section order, `readLoda` argument table, `outl` cap/join/dash fields, opacity argument, rectangle/ellipse layouts per version | no writer, no payload catalogue, no sample corpus (its `src/test/` only has unit-test C++) |
+| [`kaitai-io/coreldraw_cdr.ksy`](https://github.com/kaitai-io/coreldraw_cdr.ksy) | a declarative second opinion on the same structures; handy for field order and for the `trfd` matrix (`type == 0x08` at `offs + 8` from X5 on) | derived from libcdr, so it repeats its blind spots |
+| [`photopea/CDR-specification`](https://github.com/photopea/CDR-specification) | the clearest text on the **container**: RIFF, `vrsn`, `DISP`, `LIST cmpr` (two zlib parts + `CPng` header), `LIST stlt` | stops at the chunk level — `loda` is literally an empty section there, so it adds nothing about geometry or appearance |
+| [uniconvertor `cdr_explorer/chunks.py`](https://sourceforge.net/p/uniconvertor/code/HEAD/tree/formats/CDR/) | chunk-name glossary (`contnr`, `rotate`, `gradient`, arg tags) | CDR 4-era, incomplete |
+| CorelDRAW VBA/SDK enums | numbering of caps, joins, fill types, `trfd` flags | the stored values are the *old* enums, not the current API ones (kaitai's `fill_types` note) |
+
+**Sample corpora.** There is no public, plain-file CDR test set on GitHub: the
+few real drawings in public repositories (`PLLUG/pllug`, `rollends/…`,
+`aqshal36/SaeStudioTools`, the uniconvertor "testing base") are all stored in
+Git LFS, and the rest of what a `extension:cdr` search returns is Cadence ADS
+layouts, CIDER test vectors, `.castor.cdr` mappers or FrontPage `_vti_cnf`
+metadata — not CorelDRAW at all. Differential pairs made in CorelDRAW itself
+(`samples/`) remain the only trustworthy oracle.
 
 See also [`BinaryFormat.md`](BinaryFormat.md) and
 [`FormatNotes.md`](FormatNotes.md) for the original research journal, and

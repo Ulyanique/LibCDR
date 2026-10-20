@@ -37,7 +37,7 @@
 import { EditError } from '../errors.js';
 import { CdrDocument } from './document.js';
 import { toRiffNode, serializeRiff, leafNode, listNode } from '../riff-writer.js';
-import { decodeLoda } from '../payload/loda.js';
+import { decodeLoda, extractInlineJson } from '../payload/loda.js';
 import {
   applyAppearance,
   assertConsistent,
@@ -60,6 +60,9 @@ export const UNITS_PER_MM_BUILD = 10_000;
  * @property {[number, number, number]|null} [fill] RGB 0..255, `null` = no fill
  * @property {[number, number, number]|null} [stroke] RGB 0..255
  * @property {number} [strokeWidthMm]
+ * @property {number} [strokeCap] 0 butt, 1 round, 2 square
+ * @property {number} [strokeJoin] 0 miter, 1 round, 2 bevel
+ * @property {number} [miterLimit]
  * @property {number} [cornerRadiusMm] rectangles only
  * @property {number} [rotationDeg] counter-clockwise rotation in page space;
  *   `box` stays the axis-aligned box of the **rotated** shape
@@ -399,6 +402,12 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
 
   /** @type {BuildResult['placed']} */
   const placed = [];
+  // Which outline fields the template objects actually carry. A template whose
+  // inline JSON has only `color` / `width` cannot store caps or joins, and
+  // saying so once beats silently drawing butt caps.
+  /** @type {Map<string, {caps: boolean, join: boolean}>} */
+  const outlineFields = new Map();
+  const warnedOutline = new Set();
   let nextUsdn = 1;
   let guidSeed = 1;
 
@@ -427,9 +436,35 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
       : shape.stroke
         ? 1764
         : 0;
+    if (shape.strokeCap !== undefined || shape.strokeJoin !== undefined) {
+      if (!outlineFields.has(shape.kind)) {
+        const outline = extractInlineJson(template.loda)?.json?.outline ?? {};
+        const fields = {
+          caps: Object.prototype.hasOwnProperty.call(outline, 'endCaps'),
+          join: Object.prototype.hasOwnProperty.call(outline, 'joinType'),
+        };
+        outlineFields.set(shape.kind, fields);
+      }
+      const fields = /** @type {{caps: boolean, join: boolean}} */ (outlineFields.get(shape.kind));
+      const missing =
+        (shape.strokeCap !== undefined && !fields.caps) ||
+        (shape.strokeJoin !== undefined && !fields.join);
+      if (missing && !warnedOutline.has(shape.kind)) {
+        warnedOutline.add(shape.kind);
+        warnings.push(
+          `${shape.kind} template does not store outline caps/joins: the stroke keeps butt caps and miter joins`,
+        );
+      }
+    }
     const appearance = {
       fill: fillCmyk,
-      outline: { color: strokeCmyk, widthRaw: widthRawMm },
+      outline: {
+        color: strokeCmyk,
+        widthRaw: widthRawMm,
+        caps: shape.strokeCap,
+        join: shape.strokeJoin,
+        miterLimit: shape.miterLimit,
+      },
     };
 
     /** @type {Uint8Array} */

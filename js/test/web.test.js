@@ -369,6 +369,54 @@ test('web: parseSvg() reports paint it cannot carry', () => {
   assert.match(parsed.warnings.join(' '), /прозрачность \(1\)/);
 });
 
+test('web: parseSvg() flattens translucent paint over the white page', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <circle cx="50" cy="50" r="30" fill="#000" fill-opacity="0.4"/>
+      <rect x="0" y="0" width="10" height="10" fill="rgba(255,0,0,0.5)"/>
+      <rect x="20" y="0" width="10" height="10" fill="#00ff0080"/>
+    </svg>`,
+  );
+  // CDR's CMYK slots have no alpha: 40 % black on white is the grey Corel can
+  // store, which is what the shape looks like in the browser.
+  assert.deepEqual(parsed.shapes[0].fill, [153, 153, 153]);
+  assert.deepEqual(parsed.shapes[1].fill, [255, 128, 128]);
+  assert.deepEqual(parsed.shapes[2].fill, [127, 255, 127]);
+  assert.match(parsed.warnings.join(' '), /прозрачность \(3\) сведена к белому фону/);
+});
+
+test('web: parseSvg() writes a sheared rectangle as an exact contour', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <rect x="20" y="20" width="40" height="30" fill="#08c" transform="skewX(25)"/>
+    </svg>`,
+  );
+  assert.equal(parsed.shapes.length, 1);
+  const [shape] = parsed.shapes;
+  // A CDR rectangle stores rotation and scale, not shear: the outline travels as
+  // a path so the parallelogram stays exact.
+  assert.equal(shape.kind, 'path');
+  assert.equal(shape.contours.length, 1);
+  assert.equal(shape.contours[0].points.length, 4);
+  assert.match(parsed.warnings.join(' '), /скошенный элемент записан контуром/);
+});
+
+test('web: parseSvg() carries stroke caps and joins, and reports dashes', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <path d="M10 50 L50 50 L50 90" fill="none" stroke="#000" stroke-width="10"
+            stroke-linecap="round" stroke-linejoin="bevel" stroke-miterlimit="8"/>
+      <path d="M10 10 L90 10" fill="none" stroke="#000" stroke-width="4" stroke-dasharray="10 6"/>
+    </svg>`,
+  );
+  const [capped, dashed] = parsed.shapes;
+  assert.equal(capped.strokeCap, 1);
+  assert.equal(capped.strokeJoin, 2);
+  assert.equal(capped.miterLimit, 8);
+  assert.equal(dashed.strokeCap, undefined, 'no attribute means "leave the default"');
+  assert.match(parsed.warnings.join(' '), /пунктирная обводка \(1\) записана сплошной/);
+});
+
 test('web: parseTransform() composes matrix/translate/scale/rotate', () => {
   assert.deepEqual(parseTransform('translate(10,5)'), { a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 });
   const scaled = parseTransform('scale(2) translate(3,0)');

@@ -14,14 +14,20 @@
  * - nesting (`<g>`), `transform` (`matrix`, `translate`, `scale`, `rotate`),
  * - `width`/`height`/`viewBox` on the root, units `mm`, `cm`, `in`, `pt`, `px`,
  * - `rect` (including `rx`/`ry`), `circle`, `ellipse`,
- * - `path`, `polygon`, `polyline`, `line` — path data `M L H V C S Q T Z`,
- *   curves are flattened to straight segments,
+ * - `path`, `polygon`, `polyline`, `line` — path data `M L H V C S Q T Z`
+ *   plus elliptical arcs (`A`); curves and arcs are flattened to segments,
  * - rotation: the angle is kept and written as an object matrix,
- * - `fill` / `stroke` / `stroke-width` (presentation attributes and `style`),
- * - colours `#rgb`, `#rrggbb`, `rgb()`, a small set of names.
+ * - `fill` / `stroke` / `stroke-width` / `stroke-linecap` / `stroke-linejoin` /
+ *   `stroke-miterlimit` (presentation attributes, `style` and `<style>` rules),
+ * - colours `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, a small
+ *   set of names.
+ *
+ * Approximated, always with a warning: alpha is composited over the white page
+ * (CDR's CMYK slots have no alpha), a sheared shape becomes an exact contour,
+ * and a dashed stroke is written solid.
  *
  * Not supported (counted and reported): `text`, `image`, `use`, gradients,
- * patterns, filters, clip paths, opacity, arcs (`A`) and skew.
+ * patterns, filters, clip paths.
  *
  * @module web/svg-parse
  */
@@ -82,6 +88,9 @@ const PATH_TAGS = new Set(['path', 'polygon', 'polyline', 'line']);
  * @property {[number, number, number]|null} fill
  * @property {[number, number, number]|null} stroke
  * @property {number|undefined} strokeWidthMm
+ * @property {number} [strokeCap] 0 butt, 1 round, 2 square
+ * @property {number} [strokeJoin] 0 miter, 1 round, 2 bevel
+ * @property {number} [miterLimit]
  * @property {boolean} [rounded] the rectangle has a corner radius
  */
 
@@ -152,7 +161,8 @@ export function parseSvg(text, options = {}) {
 
   let rotated = 0;
   let truncated = false;
-  let skewWarned = false;
+  let skewed = 0;
+  let dashed = 0;
   let transparent = 0;
   let paintServers = 0;
   let hidden = 0;
@@ -230,9 +240,27 @@ export function parseSvg(text, options = {}) {
       stroke && Number.isFinite(strokeWidth) && strokeWidth > 0
         ? round(strokeWidth * elementScale)
         : undefined;
-    const opacity = Number(style.opacity ?? style['fill-opacity'] ?? 1);
-    if (Number.isFinite(opacity) && opacity < 1) transparent += 1;
-    const common = { fill, stroke, strokeWidthMm };
+    // Alpha cannot be stored in the CMYK slots the templates carry, so a
+    // translucent paint is composited over the white page instead: the colour
+    // that reaches CorelDRAW is what the shape looks like in a browser.
+    const groupOpacity = readAlpha(style.opacity, 1);
+    const fillAlpha =
+      fill === null ? 1 : groupOpacity * readAlpha(style['fill-opacity'], 1) * paintAlpha(style.fill);
+    const strokeAlpha =
+      stroke === null
+        ? 1
+        : groupOpacity * readAlpha(style['stroke-opacity'], 1) * paintAlpha(style.stroke);
+    if (fillAlpha < 0.999 || strokeAlpha < 0.999) transparent += 1;
+    const dashArray = String(style['stroke-dasharray'] ?? '').trim();
+    if (stroke && dashArray && !/^(none|0)$/.test(dashArray)) dashed += 1;
+    const common = {
+      fill: flattenOverWhite(fill, fillAlpha),
+      stroke: flattenOverWhite(stroke, strokeAlpha),
+      strokeWidthMm,
+      strokeCap: stroke ? capValue(style['stroke-linecap']) : undefined,
+      strokeJoin: stroke ? joinValue(style['stroke-linejoin']) : undefined,
+      miterLimit: stroke ? miterValue(style['stroke-miterlimit']) : undefined,
+    };
 
     if (PATH_TAGS.has(token.name)) {
       const contours = readContours(token);
@@ -291,15 +319,40 @@ export function parseSvg(text, options = {}) {
     const scaleY = Math.hypot(oriented.c, oriented.d);
     const angle = Math.atan2(oriented.b, oriented.a);
     const isRotated = Math.abs(oriented.b) > 1e-9 * Math.max(1, scaleX);
-    if (isRotated) rotated += 1;
 
-    // Non-orthogonal axes cannot be a rotated rectangle; report the skew once.
+    // Non-orthogonal axes cannot be a rotated rectangle or ellipse: a shear
+    // turns the outline into a parallelogram / a tilted ellipse. Such a shape is
+    // written as a contour instead, which the CDR object matrix expresses exactly.
     const dot = oriented.a * oriented.c + oriented.b * oriented.d;
-    if (Math.abs(dot) > 1e-6 * Math.max(1, scaleX * scaleY) && !skewWarned) {
-      skewWarned = true;
-      warnings.push('скошенные (skew) элементы записаны как повёрнутые рамки');
+    const sheared = Math.abs(dot) > 1e-6 * Math.max(1, scaleX * scaleY);
+    if (sheared) {
+      skewed += 1;
+      const points = outlineOf(token, geometry).map(([x, y]) => {
+        const point = transformPoint(oriented, x, y);
+        return { x: round(point.x), y: round(point.y) };
+      });
+      const skewedBox = boxOf(points);
+      shapes.push({
+        kind: 'path',
+        box: {
+          x: round(skewedBox.x),
+          y: round(skewedBox.y),
+          width: round(skewedBox.width),
+          height: round(skewedBox.height),
+        },
+        points,
+        contours: [{ points, closed: true }],
+        closed: true,
+        ...common,
+      });
+      if (shapes.length >= maxShapes) {
+        truncated = true;
+        break;
+      }
+      continue;
     }
 
+    if (isRotated) rotated += 1;
     const widthMm = geometry.width * scaleX;
     const heightMm = geometry.height * scaleY;
     const box =
@@ -349,6 +402,16 @@ export function parseSvg(text, options = {}) {
       `скрытые элементы (${hidden}) пропущены: display:none / visibility:hidden не переносятся`,
     );
   }
+  if (dashed > 0) {
+    warnings.push(
+      `пунктирная обводка (${dashed}) записана сплошной: шаблон CDR не хранит штриховку`,
+    );
+  }
+  if (skewed > 0) {
+    warnings.push(
+      `${skewed} ${skewed === 1 ? 'скошенный элемент записан' : 'скошенных элементов записаны'} контуром: матрица CDR не хранит скос`,
+    );
+  }
   if (paintServers > 0) {
     warnings.push(
       `градиент/узор (${paintServers}) заменён плоским цветом: заливки-ссылки не переносятся`,
@@ -356,7 +419,7 @@ export function parseSvg(text, options = {}) {
   }
   if (transparent > 0) {
     warnings.push(
-      `прозрачность (${transparent}) не переносится: цвет записан непрозрачным`,
+      `прозрачность (${transparent}) сведена к белому фону: альфа в CDR не записывается`,
     );
   }
   const rounded = shapes.filter((shape) => shape.rounded).length;
@@ -967,13 +1030,82 @@ function readGeometry(token) {
 }
 
 /**
+ * Outline of a rectangle or ellipse as a closed polygon in user units.
+ *
+ * Used when the element transform shears the shape: a CDR rectangle holds only
+ * a rotation and a scale, so the exact outline has to travel as a path.
+ *
+ * @param {Token} token
+ * @param {{x: number, y: number, width: number, height: number}} geometry
+ * @returns {[number, number][]}
+ */
+function outlineOf(token, geometry) {
+  const { x, y, width, height } = geometry;
+  if (token.name !== 'rect') {
+    const rx = width / 2;
+    const ry = height / 2;
+    const cx = x + rx;
+    const cy = y + ry;
+    const steps = 64;
+    /** @type {[number, number][]} */
+    const points = [];
+    for (let i = 0; i < steps; i += 1) {
+      const angle = (2 * Math.PI * i) / steps;
+      points.push([cx + rx * Math.cos(angle), cy + ry * Math.sin(angle)]);
+    }
+    return points;
+  }
+  const radius = Math.min(readCornerRadius(token), width / 2, height / 2);
+  if (!(radius > 0)) {
+    return [
+      [x, y],
+      [x + width, y],
+      [x + width, y + height],
+      [x, y + height],
+    ];
+  }
+  /** @type {[number, number][]} */
+  const points = [];
+  const steps = 8;
+  const arc = (cx, cy, from) => {
+    for (let i = 1; i <= steps; i += 1) {
+      const angle = from + (Math.PI / 2) * (i / steps);
+      points.push([cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)]);
+    }
+  };
+  points.push([x + radius, y]);
+  points.push([x + width - radius, y]);
+  arc(x + width - radius, y + radius, -Math.PI / 2);
+  points.push([x + width, y + height - radius]);
+  arc(x + width - radius, y + height - radius, 0);
+  points.push([x + radius, y + height]);
+  arc(x + radius, y + height - radius, Math.PI / 2);
+  points.push([x, y + radius]);
+  arc(x + radius, y + radius, Math.PI);
+  return points;
+}
+
+/**
  * @param {Record<string, string>} attrs
  * @returns {Record<string, string>}
  */
 function collectStyle(attrs) {
   /** @type {Record<string, string>} */
   const style = {};
-  for (const key of ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'opacity', 'display', 'visibility']) {
+  for (const key of [
+    'fill',
+    'stroke',
+    'stroke-width',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'stroke-miterlimit',
+    'stroke-dasharray',
+    'fill-opacity',
+    'stroke-opacity',
+    'opacity',
+    'display',
+    'visibility',
+  ]) {
     if (attrs[key] !== undefined) style[key] = String(attrs[key]).trim();
   }
   if (attrs.style) {
@@ -1026,6 +1158,109 @@ function readPaint(raw, fallback) {
   }
   const named = NAMED_COLORS[value];
   return named ?? fallback;
+}
+
+/**
+ * Opacity-like CSS value to a 0..1 factor. Percentages are accepted because SVG
+ * attributes allow them; anything unparsable falls back to `fallback`.
+ *
+ * @param {string|undefined} raw
+ * @param {number} fallback
+ * @returns {number}
+ */
+function readAlpha(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const text = String(raw).trim();
+  const percent = /^([\d.]+)%$/.exec(text);
+  const value = Number.parseFloat(percent ? percent[1] : text);
+  if (!Number.isFinite(value)) return fallback;
+  const scaled = percent ? value / 100 : value;
+  return Math.max(0, Math.min(1, scaled));
+}
+
+/**
+ * `stroke-linecap` → Corel's outline cap enum (0 butt, 1 round, 2 square).
+ *
+ * @param {string|undefined} raw
+ * @returns {number|undefined}
+ */
+function capValue(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'round') return 1;
+  if (value === 'square') return 2;
+  return value === 'butt' ? 0 : undefined;
+}
+
+/**
+ * `stroke-linejoin` → Corel's outline join enum (0 miter, 1 round, 2 bevel).
+ *
+ * @param {string|undefined} raw
+ * @returns {number|undefined}
+ */
+function joinValue(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'round') return 1;
+  if (value === 'bevel') return 2;
+  return value === 'miter' ? 0 : undefined;
+}
+
+/**
+ * `stroke-miterlimit` as a number; SVG's default is 4.
+ *
+ * @param {string|undefined} raw
+ * @returns {number|undefined}
+ */
+function miterValue(raw) {
+  if (raw === undefined || raw === '') return undefined;
+  const value = Number.parseFloat(String(raw));
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Alpha carried by the paint itself: `#rgba`, `#rrggbbaa` and the fourth
+ * component of `rgba(...)`. `readPaint()` keeps only the RGB channels, so the
+ * shape would otherwise turn opaque.
+ *
+ * @param {string|undefined} raw
+ * @returns {number}
+ */
+function paintAlpha(raw) {
+  if (raw === undefined || raw === null) return 1;
+  const value = String(raw).trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3,8})$/.exec(value);
+  if (hex) {
+    const digits = hex[1];
+    if (digits.length === 4) return Number.parseInt(digits[3] + digits[3], 16) / 255;
+    if (digits.length === 8) return Number.parseInt(digits.slice(6, 8), 16) / 255;
+    return 1;
+  }
+  const rgba = /^rgba\(([^)]+)\)$/.exec(value);
+  if (rgba) {
+    const parts = rgba[1].split(/[,\s/]+/).filter(Boolean);
+    return readAlpha(parts[3], 1);
+  }
+  return 1;
+}
+
+/**
+ * Composite a colour over the white page.
+ *
+ * CDR stores CMYK without an alpha channel, so translucent paint cannot be
+ * written as such. Blending keeps the shape's on-screen colour (the background
+ * of the converter is always white) instead of turning it opaque.
+ *
+ * @param {[number, number, number]|null} rgb
+ * @param {number} alpha
+ * @returns {[number, number, number]|null}
+ */
+function flattenOverWhite(rgb, alpha) {
+  if (!rgb) return null;
+  const a = Math.max(0, Math.min(1, alpha));
+  if (a >= 0.999) return rgb;
+  if (a <= 0.004) return null;
+  return /** @type {[number, number, number]} */ (
+    rgb.map((channel) => Math.round(channel * a + 255 * (1 - a)))
+  );
 }
 
 /**

@@ -309,6 +309,9 @@ export function extractFillDescriptor(bytes) {
  * @property {import('./common.js').CmykColor|null} color
  * @property {number|null} widthRaw
  * @property {number|null} widthPt
+ * @property {number|null} caps 0 butt, 1 round, 2 square
+ * @property {number|null} join 0 miter, 1 round, 2 bevel
+ * @property {number|null} miterLimit
  */
 
 /**
@@ -333,7 +336,34 @@ export function extractOutline(bytes) {
     color: color && color.space === 'cmyk' ? color : null,
     widthRaw: Number.isFinite(widthRaw) ? widthRaw : null,
     widthPt: Number.isFinite(widthRaw) ? unitsToPt(widthRaw) : null,
+    // Outline enums, as Corel numbers them: caps 0 butt / 1 round / 2 square,
+    // joins 0 miter / 1 round / 2 bevel. The same numbering drives the binary
+    // `outl` chunk (`libcdr` maps 1→round, 2→square|bevel), so a value read
+    // here can be written back unchanged.
+    caps: readOutlineEnum(outline.endCaps),
+    join: readOutlineEnum(outline.joinType),
+    miterLimit: readOutlineNumber(outline.miterLimit),
   };
+}
+
+/**
+ * Integer field of the inline outline JSON (Corel stores numbers as strings).
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function readOutlineEnum(value) {
+  const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : null;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function readOutlineNumber(value) {
+  const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : null;
 }
 
 /**

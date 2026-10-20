@@ -222,8 +222,9 @@ export function jsonObjectSpan(text, key) {
  * JSON stays as Corel wrote it (key order and number formatting included).
  *
  * @param {string} text inline JSON
- * @param {{fill?: [number, number, number, number]|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null}}} settings
- *   `fill: null` removes the solid fill (`type` → `"0"`)
+ * @param {{fill?: [number, number, number, number]|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}}} settings
+ *   `fill: null` removes the solid fill (`type` → `"0"`); `caps` / `join` use
+ *   Corel's numbering (0 butt / 1 round / 2 square, 0 miter / 1 round / 2 bevel)
  * @returns {string}
  */
 export function applyAppearance(text, settings) {
@@ -287,6 +288,21 @@ export function applyAppearance(text, settings) {
         '"width"',
         JSON.stringify(String(Math.round(settings.outline.widthRaw))),
       );
+    }
+    // Caps / joins are plain enum strings in the JSON. Only rewrite keys the
+    // template already has: adding one would change the object's key set, and a
+    // missing key simply means "Corel's default".
+    /** @type {[string, number|null|undefined][]} */
+    const outlineFields = [
+      ['"endCaps"', settings.outline.caps],
+      ['"joinType"', settings.outline.join],
+      ['"miterLimit"', settings.outline.miterLimit],
+    ];
+    for (const [key, value] of outlineFields) {
+      if (value === undefined || value === null) continue;
+      if (!outlineText.includes(`${key}:`)) continue;
+      const text = key === '"miterLimit"' ? String(value) : String(Math.round(value));
+      outlineText = replaceJsonValue(outlineText, key, JSON.stringify(text));
     }
     out = out.slice(0, span.start) + outlineText + out.slice(span.end);
   }
