@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, documentToSvg } from '../src/index.js';
+import { CdrDocument, cmykToCss, documentToSvg } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -60,11 +60,14 @@ test('svg: path geometry keeps absolute millimetres and the trfd matrix', () => 
 });
 
 test('svg: fills, strokes and "no fill" rendering', () => {
+  // Colours are the ones Corel's own preview prints for a solid ink patch (see
+  // INK_TARGETS): cyan 100 % is #00a0e3, magenta 100 % is #ec268f, not the
+  // textbook #00ffff / #ff00ff.
   const cyan = open('re03_rect_fill_c100').toSVG();
-  assert.match(cyan, /fill="#00ffff"/i);
+  assert.match(cyan, /fill="#00a0e3"/i);
 
   const magenta = open('re04_rect_fill_m100').toSVG();
-  assert.match(magenta, /fill="#ff00ff"/i);
+  assert.match(magenta, /fill="#ec268f"/i);
 
   // No fill → the preview draws only the outline in the default stroke colour.
   const empty = open('re02_rect').toSVG();
@@ -72,8 +75,13 @@ test('svg: fills, strokes and "no fill" rendering', () => {
 
   // Stroke widths are emitted in millimetres: re21's 10 000 page units = 1 mm
   // (10000 / 254000 in = 0.03937 in ≈ 2.83 pt).
-  const red = open('re21_outline_red').toSVG();
-  assert.match(red, /stroke="#ff0000"/i);
+  // The outline is CMYK magenta + yellow, so the preview prints the measured
+  // two-ink red of the conversion table, not the textbook #ff0000.
+  const redDoc = open('re21_outline_red');
+  const red = redDoc.toSVG();
+  const redStroke = [...redDoc.objects()].find((object) => object.stroke)?.stroke?.color;
+  assert.ok(redStroke);
+  assert.match(red, new RegExp(`stroke="${cmykToCss(redStroke)}"`));
   assert.match(red, /stroke-width="1"/);
 });
 
@@ -177,11 +185,34 @@ test('svg: fountain fills become a linearGradient along the stored angle', () =>
   // The ramp runs towards the lower right: `x` grows, `y` shrinks (Y-down SVG).
   const [, id, x1, y1, x2, y2] = gradients[0].map(Number);
   assert.ok(x2 > x1 && y2 < y1, `ramp ${x1},${y1} → ${x2},${y2} points down-right`);
-  assert.match(defs[1], /<stop offset="0" stop-color="#000000"\/>/);
+  // Stop 0 is the primary colour (CMYK 0 0 0 100 → print black #373435),
+  // stop 1 the secondary one (no ink → white).
+  assert.match(defs[1], /<stop offset="0" stop-color="#373435"\/>/);
   assert.match(defs[1], /<stop offset="1" stop-color="#ffffff"\/>/);
   // Both tiles reference their own gradient.
   assert.ok(svg.includes(`fill="url(#grad-${first.id})"`));
   assert.equal((svg.match(/fill="url\(#grad-/g) ?? []).length, objects.length);
+});
+
+test('svg: objects are painted bottom-up by usdn', () => {
+  // Corel draws the larger `usdn` on top; the object arrays arrive top-first.
+  // In `re13` the cyan circle (usdn 14) covers the magenta square (usdn 13).
+  const doc = open('re13_group');
+  const group = [...doc.objects()].find((object) => object.kind === 'group');
+  assert.deepEqual(
+    group.children.map((child) => child.fill.c > 0 ? 'cyan' : 'magenta'),
+    ['cyan', 'magenta'],
+    'children arrive top-first',
+  );
+  const svg = doc.toSVG();
+  const magentaAt = svg.indexOf('fill="#ec268f"');
+  const cyanAt = svg.indexOf('fill="#00a0e3"');
+  assert.ok(magentaAt > 0 && cyanAt > 0);
+  assert.ok(magentaAt < cyanAt, 'the square is painted before the circle');
+
+  // The same ordering puts the orange triangle of `test.cdr` above the plate.
+  const testSvg = open('test').toSVG();
+  assert.ok(testSvg.indexOf('data-id="13"') < testSvg.indexOf('data-id="12"'));
 });
 
 test('svg: bitmap objects are embedded as an <image>', () => {
@@ -221,16 +252,26 @@ test('svg: master page is only rendered when requested', () => {
 });
 
 test('svg: groups nest children with their own transforms', () => {
+  // A group's `trfd` repeats where the children already are (their matrices map
+  // straight onto the page), so the group carries no transform of its own —
+  // re-applying it would shift the whole group by the group translation.
   const group = open('re13_group').toSVG();
-  const outer = /<g data-id="\d+"[^>]*matrix\(/.exec(group);
-  assert.ok(outer, 'group carries its own matrix');
-  // Two children inside the group.
-  const groupBody = group.slice(group.indexOf('data-id'));
+  assert.match(group, /<g data-id="9">/);
+  const groupBody = group.slice(group.indexOf('data-id="9"'));
   assert.ok((groupBody.match(/data-id="/g) ?? []).length >= 3);
+  // The children do carry matrices, and the union of their boxes is the group box.
+  const children = [...groupBody.matchAll(/data-id="(1[01])"[^>]*matrix\(([^)]+)\)/g)];
+  assert.equal(children.length, 2);
 
-  const moved = open('re24_group_moved').toSVG();
-  const matrixOf = (svg) => /matrix\(([^)]+)\)/.exec(svg)[1].split(/[\s,]+/).map(Number)[4];
-  assert.ok(matrixOf(moved) > matrixOf(group), 'translated group has a larger x translation');
+  // Moving the group moves every child matrix by the same amount.
+  const tx = (svg, id) => {
+    const match = new RegExp(`data-id="${id}"[^>]*matrix\\([^)]*\\)`).exec(svg);
+    return match[0].split(/[\s,]+/).slice(-2).map(Number)[0];
+  };
+  const groupX = [10, 11].map((id) => tx(group, id));
+  const movedX = [10, 11].map((id) => tx(open('re24_group_moved').toSVG(), id));
+  assert.ok(movedX[0] > groupX[0] && movedX[1] > groupX[1], 'translated group moved');
+  assert.ok(Math.abs((movedX[0] - groupX[0]) - (movedX[1] - groupX[1])) < 1e-6, 'by one delta');
 });
 
 test('svg: standalone exporter matches CdrDocument#toSVG', () => {

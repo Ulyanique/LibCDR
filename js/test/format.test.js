@@ -34,6 +34,8 @@ import {
   FORMAT_VERSIONS,
   UNITS_PER_POINT,
   parseColorString,
+  cmykToRgb,
+  INK_TARGETS,
   transformProperties,
   matrixDecomposition,
   decodeX7Riff,
@@ -416,4 +418,58 @@ test('geometry: page units are 0.1 µm (10 000 per mm)', () => {
   assert.ok(objectBox);
   assert.equal(objectBox.width, 50);
   assert.equal(objectBox.height, 30);
+});
+
+test('payload: CMYK conversion is calibrated on Corel previews', () => {
+  const solid = (c, m, y, k) => cmykToRgb({ space: 'cmyk', c, m, y, k });
+  // A solid 100 % patch lands exactly on the colour Corel prints for it.
+  assert.deepEqual(solid(255, 0, 0, 0), { r: 0, g: 160, b: 227 }, 'cyan');
+  assert.deepEqual(solid(0, 255, 0, 0), { r: 236, g: 38, b: 143 }, 'magenta');
+  assert.deepEqual(solid(0, 0, 0, 255), { r: 55, g: 52, b: 53 }, 'black');
+  assert.deepEqual(solid(0, 0, 0, 0), { r: 255, g: 255, b: 255 }, 'paper');
+  assert.deepEqual(INK_TARGETS.c, [0, 160, 227]);
+
+  // The ramp is not linear: the black → white fountain of `samples/test.cdr`
+  // measures 233 / 153 / 75 at 20 / 50 / 80 % ink.
+  const measured = [
+    [0.2, 233],
+    [0.5, 153],
+    [0.8, 75],
+  ];
+  for (const [amount, expected] of measured) {
+    const channel = solid(0, 0, 0, Math.round(amount * 255)).r;
+    assert.ok(Math.abs(channel - expected) <= 3, `${amount * 100}% ink: ${channel} vs ${expected}`);
+  }
+  // Two inks interpolate between measured patches instead of clamping at the
+  // first one: cyan + yellow prints as a green (the plate of `test.cdr`).
+  assert.deepEqual(solid(255, 0, 255, 0), { r: 0, g: 168, b: 89 }, 'cyan + yellow');
+  assert.deepEqual(solid(0, 255, 255, 0), { r: 237, g: 50, b: 55 }, 'magenta + yellow');
+  // ...and CMYK mixes stay inside the ink cube.
+  const mixed = solid(255, 255, 0, 128);
+  assert.ok(mixed.r <= 75 && mixed.g <= 93 && mixed.b <= 136);
+});
+
+test('payload: polygon objects are rebuilt from one side plus a rotation', () => {
+  // `test.cdr` object 12 is an equilateral triangle: the geometry argument holds
+  // one side and the polygon transform rotates it into a closed contour.
+  const doc = CdrDocument.open(read('test.cdr'));
+  const triangle = [...doc.objects()].find((object) => object.id === 12);
+  assert.equal(triangle.loda.typeCode, 20);
+  assert.equal(triangle.loda.geometry.kind, 'path');
+  assert.equal(triangle.loda.geometry.closed, true);
+  assert.equal(triangle.loda.geometry.commands.length, 3);
+  assert.deepEqual(
+    triangle.loda.geometry.commands.map((command) => command.op),
+    ['move', 'line', 'line'],
+  );
+  // The contour spans the object box once the `trfd` scale is applied.
+  const xs = triangle.loda.geometry.points.map((point) => point.x);
+  const ys = triangle.loda.geometry.points.map((point) => point.y);
+  const matrix = triangle.transform.matrix;
+  // Local page units × `trfd` scale → millimetres (10 000 units per mm).
+  const width = ((Math.max(...xs) - Math.min(...xs)) * Math.abs(matrix.xx)) / 10_000;
+  const height = ((Math.max(...ys) - Math.min(...ys)) * Math.abs(matrix.yy)) / 10_000;
+  assert.ok(Math.abs(width - triangle.bbox.width) < 0.01, `width ${width}`);
+  assert.ok(Math.abs(height - triangle.bbox.height) < 0.01, `height ${height}`);
+  assert.equal(triangle.geometry.type, 'path');
 });

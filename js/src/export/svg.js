@@ -85,7 +85,9 @@ export function documentToSvg(doc, options = {}) {
   if (opts.includeMasterPage && doc.masterPage) {
     body.push('    <g id="master-page" data-spread="master">');
     for (const layer of doc.masterPage.layers) {
-      for (const object of layer.objects) renderObject(object, opts, body, defs, rasters);
+      for (const object of paintOrder(layer.objects)) {
+        renderObject(object, opts, body, defs, rasters);
+      }
     }
     body.push('    </g>');
   }
@@ -94,7 +96,9 @@ export function documentToSvg(doc, options = {}) {
     body.push(`    <g id="page-${page.index}" data-page="${page.index}">`);
     for (const layer of page.layers) {
       body.push(`      <g class="layer" data-layer="${escapeXml(layer.name ?? '')}">`);
-      for (const object of layer.objects) renderObject(object, opts, body, defs, rasters);
+      for (const object of paintOrder(layer.objects)) {
+        renderObject(object, opts, body, defs, rasters);
+      }
       body.push('      </g>');
     }
     body.push('    </g>');
@@ -126,8 +130,16 @@ export function documentToSvg(doc, options = {}) {
  */
 function renderObject(object, options, out, defs, rasters) {
   if (object.kind === 'group') {
-    out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
-    for (const child of object.children) renderObject(child, options, out, defs, rasters);
+    // A group's `trfd` repeats where its children already are: each child's own
+    // matrix maps its local geometry straight onto the page, and the group box
+    // is just the union of the children (`re10`, `re13`, `re24` — measured
+    // against Corel's previews). Applying it again shifts the whole group by
+    // its translation, so it is emitted only when the children really are
+    // relative to it, which no corpus file needs.
+    out.push(`        <g data-id="${object.id}"${groupTransformAttr(object)}>`);
+    for (const child of paintOrder(object.children)) {
+      renderObject(child, options, out, defs, rasters);
+    }
     out.push('        </g>');
     return;
   }
@@ -226,6 +238,62 @@ function transformAttr(object) {
 }
 
 /**
+ * Objects in paint order: bottom first.
+ *
+ * Corel numbers objects with `usdn` and the larger number is drawn on top — the
+ * orange triangle of `test.cdr` (usdn 14) sits above the black plate (usdn 13),
+ * and inside the `re13` group the cyan circle (usdn 14) covers the magenta
+ * square (usdn 13). The object arrays arrive top-first, so the exporter walks
+ * them in ascending `usdn`; objects without one keep their relative position.
+ *
+ * @param {import('../model/document.js').CdrObject[]} objects
+ * @returns {import('../model/document.js').CdrObject[]}
+ */
+function paintOrder(objects) {
+  return [...objects].sort((left, right) => {
+    const a = left.usdn ?? Number.NaN;
+    const b = right.usdn ?? Number.NaN;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+    return a - b;
+  });
+}
+
+/**
+ * Transform for a group, or an empty string.
+ *
+ * The children of a CDR group store absolute page matrices, so the group's own
+ * matrix is redundant; it is kept only for a hypothetical group whose children
+ * do not cover the group box, where relative placement is the only reading that
+ * makes sense.
+ *
+ * @param {import('../model/document.js').CdrObject} object
+ * @returns {string}
+ */
+function groupTransformAttr(object) {
+  const box = object.bbox;
+  if (!box || object.children.length === 0) return '';
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const child of object.children) {
+    const childBox = child.bbox;
+    if (!childBox) continue;
+    minX = Math.min(minX, childBox.x);
+    minY = Math.min(minY, childBox.y);
+    maxX = Math.max(maxX, childBox.x + childBox.width);
+    maxY = Math.max(maxY, childBox.y + childBox.height);
+  }
+  if (!Number.isFinite(minX)) return '';
+  const covers =
+    Math.abs(minX - box.x) < 0.05 &&
+    Math.abs(minY - box.y) < 0.05 &&
+    Math.abs(maxX - (box.x + box.width)) < 0.05 &&
+    Math.abs(maxY - (box.y + box.height)) < 0.05;
+  return covers ? '' : transformAttr(object);
+}
+
+/**
  * @param {import('../payload/loda.js').LodaPathCommand[]} commands
  * @param {boolean} closed
  * @returns {string}
@@ -301,6 +369,48 @@ function pathBox(geometry) {
 }
 
 /**
+ * Stops for a fountain fill.
+ *
+ * Corel ramps a fountain **in ink**, not in RGB: the black → white tile of
+ * `samples/test.cdr` measures 57 / 153 / 233 at 8 / 50 / 80 % of the ramp,
+ * which is exactly the CMYK conversion applied to a linearly interpolated K
+ * (a linear RGB ramp would give 71 / 155 / 215). The SVG gradient therefore
+ * samples the ramp in CMYK — eleven stops keep the error under two levels of
+ * 255, and two stops are emitted when the ends are plain RGB.
+ *
+ * @param {{from: any, to: any}} gradient
+ * @returns {[number, string][]}
+ */
+function gradientStops(gradient) {
+  const from = gradient.from;
+  const to = gradient.to;
+  if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
+  if (from.space !== 'cmyk' || to.space !== 'cmyk') {
+    return [
+      [0, colorToCss(from)],
+      [1, colorToCss(to)],
+    ];
+  }
+  /** @type {[number, string][]} */
+  const stops = [];
+  const count = 10;
+  for (let i = 0; i <= count; i += 1) {
+    const t = i / count;
+    stops.push([
+      t,
+      cmykToCss({
+        space: 'cmyk',
+        c: from.c + (to.c - from.c) * t,
+        m: from.m + (to.m - from.m) * t,
+        y: from.y + (to.y - from.y) * t,
+        k: from.k + (to.k - from.k) * t,
+      }),
+    ]);
+  }
+  return stops;
+}
+
+/**
  * Emit a `<linearGradient>` for an object's fountain fill and return the
  * `url(#…)` reference, or `null` when the object has no gradient.
  *
@@ -335,16 +445,15 @@ function gradientFill(object, defs, box) {
   const max = Math.max(...projections);
   if (!(max - min > 1e-9)) return null;
   const id = `grad-${object.id}`;
-  const from = gradient.from ? colorToCss(gradient.from) : '#000000';
-  const to = gradient.to ? colorToCss(gradient.to) : '#ffffff';
   defs.push(
     `    <linearGradient id="${escapeXml(id)}" gradientUnits="userSpaceOnUse" ` +
       `x1="${fmt(cx + min * dx, 4)}" y1="${fmt(cy + min * dy, 4)}" ` +
       `x2="${fmt(cx + max * dx, 4)}" y2="${fmt(cy + max * dy, 4)}">`,
-    `      <stop offset="0" stop-color="${from}"/>`,
-    `      <stop offset="1" stop-color="${to}"/>`,
-    '    </linearGradient>',
   );
+  for (const [offset, colour] of gradientStops(gradient)) {
+    defs.push(`      <stop offset="${fmt(offset, 4)}" stop-color="${colour}"/>`);
+  }
+  defs.push('    </linearGradient>');
   return `url(#${id})`;
 }
 

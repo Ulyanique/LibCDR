@@ -25,6 +25,7 @@ import {
   bitmapThumbnail,
   base64Encode,
   detectColorSpace,
+  cmykToRgb,
   encodePng,
   zlibStore,
 } from '../src/index.js';
@@ -318,11 +319,16 @@ test('bitmap: 32-bpp CMYK records are told apart from BGRA', () => {
   const [plate] = doc.bitmaps();
   assert.equal(plate.bitsPerPixel, 32);
   assert.equal(plate.colorSpace, 'cmyk');
-  // K = 0, C = 255, M = 0, Y = 255 is green — the colour around the red centre.
+  // C = 255, M = 0, Y = 255, K = 0 is green — the colour around the red centre.
   const pixels = bitmapToRgb(plate);
   const corner = (5 * plate.width + 5) * 3;
-  assert.ok(pixels[corner + 1] > 200, `green channel ${pixels[corner + 1]}`);
-  assert.ok(pixels[corner] < 60 && pixels[corner + 2] < 60);
+  const expected = cmykToRgb({ space: 'cmyk', c: 255, m: 0, y: 255, k: 0 });
+  assert.deepEqual(Array.from(pixels.subarray(corner, corner + 3)), [
+    expected.r,
+    expected.g,
+    expected.b,
+  ]);
+  assert.ok(expected.g > 100 && expected.r < 60, 'a two-ink green, not magenta');
 
   // An opaque fourth byte is alpha, not ink.
   const bgra = new Uint8Array(4 * 4);

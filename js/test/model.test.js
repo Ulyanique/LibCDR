@@ -163,7 +163,7 @@ test('model: SVG preview renders geometry, fills and transforms', () => {
   const doc = open('re04_rect_fill_m100.cdr');
   const svg = doc.toSVG();
   assert.match(svg, /<svg[^>]+viewBox="0 0 210 297"/);
-  assert.match(svg, /fill="#ff00ff"/i);
+  assert.match(svg, /fill="#ec268f"/i);
   assert.match(svg, /<(path|rect|ellipse)[^>]+data-id="9"/);
   assert.match(svg, /transform="matrix\(/);
   // Y-up → Y-down flip around the page centre (verified origin).

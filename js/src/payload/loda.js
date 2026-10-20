@@ -490,6 +490,177 @@ export function findGeometrySection(bytes) {
 }
 
 /**
+ * Read the `loda` argument table (§8.3 of the format spec).
+ *
+ * The header is five words — length, argument count, offset table offset, type
+ * table offset, chunk type — followed by `numArgs` offsets and just as many
+ * type tags, the latter stored **back to front** (`CDRParser::readLoda`).
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{chunkType: number|null, offsets: Map<number, number>}} type → offset
+ */
+export function readLodaArguments(bytes) {
+  /** @type {Map<number, number>} */
+  const offsets = new Map();
+  if (bytes.length < 20) return { chunkType: null, offsets };
+  const numArgs = u32(bytes, 4);
+  const startOfArgs = u32(bytes, 8);
+  const startOfArgTypes = u32(bytes, 12);
+  const chunkType = u32(bytes, 16);
+  if (numArgs === 0 || numArgs > 64) return { chunkType, offsets };
+  if (startOfArgs + numArgs * 4 > bytes.length) return { chunkType, offsets };
+  if (startOfArgTypes + numArgs * 4 > bytes.length) return { chunkType, offsets };
+  for (let i = 0; i < numArgs; i += 1) {
+    const offset = u32(bytes, startOfArgs + i * 4);
+    const type = u32(bytes, startOfArgTypes + (numArgs - 1 - i) * 4);
+    if (offset >= bytes.length) continue;
+    if (!offsets.has(type)) offsets.set(type, offset);
+  }
+  return { chunkType, offsets };
+}
+
+/**
+ * Polygon geometry (`loda` chunk type `0x14`).
+ *
+ * Corel stores **one side** of the polygon and builds the rest by rotation: the
+ * point list is a polyline, rotated by `2π / numAngles` for every further side
+ * (`CDRPolygon::create` in libcdr). The result is then scaled and shifted by the
+ * polygon transform `(rx, ry, cx, cy)` into local object units.
+ *
+ * Verified on `samples/test.cdr` object 12 (the orange triangle): the geometry
+ * argument holds three collinear points `(0, 10⁷)`, `(4330127, 2500000)`,
+ * `(8660254, -5000000)` — one side of an equilateral triangle — and the
+ * transform `rx = ry = 0.01514935`, `cx = 26330`, `cy = 779404`. Three rotated
+ * copies land on a triangle whose local width is `√3 · 10⁷ · rx = 262 394`
+ * units; the object matrix scales it by 1.3706 into the 35.96 × 31.15 mm box of
+ * Corel's preview.
+ *
+ * @param {Uint8Array} bytes
+ * @param {Map<number, number>} args type → offset
+ * @returns {{kind: 'path', points: {x: number, y: number, flag: number}[], commands: object[], closed: boolean, hasBezier: boolean, pointCount: number}|null}
+ */
+export function parsePolygon(bytes, args) {
+  const geometryAt = args.get(0x1e);
+  const transformAt = args.get(0x2af8);
+  if (geometryAt === undefined || transformAt === undefined) return null;
+  if (geometryAt + 4 > bytes.length) return null;
+
+  const count = bytes[geometryAt] | (bytes[geometryAt + 1] << 8);
+  if (count < 2 || count > 4096) return null;
+  const pointsAt = geometryAt + 4;
+  if (pointsAt + count * 8 > bytes.length) return null;
+  /** @type {{x: number, y: number}[]} */
+  const base = [];
+  for (let i = 0; i < count; i += 1) {
+    base.push({ x: i32(bytes, pointsAt + i * 8), y: i32(bytes, pointsAt + i * 8 + 4) });
+  }
+
+  // Polygon transform, laid out as `CDRParser::readPolygonTransform` reads it.
+  let at = transformAt;
+  if (at + 16 > bytes.length) return null;
+  const numAngles = u32(bytes, at);
+  at += 4;
+  const nextPoint = u32(bytes, at);
+  at += 4;
+  at += nextPoint <= 1 ? 4 : 0; // a second word when the first one says "1"
+  at += 4; // reserved
+  if (at + 24 > bytes.length) return null;
+  const rx = f64(bytes, at);
+  const ry = f64(bytes, at + 8);
+  const cx = i32(bytes, at + 16);
+  const cy = i32(bytes, at + 20);
+  if (!(numAngles >= 3 && numAngles <= 1024)) return null;
+  if (![rx, ry].every(Number.isFinite)) return null;
+
+  const step = (2 * Math.PI) / numAngles;
+  /** @type {{x: number, y: number, flag: number}[]} */
+  const points = [];
+  for (let corner = 0; corner < numAngles; corner += 1) {
+    const angle = step * corner;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    for (const point of base) {
+      points.push({
+        x: cx + rx * (point.x * cos - point.y * sin),
+        y: cy + ry * (point.x * sin + point.y * cos),
+        flag: 0,
+      });
+    }
+  }
+  const outline = simplifyContour(points);
+  // One closed contour: the first vertex is a move, every other one a line.
+  /** @type {object[]} */
+  const commands = outline.map((point, index) =>
+    index === 0
+      ? { op: 'move', x: Math.round(point.x), y: Math.round(point.y) }
+      : { op: 'line', x: Math.round(point.x), y: Math.round(point.y) },
+  );
+  return {
+    kind: 'path',
+    points: outline.map((point) => ({
+      x: Math.round(point.x),
+      y: Math.round(point.y),
+      flag: 0,
+    })),
+    commands,
+    closed: true,
+    hasBezier: false,
+    pointCount: outline.length,
+  };
+}
+
+/**
+ * Drop repeated and collinear vertices of a closed contour.
+ *
+ * The rotation in {@link parsePolygon} lays whole copies of the side next to
+ * each other, so a triangle built from a three-point side arrives with nine
+ * vertices: three corners and six points sitting on the edges.
+ *
+ * @param {{x: number, y: number}[]} points
+ * @returns {{x: number, y: number}[]}
+ */
+function simplifyContour(points) {
+  if (points.length < 3) return points;
+  let span = 0;
+  for (const point of points) {
+    span = Math.max(span, Math.abs(point.x), Math.abs(point.y));
+  }
+  const tolerance = Math.max(1, span * 1e-4);
+
+  /** @type {{x: number, y: number}[]} */
+  let current = [];
+  for (const point of points) {
+    if (current.some((kept) => Math.hypot(point.x - kept.x, point.y - kept.y) <= tolerance)) continue;
+    current.push(point);
+  }
+  if (current.length < 3) return current;
+
+  // The rotated copies arrive out of order (side AB, then CA, then BC) and carry
+  // the sub-points of the side, so the outline is their convex hull: a Corel
+  // polygon is a regular convex one (`numAngles` corners).
+  const sorted = [...current].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  /** @type {{x: number, y: number}[]} */
+  const hull = [];
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  for (const point of sorted) {
+    while (hull.length >= 2 && cross(hull[hull.length - 2], hull[hull.length - 1], point) <= tolerance * tolerance) {
+      hull.pop();
+    }
+    hull.push(point);
+  }
+  const lower = hull.length + 1;
+  for (let i = sorted.length - 2; i >= 0; i -= 1) {
+    const point = sorted[i];
+    while (hull.length >= lower && cross(hull[hull.length - 2], hull[hull.length - 1], point) <= tolerance * tolerance) {
+      hull.pop();
+    }
+    hull.push(point);
+  }
+  hull.pop();
+  return hull.length >= 3 ? hull : current;
+}
+
+/**
  * Parse a path section body (`u32 count` + points + flags).
  *
  * @param {Uint8Array} body
@@ -672,7 +843,14 @@ export function decodeLoda(bytes) {
   const objectKind = kindFromCode(typeCode ?? -1);
 
   const sectionAt = findGeometrySection(bytes);
-  const geometry = sectionAt >= 0 ? parseGeometry(bytes.subarray(sectionAt), objectKind) : null;
+  const args = readLodaArguments(bytes);
+  const geometry =
+    typeCode === LODA_TYPE.POLYGON
+      ? parsePolygon(bytes, args.offsets) ??
+        (sectionAt >= 0 ? parseGeometry(bytes.subarray(sectionAt), objectKind) : null)
+      : sectionAt >= 0
+        ? parseGeometry(bytes.subarray(sectionAt), objectKind)
+        : null;
   const inline = extractInlineJson(bytes);
 
   return {

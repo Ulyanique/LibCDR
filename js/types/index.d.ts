@@ -430,6 +430,18 @@ export declare function ptToUnits(pt: number): number;
 export declare function cmyk(c: number, m: number, y: number, k: number): CmykColor;
 export declare function cmykToRgb(color: CmykColor): RgbColor;
 export declare function cmykToCss(color: CmykColor): string;
+/** sRGB each 100 % ink prints as, measured on Corel's previews. */
+export declare const INK_TARGETS: Readonly<{
+  cmy: readonly [number, number, number];
+  my: readonly [number, number, number];
+  cy: readonly [number, number, number];
+  cm: readonly [number, number, number];
+  c: readonly [number, number, number];
+  m: readonly [number, number, number];
+  y: readonly [number, number, number];
+  k: readonly [number, number, number];
+  white: readonly [number, number, number];
+}>;
 export declare function parseColorString(text: string): CmykColor | RgbColor | null;
 export declare function extractUtf16Strings(bytes: Uint8Array, minLength?: number): string[];
 export declare function extractAsciiRuns(bytes: Uint8Array, minLength?: number): string[];

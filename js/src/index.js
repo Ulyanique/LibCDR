@@ -144,6 +144,7 @@ export {
   cmyk,
   cmykToRgb,
   cmykToCss,
+  INK_TARGETS,
   parseColorString,
   extractUtf16Strings,
   extractUtf16StringsAnyParity,

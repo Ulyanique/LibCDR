@@ -129,7 +129,7 @@ test('cli: roundtrip exits 0 when bytes are identical', () => {
 test('cli: svg renders to stdout or a file', () => {
   const svg = run(['svg', sample('re04_rect_fill_m100.cdr')]);
   assert.match(svg, /<svg[^>]+viewBox="0 0 210 297"/);
-  assert.match(svg, /fill="#ff00ff"/i);
+  assert.match(svg, /fill="#ec268f"/i);
 
   const out = path.join(tmp, 'preview.svg');
   run(['svg', sample('re25_page2.cdr'), '--page', '2', '-o', out]);

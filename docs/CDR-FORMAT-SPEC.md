@@ -723,7 +723,10 @@ Verified by rendering the corpus and comparing against Corel's own
   `<ellipse>` `cx = rx, cy = -ry`), the matrix supplies the scale.
 * Text is counter-flipped (`scale(1 -1)`) and sized in millimetres
   (12 pt → 4.2333 mm).
-* Colours come from the normalised CMYK (naive device conversion, no ICC).
+* Colours come from the normalised CMYK through a Neugebauer mix of the eight
+  ink combinations (§11.1), calibrated on Corel's own previews. No ICC profile
+  is applied: a document that embeds one (`embed/embedding*`) renders through
+  the same table.
 * A bitmap object is drawn as `<image>` inside a locally Y-flipped group, filling
   its page box; the PNG is a 512-px box-filtered thumbnail embedded as a
   `data:` URI (`{ bitmaps: false }` turns the raster off, `maxBitmapPx` sizes it).
@@ -732,6 +735,40 @@ Verified by rendering the corpus and comparing against Corel's own
   object's **local** box onto the direction of `angle`, so the object matrix
   (rotation, scale) carries the gradient along unchanged. `primaryColor` /
   `secondaryColor` become stops 0 / 1.
+
+---
+
+### 11.1 CMYK → sRGB, calibrated on the previews
+
+The corpus carries no ICC profile, so Corel's `previews/page1.png` thumbnails
+are the only ground truth for the press conversion. Measured patches:
+
+| patch | preview sRGB | sample |
+|-------|--------------|--------|
+| cyan 100 % | `0,160,227` | `re03_rect_fill_c100.cdr` |
+| magenta 100 % | `236,38,143` | `re04_rect_fill_m100.cdr` |
+| yellow 100 % | `255,242,0` | CorelDRAW's CMYK yellow |
+| cyan + yellow | `0,168,89` | plate of `test.cdr` |
+| magenta + yellow | `237,50,55` | plate of `test.cdr` |
+| black 100 % | `55,52,53` | `re05_ellipse.cdr` |
+| black 50 % | `154,153,153` | black → white tile of `test.cdr` |
+
+Two consequences:
+
+* **Ink, not light, is interpolated.** The black ramp of `test.cdr` measures
+  233 / 153 / 75 at 20 / 50 / 80 % ink — dot gain follows `t²(3-2t)`, not a
+  straight line (which would give 204 / 153 / 102 at the ends of the same
+  curve).
+* **Overprint mixes, it does not subtract.** Cyan over yellow prints as a green
+  `0,168,89`, while the textbook `255(1-c)(1-k)` model gives `0,255,255` for
+  cyan and `0,0,115` for the pair. `cmykToRgb()` therefore blends the eight ink
+  combinations (white, C, M, Y, CM, CY, MY, CMY) trilinearly and applies black
+  last as a darkening towards `55,52,53`.
+
+`CM` and `CMY` are not measured directly; they were fitted to 4 320 sampled
+pixels of the radial plate in `test.cdr`, and the whole table reproduces that
+plate to ≈6 levels of 255. Re-measuring is easy: compare `previews/page1.png`
+with `doc.toSVG()` for any sample.
 
 ---
 

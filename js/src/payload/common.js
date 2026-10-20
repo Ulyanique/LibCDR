@@ -64,20 +64,106 @@ function clampByte(value) {
 }
 
 /**
- * Naive CMYK → RGB (same conversion the Rust preview uses).
+ * sRGB a solid 100 % ink patch turns into, measured on Corel's own
+ * `previews/page1.png` thumbnails (the corpus carries no ICC profile, so the
+ * previews are the only ground truth for the press conversion).
+ *
+ * | patch | measured preview | sample |
+ * |-------|------------------|--------|
+ * | cyan | `0,160,227` | `re03_rect_fill_c100.cdr` |
+ * | magenta | `236,38,143` | `re04_rect_fill_m100.cdr` |
+ * | yellow | `255,242,0` | CorelDRAW's CMYK yellow |
+ * | cyan + yellow | `0,168,89` | plate of `samples/test.cdr` |
+ * | magenta + yellow | `237,50,55` | plate of `samples/test.cdr` |
+ * | black | `55,52,53` | `re05_ellipse.cdr` |
+ *
+ * Cyan + magenta and cyan + magenta + yellow are not measured directly; they
+ * were fitted to the radial plate of `samples/test.cdr` (4 320 sampled pixels),
+ * which is why the whole table reproduces that plate to ≈6 levels of 255.
+ */
+export const INK_TARGETS = Object.freeze({
+  /** three inks, every channel darkened — the finest primaries */
+  cmy: Object.freeze([26, 26, 38]),
+  /** magenta + yellow */
+  my: Object.freeze([237, 50, 55]),
+  /** cyan + yellow */
+  cy: Object.freeze([0, 168, 89]),
+  /** cyan + magenta (fitted) */
+  cm: Object.freeze([75, 93, 136]),
+  /** single inks */
+  c: Object.freeze([0, 160, 227]),
+  m: Object.freeze([236, 38, 143]),
+  y: Object.freeze([255, 242, 0]),
+  k: Object.freeze([55, 52, 53]),
+  /** bare paper */
+  white: Object.freeze([255, 255, 255]),
+});
+
+/**
+ * Ink coverage → effective absorbance.
+ *
+ * A press ramp is not linear: the black → white gradient in `samples/test.cdr`
+ * measures 233 / 153 / 75 for 20 / 50 / 80 % ink, while the smoothstep curve
+ * `t²(3-2t)` gives 233 / 153 / 74. A naive multiplicative model would put the
+ * midpoint at 119 instead. The same dot gain applies to the other inks.
+ *
+ * @param {number} amount 0..1
+ * @returns {number}
+ */
+function inkResponse(amount) {
+  const t = Math.max(0, Math.min(1, amount));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * CMYK → sRGB through a Neugebauer mix of the eight ink combinations.
+ *
+ * Trilinear weights over the measured primaries reproduce every measured patch
+ * exactly and interpolate between them the way a halftone does, which is what
+ * Corel's preview shows: cyan + yellow prints as a green, not as navy. The
+ * previous implementation was the textbook `255(1-c)(1-k)` device conversion,
+ * which renders cyan as `#00ffff` and loses the whole plate's colour.
+ *
+ * Black is applied last as a darkening towards {@link INK_TARGETS}.`k`, so a
+ * 50 % K ramp lands on the measured mid-grey whatever the other inks are.
  *
  * @param {CmykColor} color
  * @returns {{r: number, g: number, b: number}}
  */
 export function cmykToRgb(color) {
-  const c = color.c / 255;
-  const m = color.m / 255;
-  const y = color.y / 255;
-  const k = color.k / 255;
+  const c = inkResponse(color.c / 255);
+  const m = inkResponse(color.m / 255);
+  const y = inkResponse(color.y / 255);
+  const k = inkResponse(color.k / 255);
+
+  /** @type {[readonly number[], number][]} */
+  const mix = [
+    [INK_TARGETS.white, (1 - c) * (1 - m) * (1 - y)],
+    [INK_TARGETS.c, c * (1 - m) * (1 - y)],
+    [INK_TARGETS.m, (1 - c) * m * (1 - y)],
+    [INK_TARGETS.y, (1 - c) * (1 - m) * y],
+    [INK_TARGETS.cm, c * m * (1 - y)],
+    [INK_TARGETS.cy, c * (1 - m) * y],
+    [INK_TARGETS.my, (1 - c) * m * y],
+    [INK_TARGETS.cmy, c * m * y],
+  ];
+  /** @type {number[]} */
+  const channels = [0, 0, 0];
+  for (const [target, weight] of mix) {
+    if (weight === 0) continue;
+    for (let channel = 0; channel < 3; channel += 1) {
+      channels[channel] += (target[channel] ?? 0) * weight;
+    }
+  }
+  // Black ink darkens towards its own measured patch.
+  for (let channel = 0; channel < 3; channel += 1) {
+    const target = (INK_TARGETS.k[channel] ?? 0) / 255;
+    channels[channel] *= 1 + (target - 1) * k;
+  }
   return {
-    r: Math.round(255 * (1 - c) * (1 - k)),
-    g: Math.round(255 * (1 - m) * (1 - k)),
-    b: Math.round(255 * (1 - y) * (1 - k)),
+    r: clampByte(channels[0]),
+    g: clampByte(channels[1]),
+    b: clampByte(channels[2]),
   };
 }
 

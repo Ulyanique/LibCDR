@@ -37,6 +37,7 @@ import {
   buildPathLoda,
   polylinePoints,
   rotatedExtents,
+  cmykToCss,
 } from '../src/index.js';
 
 
@@ -260,7 +261,9 @@ test('build: buildShapeDocument places rectangles and ellipses', () => {
   const svg = doc.toSVG();
   assert.match(svg, /<rect[^>]+width="60"/);
   assert.match(svg, /<ellipse[^>]+rx="20"/);
-  assert.match(svg, /fill="#2f5bea"/);
+  // The writer stores CMYK, so the preview shows the colour that round-trips
+  // through the palette, not the original RGB triplet (#2f5bea).
+  assert.match(svg, new RegExp(`fill="${cmykToCss(objects[0].fill)}"`));
 });
 
 test('build: buildShapeDocument keeps the template page setup and layers', () => {

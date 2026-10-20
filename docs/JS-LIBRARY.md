@@ -260,7 +260,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 380 tests, ~12 s
+npm test              # 383 tests, ~20 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,10 +269,10 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 |-------|-------|----------------|
 | `test/zip.test.js` | 208 | CRC-32/adler32 vectors, `inflateRaw` vs `node:zlib` across sample payloads, stored+deflate editing, byte-identical re-serialization |
 | `test/riff.test.js` | 10 | chunk grammar, pad bytes, truncated containers, tolerant X7 walk, descriptor resolution for every leaf of `test.cdr` |
-| `test/format.test.js` | 23 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation) |
+| `test/format.test.js` | 25 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
 | `test/model.test.js` | 12 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
-| `test/svg.test.js` | 13 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>` |
+| `test/svg.test.js` | 14 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
 | `test/bitmap.test.js` | 14 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
