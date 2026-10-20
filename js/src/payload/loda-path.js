@@ -222,7 +222,7 @@ export function polylinePoints(points, closed) {
  * @param {{points: {x: number, y: number, flag?: number}[], closed?: boolean}[]} [options.contours]
  *   several subpaths of one object; a reversed subpath is a hole
  * @param {boolean} [options.closed]
- * @param {{fill?: [number, number, number, number]|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}}} [options.appearance]
+ * @param {{fill?: [number, number, number, number]|import('./loda-write.js').FountainPaint|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}}} [options.appearance]
  * @returns {Uint8Array}
  */
 export function buildPathLoda(templateLoda, options) {

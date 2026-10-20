@@ -532,6 +532,7 @@ export interface DecodedLoda {
   geometrySectionOffset: number | null;
   geometry: LodaGeometry | null;
   fill: CmykColor | RgbColor | null;
+  fountain: FountainFill | null;
   fillDescriptor: { type: number | null; primaryColor: string | null; secondaryColor: string | null } | null;
   outline: DecodedOutl | null;
   fontFamily: string | null;
@@ -629,6 +630,13 @@ export declare function extractInlineJson(
   bytes: Uint8Array,
 ): { json: Record<string, unknown>; offset: number; end: number; text: string } | null;
 export declare function extractFill(bytes: Uint8Array): CmykColor | RgbColor | null;
+export interface FountainFill {
+  /** degrees, counter-clockwise from +X in page space */
+  angle: number;
+  from: CmykColor | null;
+  to: CmykColor | null;
+}
+export declare function extractFountain(bytes: Uint8Array): FountainFill | null;
 export declare function extractOutline(bytes: Uint8Array): DecodedOutl | null;
 export declare function extractFontFamily(bytes: Uint8Array): string | null;
 export declare function findGeometrySection(bytes: Uint8Array): number;

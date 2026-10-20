@@ -436,7 +436,7 @@ test('web: parseSvg() expands <use> references, including symbols', () => {
   assert.match(parsed.warnings.join(' '), /<use> \(1\) не разрешён/);
 });
 
-test('web: parseSvg() paints a gradient with the colour it shows in the middle', () => {
+test('web: parseSvg() keeps linear gradients and flattens the rest', () => {
   const parsed = parseSvg(
     `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
       <defs>
@@ -452,11 +452,50 @@ test('web: parseSvg() paints a gradient with the colour it shows in the middle',
     </svg>`,
   );
   const [first, second] = parsed.shapes;
-  // `href` inheritance is honoured, and a flat CMYK fill carries the mid colour.
+  // `href` inheritance is honoured: a two-stop linear gradient becomes a
+  // fountain fill, and the flat CMYK fallback still carries the mid colour.
   assert.deepEqual(first.fill, [128, 128, 128]);
+  assert.deepEqual(first.fillGradient, { angleDeg: 0, from: [0, 0, 0], to: [255, 255, 255] });
+  // A radial gradient has no ramp direction; it stays flat and says so.
+  assert.equal(second.fillGradient, undefined);
   assert.deepEqual(second.fill, [255, 0, 0]);
+  // A gradient stroke cannot be a fountain fill in the template.
   assert.deepEqual(second.stroke, [128, 128, 128]);
-  assert.match(parsed.warnings.join(' '), /средний цвет градиента/);
+  assert.match(parsed.warnings.join(' '), /фонтанная заливка \(1\)/);
+  assert.match(parsed.warnings.join(' '), /радиальный градиент\/узор \(1\)/);
+});
+
+test('web: parseSvg() takes the gradient angle from the ramp, not from the box', () => {
+  // A ramp built along the box diagonal must report the diagonal's angle in
+  // page space: `y` grows downwards in SVG, and the page is Y-up, so a ramp
+  // towards the lower right is 315° here — exactly the angle Corel writes for
+  // `samples/test.cdr` (306°) plus the 90° offset the CDR stores.
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs>
+        <linearGradient id="d" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="10" y2="10">
+          <stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/>
+        </linearGradient>
+        <linearGradient id="h"><stop offset="0" stop-color="#f00"/><stop offset="0.5" stop-color="#0f0"/><stop offset="1" stop-color="#00f"/></linearGradient>
+      </defs>
+      <rect x="10" y="10" width="30" height="30" fill="url(#d)"/>
+      <rect x="50" y="10" width="30" height="30" fill="url(#h)"/>
+    </svg>`,
+  );
+  // `gradientUnits="userSpaceOnUse"` keeps the ramp in user units, so the
+  // aspect ratio of the box does not bend it — only the element matrix does.
+  assert.deepEqual(parsed.shapes[0].fillGradient, {
+    angleDeg: 315,
+    from: [0, 0, 0],
+    to: [255, 255, 255],
+  });
+  // Three stops collapse to the two ends, and the object says so.
+  assert.deepEqual(parsed.shapes[1].fillGradient, {
+    angleDeg: 0,
+    from: [255, 0, 0],
+    to: [0, 0, 255],
+  });
+  assert.match(parsed.warnings.join(' '), /сведён к двум цветам/);
 });
 
 test('web: parseSvg() reports clipping and masks it cannot carry', () => {
@@ -509,6 +548,35 @@ test('web: buildVectorCdr() produces real CDR objects from SVG', () => {
   // Aspect ratio of the 200 × 120 mm page is preserved.
   const widths = result.placed.map((item) => item.boxMm.width);
   assert.ok(Math.abs(widths[0] / result.placed[0].boxMm.height - 80 / 50) < 0.01);
+});
+
+test('web: buildVectorCdr() writes a gradient as a fountain fill', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="120mm" viewBox="0 0 120 120">
+    <defs>
+      <linearGradient id="down" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="40" y2="40">
+        <stop offset="0" stop-color="#000000"/><stop offset="1" stop-color="#ffffff"/>
+      </linearGradient>
+    </defs>
+    <rect x="10" y="10" width="40" height="40" fill="url(#down)"/>
+  </svg>`;
+  const result = buildVectorCdr(template, svg, { pageMm: { width: 120, height: 120 } });
+  assert.deepEqual(result.warnings, ['фонтанная заливка (1): два крайних цвета и угол градиента']);
+
+  const doc = CdrDocument.open(result.bytes);
+  const object = [...doc.objects()].find((item) => item.bbox);
+  // The ramp points to the lower right, which is 315° in the Y-up page space.
+  assert.ok(object.fillGradient, 'the fill came back as a fountain fill');
+  assert.equal(object.fillGradient.angle, 315);
+  assert.equal(object.fillGradient.from.k, 255);
+  assert.equal(object.fillGradient.to.k, 0);
+
+  // ...and the exporter turns it back into the same gradient line.
+  const svgOut = doc.toSVG();
+  const gradient = /<linearGradient id="grad-\d+" gradientUnits="userSpaceOnUse" x1="([-\d.]+)" y1="([-\d.]+)" x2="([-\d.]+)" y2="([-\d.]+)">/.exec(svgOut);
+  assert.ok(gradient, 'the exported SVG carries a gradient');
+  const [x1, y1, x2, y2] = gradient.slice(1).map(Number);
+  assert.ok(x2 > x1 && y2 < y1, `ramp ${x1},${y1} → ${x2},${y2} keeps its direction`);
 });
 
 test('web: buildVectorCdr() reports skipped elements and refuses empty SVG', () => {

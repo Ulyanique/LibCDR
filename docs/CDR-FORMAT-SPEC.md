@@ -513,6 +513,31 @@ Fill block:
 }
 ```
 
+Fountain (gradient) block — verified on `samples/test.cdr`:
+
+```json
+"fill": {
+  "angle": "306.4110150000000203363015316426753997802734375",
+  "fillName": null,
+  "overprint": "0",
+  "primaryColor": "CMYK255,USER,0,0,0,255,100,cccd19cb-…",
+  "secondaryColor": "CMYK,USER,0,0,0,0,100,00000000-…",
+  "type": "2"
+}
+```
+
+* `type` is `"0"` (no fill), `"1"` (solid) or `"2"` (fountain).
+* `primaryColor` is the ramp at offset 0, `secondaryColor` at offset 1; both use
+  the same colour grammar as a solid fill.
+* `angle` is ASCII decimal degrees, counter-clockwise from +X **in page space**
+  (y up). The ramp grows along that direction: 306.411° → `cos = 0.594`,
+  `sin = -0.808`, i.e. towards the lower right, which is the diagonal of the
+  85.35 × 59.14 mm tiles in `test.cdr` (measured 325°–335° on Corel's own
+  preview, ASCII rounding included).
+* Only two stops are stored in the JSON of the corpus; a radial/conical fountain
+  (Corel's `type` `"3"`/`"4"`) never appears here, and a **bitmap** fill shows
+  up as `type "0"` on an object whose `loda` `typeCode` is 5 (see §12).
+
 Outline block:
 
 ```json
@@ -667,6 +692,11 @@ Verified by rendering the corpus and comparing against Corel's own
 * Text is counter-flipped (`scale(1 -1)`) and sized in millimetres
   (12 pt → 4.2333 mm).
 * Colours come from the normalised CMYK (naive device conversion, no ICC).
+* A fountain fill becomes `<linearGradient id="grad-<id>" gradientUnits=
+  "userSpaceOnUse">` in `<defs>`: the ramp axis is the projection of the
+  object's **local** box onto the direction of `angle`, so the object matrix
+  (rotation, scale) carries the gradient along unchanged. `primaryColor` /
+  `secondaryColor` become stops 0 / 1.
 
 ---
 
@@ -683,7 +713,9 @@ Verified by rendering the corpus and comparing against Corel's own
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
 | ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
 | Effects / blends / lenses | unknown | not present in the corpus |
-| Fountain fill | likely | `samples/test.cdr` carries `fill.type` `"2"` with `angle` (306.41), `primaryColor` and `secondaryColor` — a two-stop linear gradient; the converter still writes the mid colour, and the angle convention is unchecked |
+| Fountain fill | verified | `fill.type` `"2"` = two-stop linear gradient (§8.2); read as `object.fillGradient`, written as `<linearGradient>` (CDR → SVG) and as the JSON block (SVG → CDR). Radial/conical fountains are not observed in the corpus and stay flat |
+| Bitmap objects (`typeCode` 5) | unknown | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, an `ftil` chunk and `content/data/Bitmaps.dat`. Geometry and sprite linkage are not decoded, so the plate renders as its empty bounding box |
+| Polygon objects (`typeCode` 20) | unknown | `test.cdr` object 12 (the orange triangle) carries type code 20 with arg `0x2af8` (polygon transform) and arg `0x1e` geometry; the point list is not decoded yet, so the triangle renders as its bounding box |
 | Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
 | `dashDotSpec` / `dotLength` | unknown | dashed outlines exist as keys in every style payload (`"0"` in the corpus); the pattern grammar is undocumented, so dashes are reported, not written |

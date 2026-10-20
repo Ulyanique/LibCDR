@@ -50,6 +50,14 @@ import { buildPathLoda } from '../payload/loda-path.js';
 export const UNITS_PER_MM_BUILD = 10_000;
 
 /**
+ * @typedef {object} GradientPaint
+ * @property {number} angleDeg front of the colour ramp in page space, degrees
+ *   counter-clockwise from +X
+ * @property {[number, number, number]} from RGB 0..255 at offset 0
+ * @property {[number, number, number]} to RGB 0..255 at offset 1
+ */
+
+/**
  * A primitive to place on the page.
  *
  * @typedef {object} ShapeSpec
@@ -58,6 +66,8 @@ export const UNITS_PER_MM_BUILD = 10_000;
  *   millimetres; `y` is the **bottom** edge in page coordinates, the same Y-up
  *   convention the document graph uses
  * @property {[number, number, number]|null} [fill] RGB 0..255, `null` = no fill
+ * @property {GradientPaint} [fillGradient] two-stop linear gradient; wins over
+ *   `fill` and is stored as a Corel fountain fill (`type "2"`)
  * @property {[number, number, number]|null} [stroke] RGB 0..255
  * @property {number} [strokeWidthMm]
  * @property {number} [strokeCap] 0 butt, 1 round, 2 square
@@ -411,6 +421,20 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
   let nextUsdn = 1;
   let guidSeed = 1;
 
+  // A gradient turns the flat colour into a fountain fill (`type "2"`): the
+  // two stops land in `primaryColor` / `secondaryColor`, the ramp direction in
+  // `angle`.
+  /**
+   * @param {GradientPaint} gradient
+   * @returns {import('../payload/loda-write.js').FountainPaint}
+   */
+  const fountainPaint = (gradient) => ({
+    type: 'fountain',
+    angleDeg: gradient.angleDeg,
+    from: rgbToCmyk255(gradient.from),
+    to: rgbToCmyk255(gradient.to),
+  });
+
   /**
    * Append a payload and return a descriptor leaf for it.
    *
@@ -429,7 +453,11 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
     const template = templates.get(shape.kind);
     if (!template) throw new EditError(`no template for ${shape.kind}`);
 
-    const fillCmyk = shape.fill ? rgbToCmyk255(shape.fill) : null;
+    const fillCmyk = shape.fillGradient
+      ? fountainPaint(shape.fillGradient)
+      : shape.fill
+        ? rgbToCmyk255(shape.fill)
+        : null;
     const strokeCmyk = shape.stroke ? rgbToCmyk255(shape.stroke) : null;
     const widthRawMm = shape.strokeWidthMm
       ? Math.max(1, Math.round(shape.strokeWidthMm * UNITS_PER_MM_BUILD))

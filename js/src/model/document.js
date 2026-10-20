@@ -71,6 +71,11 @@ export class CdrObject {
     this.geometry = init.geometry ?? null;
     /** @type {import('../payload/common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null} */
     this.fill = init.fill ?? null;
+    /**
+     * Fountain (gradient) fill, when the object has one.
+     * @type {{angle: number, from: object|null, to: object|null}|null}
+     */
+    this.fillGradient = init.fillGradient ?? null;
     /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
     this.stroke = init.stroke ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
@@ -177,6 +182,7 @@ export class CdrObject {
       transform: this.transform,
       geometry: summarizeGeometry(this.geometry),
       fill: this.fill,
+      fillGradient: this.fillGradient,
       stroke: this.stroke,
       text: this.text,
       flags: this.flags,
@@ -1232,6 +1238,12 @@ export class CdrDocument {
     }
 
     if (loda.fill) object.fill = loda.fill;
+    if (loda.fountain) {
+      // Keep a solid colour as well: consumers that cannot draw a gradient
+      // still show the object instead of dropping it.
+      object.fillGradient = loda.fountain;
+      if (!object.fill) object.fill = loda.fountain.from;
+    }
     if (loda.outline) {
       object.stroke = {
         color: loda.outline.color,

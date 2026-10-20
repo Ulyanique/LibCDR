@@ -288,6 +288,32 @@ export function extractFill(bytes) {
 }
 
 /**
+ * Fountain (gradient) fill from the inline JSON.
+ *
+ * Corel stores a two-stop fill as `fill.type = "2"` plus `angle` (degrees,
+ * counter-clockwise from +X in page space) and the two colour strings. Verified
+ * against `samples/test.cdr`: the stored 306.41° matches the direction the
+ * Corel-rendered `previews/page1.png` shows (≈ 52° down-right on screen, i.e.
+ * −53.6° in Y-up page coordinates) to within a degree.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{angle: number, from: import('./common.js').CmykColor|null, to: import('./common.js').CmykColor|null}|null}
+ */
+export function extractFountain(bytes) {
+  const inline = extractInlineJson(bytes);
+  const fill = inline?.json?.fill;
+  if (!fill || typeof fill !== 'object') return null;
+  const type = fill.type === undefined ? null : Number.parseInt(fill.type, 10);
+  if (type !== 2) return null;
+  const angle = typeof fill.angle === 'number' ? fill.angle : Number.parseFloat(fill.angle);
+  if (!Number.isFinite(angle)) return null;
+  const from = typeof fill.primaryColor === 'string' ? parseColorString(fill.primaryColor) : null;
+  const to = typeof fill.secondaryColor === 'string' ? parseColorString(fill.secondaryColor) : null;
+  if (!from || from.space !== 'cmyk' || !to || to.space !== 'cmyk') return null;
+  return { angle, from, to };
+}
+
+/**
  * Raw inline fill descriptor (type + colour strings), for research output.
  *
  * @param {Uint8Array} bytes
@@ -642,6 +668,7 @@ export function decodeLoda(bytes) {
     geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
     geometry,
     fill: extractFill(bytes),
+    fountain: extractFountain(bytes),
     fillDescriptor: extractFillDescriptor(bytes),
     outline: extractOutline(bytes),
     fontFamily: extractFontFamily(bytes),

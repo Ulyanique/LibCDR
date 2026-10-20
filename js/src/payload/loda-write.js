@@ -222,9 +222,11 @@ export function jsonObjectSpan(text, key) {
  * JSON stays as Corel wrote it (key order and number formatting included).
  *
  * @param {string} text inline JSON
- * @param {{fill?: [number, number, number, number]|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}}} settings
- *   `fill: null` removes the solid fill (`type` → `"0"`); `caps` / `join` use
- *   Corel's numbering (0 butt / 1 round / 2 square, 0 miter / 1 round / 2 bevel)
+ * @param {{fill?: [number, number, number, number]|FountainPaint|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}}} settings
+ *   `fill: null` removes the fill (`type` → `"0"`); an array sets a solid fill
+ *   (`type` → `"1"`); a {@link FountainPaint} sets a two-stop fountain fill
+ *   (`type` → `"2"`). `caps` / `join` use Corel's numbering (0 butt / 1 round /
+ *   2 square, 0 miter / 1 round / 2 bevel).
  * @returns {string}
  */
 export function applyAppearance(text, settings) {
@@ -244,8 +246,29 @@ export function applyAppearance(text, settings) {
     // Path objects written by some Corel versions omit `"type"` altogether;
     // the colour string is what carries the fill, so patching it is enough.
     const hasType = json.fill && Object.prototype.hasOwnProperty.call(json.fill, 'type');
+    const fountain = isFountainPaint(settings.fill) ? settings.fill : null;
     if (settings.fill === null) {
       if (hasType) fillText = replaceJsonValue(fillText, '"type"', '"0"');
+    } else if (fountain) {
+      // A fountain fill is `type 2` plus the two colour slots and the ramp
+      // angle; `primaryColor` starts the ramp, `secondaryColor` ends it.
+      fillText = ensureJsonValue(fillText, '"type"', '"2"');
+      const primary = json.fill?.primaryColor;
+      const secondary = json.fill?.secondaryColor;
+      if (typeof primary !== 'string' || typeof secondary !== 'string') {
+        throw new EditError('object has no inline secondary colour for a fountain fill');
+      }
+      fillText = replaceJsonValue(
+        fillText,
+        '"primaryColor"',
+        JSON.stringify(colorStringWithChannels(primary, fountain.from)),
+      );
+      fillText = replaceJsonValue(
+        fillText,
+        '"secondaryColor"',
+        JSON.stringify(colorStringWithChannels(secondary, fountain.to)),
+      );
+      fillText = ensureJsonValue(fillText, '"angle"', JSON.stringify(fountainAngle(fountain.angleDeg)));
     } else {
       const primary = json.fill?.primaryColor;
       if (typeof primary !== 'string') {
@@ -258,10 +281,11 @@ export function applyAppearance(text, settings) {
         // `"type"` as "no fill", so the colour alone would be invisible.
         fillText = `{"type":"1",${fillText.slice(1)}`;
       }
+      const solid = /** @type {[number, number, number, number]} */ (settings.fill);
       fillText = replaceJsonValue(
         fillText,
         '"primaryColor"',
-        JSON.stringify(colorStringWithChannels(primary, settings.fill)),
+        JSON.stringify(colorStringWithChannels(primary, solid)),
       );
     }
     out = out.slice(0, span.start) + fillText + out.slice(span.end);
@@ -310,6 +334,38 @@ export function applyAppearance(text, settings) {
 }
 
 /**
+ * @typedef {object} FountainPaint
+ * @property {'fountain'} type
+ * @property {number} angleDeg degrees, counter-clockwise from +X in page space
+ * @property {[number, number, number, number]} from CMYK 0..255 at offset 0
+ * @property {[number, number, number, number]} to CMYK 0..255 at offset 1
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is FountainPaint}
+ */
+function isFountainPaint(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      /** @type {{type?: string}} */ (value).type === 'fountain',
+  );
+}
+
+/**
+ * Format an angle the way Corel writes it: a plain decimal string.
+ *
+ * @param {number} degrees
+ * @returns {string}
+ */
+function fountainAngle(degrees) {
+  const wrapped = ((degrees % 360) + 360) % 360;
+  return String(Number(wrapped.toFixed(6)));
+}
+
+/**
  * Replace a value inside a JSON text slice, keeping every other byte.
  *
  * @param {string} text
@@ -345,6 +401,24 @@ export function replaceJsonValue(text, key, value) {
     end += 1;
   }
   return text.slice(0, valueStart) + value + text.slice(end + 1);
+}
+
+/**
+ * Replace a JSON value, adding the key in front of the object when the template
+ * does not have it.
+ *
+ * Corel's own fountain fills always carry `angle`, so writing it next to the
+ * colours mirrors what the application produces.
+ *
+ * @param {string} text a JSON object slice (`{…}`)
+ * @param {string} key a quoted key, e.g. `'"angle"'`
+ * @param {string} value a JSON-encoded value
+ * @returns {string}
+ */
+export function ensureJsonValue(text, key, value) {
+  if (text.includes(`${key}:`)) return replaceJsonValue(text, key, value);
+  if (text[0] !== '{') throw new EditError('inline JSON slice does not start with an object');
+  return `{${key}:${value},${text.slice(1)}`;
 }
 
 /**

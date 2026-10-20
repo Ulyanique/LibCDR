@@ -161,6 +161,7 @@ export {
   pathCommands,
   extractInlineJson,
   extractFill,
+  extractFountain,
   extractFillDescriptor,
   extractOutline,
   extractFontFamily,

@@ -147,6 +147,37 @@ test('svg: options (origin, background, title, default stroke)', () => {
   assert.match(fallback, /stroke-width="0\.3"/);
 });
 
+test('svg: fountain fills become a linearGradient along the stored angle', () => {
+  const doc = open('test');
+  const objects = [...doc.objects()].filter((object) => object.fillGradient);
+  assert.ok(objects.length >= 2, 'the two tiles carry fountain fills');
+  const first = objects[0];
+  // Corel stores the ramp angle counter-clockwise from +X in page space;
+  // 306.4° is the diagonal of the 85.35 × 59.14 mm tile.
+  assert.ok(Math.abs(first.fillGradient.angle - 306.411015) < 1e-6);
+  assert.equal(first.fillGradient.from.k, 255);
+  assert.equal(first.fillGradient.to.k, 0);
+  // The flat colour stays usable for renderers that ignore the gradient.
+  assert.deepEqual(first.fill, first.fillGradient.from);
+
+  const svg = doc.toSVG();
+  assertBalanced(svg);
+  const defs = /<defs>([\s\S]*?)<\/defs>/.exec(svg);
+  assert.ok(defs, '<defs> is emitted before the shapes');
+  const gradients = [...defs[1].matchAll(
+    /<linearGradient id="(grad-\d+)" gradientUnits="userSpaceOnUse" x1="([-\d.]+)" y1="([-\d.]+)" x2="([-\d.]+)" y2="([-\d.]+)">/g,
+  )];
+  assert.equal(gradients.length, objects.length, 'one gradient per fountain-filled object');
+  // The ramp runs towards the lower right: `x` grows, `y` shrinks (Y-down SVG).
+  const [, id, x1, y1, x2, y2] = gradients[0].map(Number);
+  assert.ok(x2 > x1 && y2 < y1, `ramp ${x1},${y1} → ${x2},${y2} points down-right`);
+  assert.match(defs[1], /<stop offset="0" stop-color="#000000"\/>/);
+  assert.match(defs[1], /<stop offset="1" stop-color="#ffffff"\/>/);
+  // Both tiles reference their own gradient.
+  assert.ok(svg.includes(`fill="url(#grad-${first.id})"`));
+  assert.equal((svg.match(/fill="url\(#grad-/g) ?? []).length, objects.length);
+});
+
 test('svg: master page is only rendered when requested', () => {
   const doc = open('re14_layer2');
   assert.doesNotMatch(doc.toSVG(), /id="master-page"/);

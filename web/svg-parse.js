@@ -94,6 +94,8 @@ const PATH_TAGS = new Set(['path', 'polygon', 'polyline', 'line']);
  * @property {number} [strokeJoin] 0 miter, 1 round, 2 bevel
  * @property {number} [miterLimit]
  * @property {boolean} [rounded] the rectangle has a corner radius
+ * @property {{angleDeg: number, from: [number, number, number], to: [number, number, number]}}
+ *   [fillGradient] two-stop linear gradient; `fill` then carries the mid colour
  */
 
 /**
@@ -174,6 +176,7 @@ export function parseSvg(text, options = {}) {
   let unresolvedUse = 0;
   let transparent = 0;
   let paintServers = 0;
+  const gradientCounts = { carried: 0, trimmed: 0 };
   let hidden = 0;
 
   let defsDepth = 0;
@@ -239,6 +242,7 @@ export function parseSvg(text, options = {}) {
       continue;
     }
 
+    const fillRef = gradientOf(style.fill, gradients);
     const fill = readPaintFrom(style.fill, gradients, [0, 0, 0]);
     const stroke = readPaintFrom(style.stroke, gradients, null);
     if (/url\(/.test(style.fill ?? '') || /url\(/.test(style.stroke ?? '')) paintServers += 1;
@@ -297,6 +301,7 @@ export function parseSvg(text, options = {}) {
         });
       }
       const all = kept.flatMap((contour) => contour.points);
+      const userBox = userBounds(contours);
       // A horizontal or vertical line has a zero-height (or zero-width) box,
       // which is exactly what Corel stores for a line object; only a point is
       // dropped.
@@ -316,6 +321,7 @@ export function parseSvg(text, options = {}) {
         points: all,
         contours: kept,
         closed: kept.length === 1 ? kept[0].closed : kept.every((contour) => contour.closed),
+        fillGradient: fillGradientOf(fillRef, userBox, oriented, gradientCounts),
         ...common,
       });
       if (shapes.length >= maxShapes) {
@@ -398,6 +404,12 @@ export function parseSvg(text, options = {}) {
       cornerRadiusMm: rounded
         ? Math.min(readCornerRadius(token) * scale, Math.min(widthMm, heightMm) / 2)
         : undefined,
+      fillGradient: fillGradientOf(
+        fillRef,
+        { width: geometry.width, height: geometry.height },
+        oriented,
+        gradientCounts,
+      ),
       ...common,
       rounded,
     });
@@ -438,9 +450,20 @@ export function parseSvg(text, options = {}) {
       `${skewed} ${skewed === 1 ? 'скошенный элемент записан' : 'скошенных элементов записаны'} контуром: матрица CDR не хранит скос`,
     );
   }
-  if (paintServers > 0) {
+  if (gradientCounts.carried > 0) {
     warnings.push(
-      `градиент/узор (${paintServers}) заменён одним цветом: средний цвет градиента, плавный переход CDR-шаблон не хранит`,
+      `фонтанная заливка (${gradientCounts.carried}): два крайних цвета и угол градиента`,
+    );
+  }
+  if (gradientCounts.trimmed > 0) {
+    warnings.push(
+      `градиент (${gradientCounts.trimmed}) сведён к двум цветам: CDR-шаблон хранит две опорные точки`,
+    );
+  }
+  const flatPaints = paintServers - gradientCounts.carried - gradientCounts.trimmed;
+  if (flatPaints > 0) {
+    warnings.push(
+      `радиальный градиент/узор (${flatPaints}) заменён одним цветом: средний цвет, фонтан по окружности шаблон не хранит`,
     );
   }
   if (transparent > 0) {
@@ -1056,11 +1079,63 @@ function readGeometry(token) {
 }
 
 /**
+ * @typedef {object} Gradient
+ * @property {GradientStop[]} stops
+ * @property {'linear'|'radial'} type
+ * @property {'user'|'bbox'} units
+ * @property {number} x1
+ * @property {number} y1
+ * @property {number} x2
+ * @property {number} y2
+ */
+
+/**
  * @typedef {object} GradientStop
  * @property {number} offset 0..1
  * @property {[number, number, number]} rgb
  * @property {number} alpha
  */
+
+/**
+ * Extents of contour points in user units (before the element transform).
+ *
+ * @param {Contour[]} contours
+ * @returns {{width: number, height: number}}
+ */
+function userBounds(contours) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const contour of contours) {
+    for (const [x, y] of contour.points) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX)) return { width: 0, height: 0 };
+  return { width: maxX - minX, height: maxY - minY };
+}
+
+/**
+ * Gradient for one element, with the counters the summary needs.
+ *
+ * @param {Gradient|null} gradient
+ * @param {{width: number, height: number}} size user units
+ * @param {Matrix} matrix
+ * @param {{carried: number, trimmed: number}} counts
+ * @returns {{angleDeg: number, from: [number, number, number], to: [number, number, number]}|undefined}
+ */
+function fillGradientOf(gradient, size, matrix, counts) {
+  if (!gradient) return undefined;
+  const spec = gradientSpec(gradient, size, matrix);
+  if (!spec) return undefined;
+  if (spec.stops > 2) counts.trimmed += 1;
+  else counts.carried += 1;
+  return { angleDeg: spec.angleDeg, from: spec.from, to: spec.to };
+}
 
 /**
  * Collect `<linearGradient>` / `<radialGradient>` definitions by id.
@@ -1070,13 +1145,32 @@ function readGeometry(token) {
  * afterwards with a depth limit instead of during the scan.
  *
  * @param {Token[]} tokens
- * @returns {Map<string, GradientStop[]>}
+ * @returns {Map<string, Gradient>}
  */
 function readGradients(tokens) {
-  /** @type {Map<string, {stops: GradientStop[], href: string}>} */
+  /** @type {Map<string, Gradient & {href: string}>} */
   const raw = new Map();
   /** @type {number[]} */
   const stack = [];
+  const empty = () => ({
+    stops: [],
+    href: '',
+    type: /** @type {'linear'|'radial'} */ ('linear'),
+    units: /** @type {'user'|'bbox'} */ ('bbox'),
+    x1: 0,
+    y1: 0,
+    x2: 1,
+    y2: 0,
+  });
+  const fraction = (value, fallback) => {
+    if (value === undefined || value === '') return fallback;
+    const text = String(value).trim();
+    const percent = /%$/.test(text);
+    const number = Number.parseFloat(text);
+    if (!Number.isFinite(number)) return fallback;
+    return percent ? number / 100 : number;
+  };
+
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.kind === 'close') {
@@ -1088,7 +1182,7 @@ function readGradients(tokens) {
       if (owner === undefined) continue;
       const gradient = tokens[owner];
       if (!gradient.attrs.id) continue;
-      const entry = raw.get(gradient.attrs.id) ?? { stops: [], href: '' };
+      const entry = raw.get(gradient.attrs.id) ?? empty();
       const attrs = { ...token.attrs };
       const style = typeof attrs.style === 'string' ? parseDeclarations(attrs.style) : {};
       const colour = attrs['stop-color'] ?? style['stop-color'];
@@ -1110,30 +1204,57 @@ function readGradients(tokens) {
       const id = token.attrs.id;
       const href = (token.attrs.href ?? token.attrs['xlink:href'] ?? '').trim();
       if (id) {
-        const entry = raw.get(id) ?? { stops: [], href: '' };
+        const entry = raw.get(id) ?? empty();
         if (href.startsWith('#')) entry.href = href.slice(1);
+        entry.type = token.name === 'radialgradient' ? 'radial' : 'linear';
+        entry.units = token.attrs.gradientUnits === 'userSpaceOnUse' ? 'user' : 'bbox';
+        if (entry.type === 'linear') {
+          entry.x1 = fraction(token.attrs.x1, entry.x1);
+          entry.y1 = fraction(token.attrs.y1, entry.y1);
+          entry.x2 = fraction(token.attrs.x2, entry.x2);
+          entry.y2 = fraction(token.attrs.y2, entry.y2);
+        }
         raw.set(id, entry);
         if (!token.selfClosing) stack.push(i);
       }
     }
   }
 
-  /** @type {Map<string, GradientStop[]>} */
+  /** @type {Map<string, Gradient>} */
   const resolved = new Map();
   /**
    * @param {string} id
    * @param {number} depth
-   * @returns {GradientStop[]}
+   * @returns {Gradient|null}
    */
-  const stopsOf = (id, depth) => {
-    if (resolved.has(id)) return resolved.get(id) ?? [];
+  const resolve = (id, depth) => {
+    if (resolved.has(id)) return resolved.get(id) ?? null;
     const entry = raw.get(id);
-    if (!entry || depth > 8) return [];
-    const stops = entry.stops.length > 0 ? entry.stops : entry.href ? stopsOf(entry.href, depth + 1) : [];
-    resolved.set(id, stops);
-    return stops;
+    if (!entry || depth > 8) return null;
+    const inherited = entry.stops.length === 0 && entry.href ? resolve(entry.href, depth + 1) : null;
+    const gradient = inherited
+      ? {
+          stops: inherited.stops,
+          type: entry.type,
+          units: entry.units,
+          x1: entry.x1,
+          y1: entry.y1,
+          x2: entry.x2,
+          y2: entry.y2,
+        }
+      : {
+          stops: entry.stops,
+          type: entry.type,
+          units: entry.units,
+          x1: entry.x1,
+          y1: entry.y1,
+          x2: entry.x2,
+          y2: entry.y2,
+        };
+    resolved.set(id, gradient);
+    return gradient;
   };
-  for (const id of raw.keys()) stopsOf(id, 0);
+  for (const id of raw.keys()) resolve(id, 0);
   return resolved;
 }
 
@@ -1143,20 +1264,72 @@ function readGradients(tokens) {
  * can store.
  *
  * @param {string|undefined} raw
- * @param {Map<string, GradientStop[]>} gradients
+ * @param {Map<string, Gradient>} gradients
  * @param {[number, number, number]|null} fallback
  * @returns {[number, number, number]|null}
  */
 function readPaintFrom(raw, gradients, fallback) {
   if (raw === undefined) return fallback;
   const value = String(raw).trim();
-  const reference = /^url\(\s*#([^)\s]+)\s*\)$/i.exec(value);
-  if (reference) {
-    const stops = gradients.get(reference[1]) ?? [];
-    const colour = gradientColorAt(stops, 0.5);
+  const gradient = gradientOf(value, gradients);
+  if (gradient) {
+    const colour = gradientColorAt(gradient.stops, 0.5);
     return colour ?? readPaint(value, fallback);
   }
   return readPaint(value, fallback);
+}
+
+/**
+ * Gradient referenced by a `url(#id)` paint.
+ *
+ * @param {string|undefined} raw
+ * @param {Map<string, Gradient>} gradients
+ * @returns {Gradient|null}
+ */
+function gradientOf(raw, gradients) {
+  if (raw === undefined) return null;
+  const reference = /^url\(\s*#([^)\s]+)\s*\)$/i.exec(String(raw).trim());
+  return reference ? gradients.get(reference[1]) ?? null : null;
+}
+
+/**
+ * Describe a linear gradient as the two-stop fountain fill a CDR object holds.
+ *
+ * The angle is the direction of the colour ramp in page space, in degrees
+ * counter-clockwise from +X — the convention verified against
+ * `samples/test.cdr` (Corel's 306.41° renders as a ramp towards the lower
+ * right). Radial gradients have no such description here and stay flat.
+ *
+ * @param {Gradient} gradient
+ * @param {{width: number, height: number}} size element size in user units
+ * @param {Matrix} matrix element matrix (user → page, already Y-flipped)
+ * @returns {{angleDeg: number, stops: number, from: [number, number, number], to: [number, number, number]}|null}
+ */
+function gradientSpec(gradient, size, matrix) {
+  if (gradient.type !== 'linear' || gradient.stops.length < 2) return null;
+  const width = size.width || 1;
+  const height = size.height || 1;
+  const dx =
+    gradient.units === 'user'
+      ? gradient.x2 - gradient.x1
+      : (gradient.x2 - gradient.x1) * width;
+  const dy =
+    gradient.units === 'user'
+      ? gradient.y2 - gradient.y1
+      : (gradient.y2 - gradient.y1) * height;
+  const vx = matrix.a * dx + matrix.c * dy;
+  const vy = matrix.b * dx + matrix.d * dy;
+  if (Math.hypot(vx, vy) < 1e-9) return null;
+  const angle = (Math.atan2(vy, vx) * 180) / Math.PI;
+  const from = gradientColorAt(gradient.stops, 0);
+  const to = gradientColorAt(gradient.stops, 1);
+  if (!from || !to) return null;
+  return {
+    angleDeg: Math.round((((angle % 360) + 360) % 360) * 1000) / 1000,
+    stops: gradient.stops.length,
+    from,
+    to,
+  };
 }
 
 /**
