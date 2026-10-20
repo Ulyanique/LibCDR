@@ -77,7 +77,7 @@ function findStrokeColor(bytes) {
           bytes[colorAt + 3],
         ];
         if (channels.every((c) => c === 0) || channels.includes(255)) {
-          return { color: cmyk(...channels), offset: colorAt };
+          return { color: cmyk(channels[0], channels[1], channels[2], channels[3]), offset: colorAt };
         }
       }
     }

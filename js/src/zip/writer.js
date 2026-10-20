@@ -62,7 +62,7 @@ export function writeArchive(archive, options = {}) {
   const chunks = [];
   let offset = 0;
 
-  /** @type {{entry: any, nameBytes: Uint8Array, localOffset: number, crc: number, csize: number, usize: number, method: number, flags: number, crc32Value: number}[]} */
+  /** @type {{entry: any, nameBytes: Uint8Array, localOffset: number, crc: number, method: number, flags: number, compressedSize: number, uncompressedSize: number}[]} */
   const written = [];
 
   for (const entry of archive.entries) {

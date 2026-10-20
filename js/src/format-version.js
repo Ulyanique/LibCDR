@@ -33,10 +33,11 @@
  * @property {string} form
  * @property {number} generation
  * @property {'modern'|'legacy-x7'} layout container layout used by this generation
- * @property {'verified'} confidence every row is corpus-verified
+ * @property {'verified'|'hypothesis'} confidence `verified` for corpus rows, `hypothesis` when only the letter rule matched
  */
 
-/** Verified table. */
+/** Corpus-verified version table (see docs/CDR-FORMAT-SPEC.md §2).
+ * @type {readonly FormatVersion[]} */
 export const FORMAT_VERSIONS = Object.freeze([
   { coreVersion: 1500, product: 'X7', form: 'CDRF', generation: 15, layout: 'legacy-x7', confidence: 'verified' },
   { coreVersion: 1600, product: 'X8', form: 'CDRG', generation: 16, layout: 'modern', confidence: 'verified' },

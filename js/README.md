@@ -116,12 +116,21 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ```bash
 npm test              # 309 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
+npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
 
 The suites verify the pure-JS inflater against `node:zlib`, every payload
 decoder against corpus facts, the object graph against bounding boxes, the
 editor against Corel-produced differential pairs, and byte-identical
 round-tripping for every sample.
+
+Source files stay plain JavaScript (no build step, no runtime dependencies) and
+are still type-checked: [`jsconfig.json`](jsconfig.json) runs `tsc` with
+`checkJs` over `src/`, `bin/` and `test/`, so every JSDoc annotation is
+verified. The public surface stays in the hand-written `types/index.d.ts`,
+which `test/types.test.js` keeps in sync with the runtime exports. `npm run
+typecheck` needs only the dev dependencies (`typescript`, `@types/node`) and
+reports zero diagnostics on a clean checkout.
 
 ## Licence
 

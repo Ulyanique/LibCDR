@@ -50,7 +50,7 @@ export function decodePayload(chunkId, bytes, context = {}) {
   const id = chunkId.trim();
   const record = context.record ?? null;
 
-  /** @param {() => any} fn @param {string} kind @param {string} confidence */
+  /** @param {() => any} fn @param {string} kind @param {import('../errors.js').Confidence} confidence */
   const attempt = (fn, kind, confidence) => {
     try {
       const value = fn();

@@ -193,7 +193,7 @@ export function parseMetadata(xml) {
 /**
  * Page size in millimetres from metadata (units are 0.1 µm).
  *
- * @param {DocumentMetadata} metadata
+ * @param {{pageWidth?: number, pageHeight?: number}} metadata
  * @returns {{width: number, height: number}|null}
  */
 export function pageSizeMm(metadata) {

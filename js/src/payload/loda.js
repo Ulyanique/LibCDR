@@ -120,10 +120,10 @@ export function pathRole(flag) {
  * Convert Corel point + flag lists to move / line / cubic commands (Camelot).
  *
  * @param {{x: number, y: number, flag: number}[]} points
- * @returns {{op: 'move'|'line'|'cubic', ...numbers}[]}
+ * @returns {LodaPathCommand[]}
  */
 export function pathCommands(points) {
-  /** @type {any[]} */
+  /** @type {LodaPathCommand[]} */
   const out = [];
   let control1 = null;
   let control2 = null;
@@ -171,8 +171,34 @@ export function pathCommands(points) {
 }
 
 /**
+ * One path command in SVG order: absolute coordinates in local document units.
+ * A `cubic` carries its two control points.
+ *
+ * @typedef {{op: 'move'|'line', x: number, y: number}
+ *   | {op: 'cubic', c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number}} LodaPathCommand
+ */
+
+/**
+ * Object geometry decoded from a `loda` payload. Only the fields that belong to
+ * `kind` are present; `confidence` records how sure the layout is.
+ *
  * @typedef {object} LodaGeometry
  * @property {'path'|'ellipse'|'rectangle'|'unknown'} kind
+ * @property {number} [a] ellipse local width
+ * @property {number} [b] ellipse local height (negative)
+ * @property {number} [angle0]
+ * @property {number} [angle1]
+ * @property {number} [v0] rectangle local origin
+ * @property {number} [v1]
+ * @property {number} [scaleX]
+ * @property {number} [scaleY]
+ * @property {number|null} [cornerRadius] rounded-corner radius in local units
+ * @property {number} [pointTags]
+ * @property {LodaPathCommand[]} [commands]
+ * @property {{x: number, y: number, flag: number}[]} [points] raw path nodes
+ * @property {boolean} [closed]
+ * @property {boolean} [hasBezier]
+ * @property {string} [hexPreview] undecoded body preview
  */
 
 /**

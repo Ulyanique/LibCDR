@@ -231,7 +231,7 @@ function selectObject(doc, flags) {
     if (!object) fail(`object #${id} not found`);
     return object;
   }
-  const object = doc.findObject((candidate) => candidate.kind !== 'group' && candidate.bbox);
+  const object = doc.findObject((candidate) => candidate.kind !== 'group' && Boolean(candidate.bbox));
   if (!object) fail('no editable object found; pass --id');
   return object;
 }
@@ -479,7 +479,7 @@ export function main(argv) {
         return 2;
       }
       const bytes = format === 'ppm' ? bitmapToPpm(bitmap) : bitmapToPng(bitmap);
-      writeFileSync(flags.out, bytes);
+      writeFileSync(String(flags.out), bytes);
       if (!flags.quiet) {
         process.stderr.write(
           `wrote ${flags.out} (${bitmap.width}×${bitmap.height} ${format.toUpperCase()}, ${bytes.length} bytes)\n`,

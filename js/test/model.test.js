@@ -55,14 +55,14 @@ test('model: user layers are named from UTF-16LE payload strings', () => {
 });
 
 test('model: solid fills come only from `type: 1` inline fills', () => {
-  const cyan = open('re03_rect_fill_c100.cdr').findObject((o) => o.bbox);
+  const cyan = open('re03_rect_fill_c100.cdr').findObject((o) => Boolean(o.bbox));
   assert.deepEqual(cyan.fill, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
   assert.equal(cyan.stroke, null, 'width "0" means no stroke');
 
-  const magenta = open('re04_rect_fill_m100.cdr').findObject((o) => o.bbox);
+  const magenta = open('re04_rect_fill_m100.cdr').findObject((o) => Boolean(o.bbox));
   assert.deepEqual(magenta.fill, { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
 
-  const red = open('re21_outline_red.cdr').findObject((o) => o.bbox);
+  const red = open('re21_outline_red.cdr').findObject((o) => Boolean(o.bbox));
   assert.equal(red.fill, null);
   assert.deepEqual(red.stroke.color, { space: 'cmyk', c: 0, m: 255, y: 255, k: 0 });
   assert.ok(Math.abs(red.stroke.widthPt - 2.83) < 0.01);

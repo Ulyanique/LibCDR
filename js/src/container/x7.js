@@ -72,7 +72,7 @@ const ZLIB_HEADER = [0x78, 0x9c];
 export function decodeX7Riff(bytes) {
   /** @type {string[]} */
   const warnings = [];
-  /** @type {X7RiffBlock[]} */
+  /** @type {(X7RiffBlock & {data: Uint8Array})[]} */
   const blocks = [];
   /** @type {Uint8Array[]} */
   const parts = [];

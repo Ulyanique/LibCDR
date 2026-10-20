@@ -30,6 +30,7 @@ import { escapeXml } from '../xml.js';
  * @property {string} [title]
  */
 
+/** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'>>} */
 const DEFAULTS = {
   defaultStroke: '#222222',
   defaultStrokeWidth: 0.2,
@@ -190,7 +191,9 @@ function transformAttr(object) {
 }
 
 /**
- * @param {{op: string}} command
+ * @param {import('../payload/loda.js').LodaPathCommand[]} commands
+ * @param {boolean} closed
+ * @returns {string}
  */
 function pathData(commands, closed) {
   const parts = [];

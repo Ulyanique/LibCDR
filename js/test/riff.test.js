@@ -30,7 +30,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
 const read = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
 
-/** Build a tiny RIFF container for parser unit tests. */
+/** Build a tiny RIFF container for parser unit tests.
+ *
+ * @param {[string, Uint8Array][]} children
+ * @returns {Uint8Array}
+ */
 function buildRiff(children) {
   const parts = [Uint8Array.from('RIFF', (c) => c.charCodeAt(0)), new Uint8Array(4), Uint8Array.from('CDRT', (c) => c.charCodeAt(0))];
   let total = 4;

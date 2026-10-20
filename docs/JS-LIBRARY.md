@@ -252,8 +252,9 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 309 tests, ~9 s
+npm test              # 309 tests, ~7 s
 npm run test:corpus   # corpus layer only
+npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
 
 | Suite | Tests | What it proves |
@@ -266,7 +267,7 @@ npm run test:corpus   # corpus layer only
 | `test/svg.test.js` | 11 | envelope, coordinate flip, primitives, rotation, text, multi-page, options |
 | `test/bitmap.test.js` | 9 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, PNG/PPM round-trip, stored DEFLATE |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
-| `test/cli.test.js` | 11 | every CLI command as a subprocess, exit codes, write guards |
+| `test/cli.test.js` | 12 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
 
 ---
