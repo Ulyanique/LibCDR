@@ -179,6 +179,10 @@ export function parseBitmaps(bytes) {
     at = next;
   }
 
+  if (bitmapCount !== bitmaps.length) {
+    warnings.push(`declared bitmap count ${bitmapCount} != ${bitmaps.length} record(s) found`);
+  }
+
   return { serial, bitmapCount, signature, totalBytes, bitmaps, warnings };
 }
 

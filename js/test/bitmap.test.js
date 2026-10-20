@@ -218,3 +218,93 @@ test('bitmap: documents without rasters report an empty list', () => {
   assert.deepEqual(doc.bitmaps(), []);
   assert.deepEqual(doc.toJSON().resources.bitmapImages, []);
 });
+
+/**
+ * Build a `Bitmaps.dat` stream from scratch. The corpus only ships one
+ * single-image 24-bpp stream per file, so the multi-record and 32-bpp paths are
+ * exercised synthetically from the documented layout.
+ *
+ * @param {{width: number, height: number, bpp?: 24|32, rgb: [number, number, number]}[]} images
+ * @param {{count?: number}} [options] override the declared record count
+ */
+function buildBitmaps(images, options = {}) {
+  const records = images.map(({ width, height, bpp = 24, rgb }) => {
+    const stride = Math.ceil((width * bpp) / 8 / 4) * 4;
+    const record = new Uint8Array(78 + stride * height);
+    const view = new DataView(record.buffer);
+    record[0] = 0x52;
+    record[1] = 0x49;
+    view.setUint32(0x0a, 78, true);
+    view.setUint32(0x0e, 1, true);
+    view.setUint32(0x12, 1, true);
+    view.setUint32(0x16, width, true);
+    view.setUint32(0x1a, height, true);
+    view.setUint32(0x1e, 1, true);
+    view.setUint32(0x22, bpp, true);
+    view.setUint32(0x26, stride, true);
+    view.setUint32(0x2a, stride * height, true);
+    view.setUint32(0x32, 0x002b40d5, true);
+    view.setUint32(0x36, 0x002b40d5, true);
+    view.setUint32(0x3e, 64, true);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const at = 78 + y * stride + x * (bpp / 8);
+        record[at] = rgb[2];
+        record[at + 1] = rgb[1];
+        record[at + 2] = rgb[0];
+        if (bpp === 32) record[at + 3] = 0xff;
+      }
+    }
+    return record;
+  });
+  // `bodySize` counts from the record start to the end of the stream.
+  let remaining = records.reduce((sum, record) => sum + record.length, 0);
+  const out = new Uint8Array(0x28 + remaining);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 331, true);
+  view.setUint32(4, options.count ?? images.length, true);
+  view.setUint32(8, 0x4955, true);
+  view.setUint32(12, out.length - 8, true);
+  view.setUint32(0x14, 32, true);
+  view.setUint32(0x20, 2, true);
+  view.setUint32(0x24, 255, true);
+  let at = 0x28;
+  for (const record of records) {
+    out.set(record, at);
+    new DataView(out.buffer).setUint32(at + 2, remaining, true);
+    at += record.length;
+    remaining -= record.length;
+  }
+  return out;
+}
+
+test('bitmap: multiple records in one stream are walked contiguously', () => {
+  const bytes = buildBitmaps([
+    { width: 3, height: 2, rgb: [255, 0, 0] },
+    { width: 2, height: 1, bpp: 32, rgb: [0, 0, 255] },
+  ]);
+  const parsed = parseBitmaps(bytes);
+  assert.deepEqual(parsed.warnings, []);
+  assert.equal(parsed.bitmapCount, 2);
+  assert.equal(parsed.bitmaps.length, 2);
+  assert.deepEqual(
+    parsed.bitmaps.map((b) => [b.width, b.height, b.bitsPerPixel, b.stride]),
+    [
+      [3, 2, 24, 12],
+      [2, 1, 32, 8],
+    ],
+  );
+  assert.equal(parsed.bitmaps[1].hasRowPadding, false, '32-bpp rows are always 4-byte aligned');
+
+  const red = bitmapToRgb(parsed.bitmaps[0]);
+  assert.deepEqual(Array.from(red.subarray(0, 3)), [255, 0, 0]);
+  const blue = bitmapToRgb(parsed.bitmaps[1]);
+  assert.deepEqual(Array.from(blue), [0, 0, 255, 0, 0, 255]);
+});
+
+test('bitmap: a wrong record count is reported but does not stop parsing', () => {
+  const parsed = parseBitmaps(buildBitmaps([{ width: 1, height: 1, rgb: [1, 2, 3] }], { count: 3 }));
+  assert.equal(parsed.bitmaps.length, 1);
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /declared bitmap count 3 != 1 record/);
+});

@@ -350,6 +350,13 @@ Verified invariants (five samples, 9 MB of pixels in total):
   its 2 padding bytes per row), so a writer must preserve the container instead
   of regenerating it.
 
+Still unverified (no corpus sample, so the library follows the DIB conventions
+above and labels the paths as such): 32-bpp records (read as BGRA with the alpha
+byte dropped), compressed records (`compression != 1`), and streams that hold
+more than one record. The record walk is driven by the `'RI'` marker rather than
+`bitmapCount`, and a count mismatch is reported as a warning instead of an
+error — one Corel file per bitmap is the only layout the corpus proves.
+
 Shared resources vs per-object appearance is important:
 
 * `fild` / `outl` under `/doc/filt` and `/doc/outl` are **style resources**; the

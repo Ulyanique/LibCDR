@@ -114,7 +114,7 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ## Tests
 
 ```bash
-npm test              # 309 tests
+npm test              # 311 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
