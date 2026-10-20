@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CdrArchive,
+  CdrDocument,
   RiffFile,
   IndirectionRecord,
   STREAM_IMMEDIATE,
@@ -311,6 +312,13 @@ test('payload: txsm ASCII and UTF-16LE stories', () => {
   const decoded = decodeTxsm(cyrillic[0].bytes);
   assert.equal(decoded.text, 'Привет');
   assert.equal(decoded.strings[0].encoding, 'utf16le');
+
+  // Corel writes the ASCII part of a mixed story string one byte per character:
+  // `samples/test.cdr`'s title is Cyrillic "Макет" followed by ASCII " CMYK A4",
+  // so a pure UTF-16LE read would produce CJK garbage from the tail.
+  const title = CdrDocument.open(read('test.cdr'));
+  const text = [...title.objects()].find((object) => object.text);
+  assert.equal(text.text.content, 'Макет CMYK A4');
 });
 
 test('payload: loda geometry kinds across the corpus', () => {

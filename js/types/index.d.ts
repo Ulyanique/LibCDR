@@ -573,7 +573,7 @@ export interface TxsmString {
   offset: number;
   length: number;
   text: string;
-  encoding: 'ascii' | 'utf16le';
+  encoding: 'ascii' | 'utf16le' | 'mixed';
 }
 export declare function decodeTxsm(bytes: Uint8Array): {
   strings: TxsmString[];

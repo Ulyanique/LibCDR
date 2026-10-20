@@ -292,7 +292,7 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `outl` | 237 / 293 B | style resource: `u32 outlineId`, `u32 typeTag`, GUID, width record `01 00 00 00 82 00 00 00, u32, u16, u32 width, u32 scale=100`, colour `01 0C 00 00 … 00 05, C M Y K` | Likely |
 | `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
 | `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124) | Likely |
-| `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes | Likely |
+| `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes; a mixed string keeps ASCII one byte per character (see §8.4) | Verified |
 | `txtj` | var | `u32 header`, `u32 field` (81 on artistic text), UTF-16 code-unit table | Hypothesis |
 | `spnd` | immediate | text/style index | Hypothesis |
 | `spid` | 16 B | object GUID (hex + dashed form) | Verified |
@@ -633,7 +633,26 @@ is **not** part of the inline JSON (`"transparency": {}` is empty in every
 corpus blob). The converter therefore flattens SVG alpha over the white page
 instead of inventing an argument whose first 10–14 bytes are undocumented.
 
-### 8.4 Layer names
+### 8.4 Story strings (`txsm`) — mixed byte widths
+
+The story text sits at the end of a `txsm` payload behind a `u32` length, but the
+length counts **bytes**, not characters, and Corel writes the ASCII part of a
+mixed string one byte per character while the rest stays UTF-16LE. The title of
+`samples/test.cdr` is the clearest case:
+
+```text
+12 00 00 00                          length = 18 bytes
+1c 04 30 04 3a 04 35 04 42 04        "Макет"  (UTF-16LE, 5 chars = 10 bytes)
+20 43 4d 59 4b 20 41 34              " CMYK A4" (8-bit ASCII, 8 bytes)
+```
+
+Reading all 18 bytes as UTF-16LE yields `Макет䌠奍⁋㑁` — the tail turns into CJK
+codepoints (`0x4320`, `0x594D`, …). `decodeTxsm()` therefore splits the run at the
+first even offset where a printable-ASCII tail of at least four bytes starts and
+contains a space, decodes the head as UTF-16LE and the tail as Latin-1, and
+labels the result `encoding: 'mixed'`.
+
+### 8.5 Layer names
 
 Layer names are UTF-16LE strings at the end of the layer's `loda` payload,
 sometimes at an odd offset. Heuristic scoring (Latin/Cyrillic letters, spaces,
