@@ -472,6 +472,47 @@ test('web: buildVectorCdr() writes paths and polygons from the path template', (
   assert.equal(triangle.fill.space, 'cmyk');
 });
 
+test('web: parseSvg() keeps the subpaths of one <path> in one object', () => {
+  // A filled square with a hole is ONE path with two subpaths, the inner one
+  // wound the other way. Splitting them would fill the hole solid.
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <path d="M 10 10 H 90 V 90 H 10 Z M 35 35 V 65 H 65 V 35 Z" fill="#000"/>
+    </svg>`,
+  );
+  assert.equal(parsed.shapes.length, 1);
+  const [shape] = parsed.shapes;
+  assert.equal(shape.kind, 'path');
+  assert.equal(shape.contours.length, 2);
+  assert.deepEqual(
+    shape.contours.map((contour) => contour.points.length),
+    [4, 4],
+  );
+  assert.equal(shape.points.length, 8, 'points stay flattened for the writer');
+  assert.equal(shape.closed, true);
+});
+
+test('web: buildVectorCdr() keeps a hole a hole', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const pathTemplate = file(path.basename(PATH_TEMPLATE.path));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+    <path d="M 10 10 H 90 V 90 H 10 Z M 35 35 V 65 H 65 V 35 Z" fill="#000000"/>
+  </svg>`;
+  const result = buildVectorCdr(template, svg, { pathTemplateBytes: pathTemplate });
+  assert.equal(result.placed.length, 1, 'one object, not two');
+  const doc = CdrDocument.open(result.bytes);
+  const object = [...doc.objects()].find((item) => item.bbox);
+  const points = object.loda.geometry.points;
+  // Four corners per square, each contour repeats its first point to close.
+  assert.equal(points.length, 10);
+  // Both contours carry the "closed contour" start marker.
+  assert.deepEqual(
+    points.filter((point) => (point.flag & 0x08) !== 0 && (point.flag & 0xc0) === 0).length,
+    2,
+  );
+  assert.equal(object.loda.geometry.closed, true);
+});
+
 test('web: buildVectorCdr() asks for the path template explicitly', () => {
   const template = file(path.basename(VECTOR_TEMPLATE.path));
   assert.throws(

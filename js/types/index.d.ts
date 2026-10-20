@@ -632,6 +632,8 @@ export declare function extractFill(bytes: Uint8Array): CmykColor | RgbColor | n
 export declare function extractOutline(bytes: Uint8Array): DecodedOutl | null;
 export declare function extractFontFamily(bytes: Uint8Array): string | null;
 export declare function findGeometrySection(bytes: Uint8Array): number;
+/** Locate the geometry section through the payload directory (authoritative). */
+export declare function geometrySectionFromDirectory(bytes: Uint8Array): number;
 export declare function rectSizeMm(geometry: LodaGeometry): { width: number; height: number } | null;
 export declare function ellipseRadiiMm(geometry: LodaGeometry): { rx: number; ry: number } | null;
 export declare function lodaSummary(loda: DecodedLoda): Record<string, unknown>;

@@ -73,7 +73,10 @@ const PATH_TAGS = new Set(['path', 'polygon', 'polyline', 'line']);
  *   axis-aligned box of the **drawn** shape
  * @property {{width: number, height: number}} [size] untransformed size, mm
  * @property {number} [rotationDeg] counter-clockwise rotation in page space
- * @property {{x: number, y: number}[]} [points] absolute page mm, `path` only
+ * @property {{x: number, y: number}[]} [points] absolute page mm, every
+ *   subpath flattened into one list, `path` only
+ * @property {{points: {x: number, y: number}[], closed: boolean}[]} [contours]
+ *   subpaths of a `<path>` element; a hole is a subpath, not an object
  * @property {boolean} [closed] `path` only
  * @property {number} [cornerRadiusMm] `rect` only
  * @property {[number, number, number]|null} fill
@@ -237,31 +240,40 @@ export function parseSvg(text, options = {}) {
         warnings.push(`<${token.name}> без данных о пути пропущен`);
         continue;
       }
-      let emitted = 0;
+      // All subpaths of one element stay in **one** object: a hole is a
+      // reversed subpath, so splitting them would fill the hole solid.
+      /** @type {{points: {x: number, y: number}[], closed: boolean}[]} */
+      const kept = [];
       for (const contour of contours) {
         const points = contour.points.map(([x, y]) => transformPoint(oriented, x, y));
         if (points.length < 2) continue;
-        const box = boxOf(points);
-        // A horizontal or vertical line has a zero-height (or zero-width) box,
-        // which is exactly what Corel stores for a line object; only a point
-        // is dropped.
-        if (box.width < 0.01 && box.height < 0.01) continue;
-        shapes.push({
-          kind: 'path',
-          box: {
-            x: round(box.x),
-            y: round(box.y),
-            width: round(box.width),
-            height: round(box.height),
-          },
+        kept.push({
           points: points.map((point) => ({ x: round(point.x), y: round(point.y) })),
           closed: contour.closed,
-          ...common,
         });
-        emitted += 1;
-        if (shapes.length >= maxShapes) break;
       }
-      if (emitted === 0) warnings.push(`<${token.name}> не дал ни одного контура`);
+      const all = kept.flatMap((contour) => contour.points);
+      // A horizontal or vertical line has a zero-height (or zero-width) box,
+      // which is exactly what Corel stores for a line object; only a point is
+      // dropped.
+      const box = all.length > 0 ? boxOf(all) : null;
+      if (kept.length === 0 || !box || (box.width < 0.01 && box.height < 0.01)) {
+        warnings.push(`<${token.name}> не дал ни одного контура`);
+        continue;
+      }
+      shapes.push({
+        kind: 'path',
+        box: {
+          x: round(box.x),
+          y: round(box.y),
+          width: round(box.width),
+          height: round(box.height),
+        },
+        points: all,
+        contours: kept,
+        closed: kept.length === 1 ? kept[0].closed : kept.every((contour) => contour.closed),
+        ...common,
+      });
       if (shapes.length >= maxShapes) {
         truncated = true;
         break;

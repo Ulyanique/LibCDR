@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 362 tests, ~9 s
+npm test              # 366 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -347,7 +347,8 @@ no build step and no duplicated parser.
   plus JSON export and per-page/all-page downloads.
 * **SVG → CDR has two paths.** The default is the vector writer from §14:
   `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
-  into `ShapeSpec`s (rotation as an angle, curves flattened to segments, `<style>`
+  into `ShapeSpec`s (rotation as an angle, curves flattened to segments, all
+  subpaths of one element kept in one object so holes stay holes, `<style>`
   classes and `display:none` honoured) and
   `buildVectorCdr()` clones template objects, so the download is an editable
   Corel document. The raster fallback draws the whole SVG into canvas and paints

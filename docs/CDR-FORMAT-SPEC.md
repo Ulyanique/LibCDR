@@ -479,6 +479,19 @@ A straight line stores a zero-height box: `re06_line` has `bbox`
 `(-0.0715, -40.0053, 0.0004, 80)`, so a horizontal or vertical line is a legal
 object and must not be rejected as degenerate.
 
+One `path` object holds **every subpath** of the element it came from: each
+subpath starts with `0x04` (open) or `0x0C` (closed), and a hole is simply a
+subpath wound the other way, filled by the even-odd rule. Emitting each subpath
+as its own object fills holes solid.
+
+**Finding the section.** Scan for the *last* `09 00 00 00` marker only as a
+fallback: point data contains `09 00 00 00` whenever a coordinate equals 9
+page units, so a marker scan can land inside the points. The directory is
+authoritative — section `i` starts at `u32 @ directory_offset + i * 4` and its
+first word is the tag (`0x09`, or `0x0A`/`0x0B` for grouped objects). Verified
+on the whole corpus: `geometrySectionFromDirectory()` and the marker scan agree
+on all 60 objects, and the directory fixes payloads that the scan gets wrong.
+
 ### 8.2 Inline JSON
 
 `loda` embeds a compact JSON appearance block, immediately preceded by its

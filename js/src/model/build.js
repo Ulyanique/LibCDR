@@ -66,6 +66,8 @@ export const UNITS_PER_MM_BUILD = 10_000;
  * @property {{width: number, height: number}} [size] untransformed size in mm,
  *   defaults to the size of `box`; needed when `rotationDeg` is set
  * @property {{x: number, y: number}[]} [points] absolute page mm, `kind: 'path'`
+ * @property {{points: {x: number, y: number}[], closed?: boolean}[]} [contours]
+ *   subpaths of one path object; takes precedence over `points`
  * @property {boolean} [closed] path only
  */
 
@@ -438,10 +440,17 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
     let matrix;
 
     if (shape.kind === 'path') {
-      const points = (shape.points ?? []).map((point) => ({
-        x: raw(point.x),
-        y: raw(point.y),
-      }));
+      // Several subpaths are one object: the contour flags (`0x04` / `0x0C`)
+      // separate them, and a reversed subpath is exactly what makes a hole.
+      const contours = shape.contours?.length
+        ? shape.contours
+        : [{ points: shape.points ?? [], closed: Boolean(shape.closed) }];
+      const points = contours.flatMap((contour) =>
+        (contour.points ?? []).map((point) => ({
+          x: raw(point.x),
+          y: raw(point.y),
+        })),
+      );
       if (points.length < 2) throw new EditError('a path shape needs at least two points');
       const xs = points.map((point) => point.x);
       const ys = points.map((point) => point.y);
@@ -459,8 +468,10 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
         height: (maxY - minY) / UNITS_PER_MM_BUILD,
       };
       loda = buildPathLoda(template.loda, {
-        points,
-        closed: Boolean(shape.closed),
+        contours: contours.map((contour) => ({
+          points: (contour.points ?? []).map((point) => ({ x: raw(point.x), y: raw(point.y) })),
+          closed: Boolean(contour.closed),
+        })),
         appearance,
       });
       // Path points are absolute page coordinates; the matrix stays identity.

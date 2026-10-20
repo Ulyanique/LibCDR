@@ -362,7 +362,51 @@ export function extractFontFamily(bytes) {
  * @param {Uint8Array} bytes
  * @returns {number} offset or -1
  */
+
+/**
+ * Locate the geometry section through the payload directory.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number} offset of the `09 00 00 00` tag, or -1
+ */
+export function geometrySectionFromDirectory(bytes) {
+  if (bytes.length < 24) return -1;
+  if (u32(bytes, 0) !== bytes.length) return -1;
+  const sectionCount = u32(bytes, 4);
+  const dirOffset = u32(bytes, 8);
+  if (sectionCount < 1 || sectionCount > 64) return -1;
+  if (dirOffset < 20 || dirOffset + 4 * (sectionCount + 1) > bytes.length) return -1;
+  /** @type {number[]} */
+  const starts = [];
+  for (let index = 0; index <= sectionCount; index += 1) starts.push(u32(bytes, dirOffset + index * 4));
+  if (starts[sectionCount] !== bytes.length) return -1;
+  for (let index = 1; index <= sectionCount; index += 1) {
+    if (starts[index] < starts[index - 1]) return -1;
+  }
+  for (let index = 0; index < sectionCount; index += 1) {
+    const at = starts[index];
+    if (at + 4 > bytes.length) return -1;
+    const tag = u32(bytes, at);
+    if (tag === 0x09) return at;
+  }
+  // Grouped objects may use `0A` / `0B` for the same section.
+  for (let index = 0; index < sectionCount; index += 1) {
+    const at = starts[index];
+    if (at + 4 > bytes.length) return -1;
+    const tag = u32(bytes, at);
+    if (tag === 0x0a || tag === 0x0b) return at;
+  }
+  return -1;
+}
+
 export function findGeometrySection(bytes) {
+  // The directory is authoritative: section `i` starts at
+  // `directory_offset + i * 4` and its first word is the section tag. Scanning
+  // for the `09 00 00 00` marker instead picks up false positives inside path
+  // point data (a coordinate pair of 9, 0 looks exactly like the tag), which is
+  // why the marker is only the fallback.
+  const fromDirectory = geometrySectionFromDirectory(bytes);
+  if (fromDirectory >= 0) return fromDirectory;
   const tag9 = lastIndexOfBytes(bytes, [0x09, 0x00, 0x00, 0x00]);
   if (tag9 >= 0) return tag9;
   const half = Math.floor(bytes.length / 2);

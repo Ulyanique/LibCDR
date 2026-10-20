@@ -218,7 +218,9 @@ export function polylinePoints(points, closed) {
  *
  * @param {Uint8Array} templateLoda a Corel-authored path payload
  * @param {object} options
- * @param {{x: number, y: number, flag?: number}[]} options.points page units
+ * @param {{x: number, y: number, flag?: number}[]} [options.points] page units
+ * @param {{points: {x: number, y: number, flag?: number}[], closed?: boolean}[]} [options.contours]
+ *   several subpaths of one object; a reversed subpath is a hole
  * @param {boolean} [options.closed]
  * @param {{fill?: [number, number, number, number]|null, outline?: {color?: [number, number, number, number]|null, widthRaw?: number|null}}} [options.appearance]
  * @returns {Uint8Array}
@@ -231,7 +233,16 @@ export function buildPathLoda(templateLoda, options) {
   const templateGeometry = parts.sections[geom];
   const templateCount = u32(templateGeometry, 0);
 
-  const points = polylinePoints(options.points, Boolean(options.closed));
+  // Subpaths of one object: the contour flags separate them, and a reversed
+  // subpath inside another one is exactly what makes a hole.
+  const contours = options.contours?.length
+    ? options.contours
+    : [{ points: options.points ?? [], closed: Boolean(options.closed) }];
+  /** @type {PathPoint[]} */
+  const points = contours.flatMap((contour) =>
+    polylinePoints(contour.points ?? [], Boolean(contour.closed)),
+  );
+  if (points.length < 2) throw new EditError('a path needs at least two points');
   const body = new Uint8Array(4 + points.length * 8 + points.length);
   const view = new DataView(body.buffer);
   view.setUint32(0, points.length, true);

@@ -29,6 +29,8 @@ import {
   assertConsistent,
   lodaJsonSpan,
   decodeLoda,
+  findGeometrySection,
+  geometrySectionFromDirectory,
   EditError,
   splitLoda,
   joinLoda,
@@ -440,4 +442,39 @@ test('build: buildShapeDocument() rejects a path without extents', () => {
       ),
     /non-zero extent/,
   );
+});
+
+test('build: the geometry section is found through the directory, not a byte scan', () => {
+  // A coordinate of 9 page units is stored as `09 00 00 00` — exactly the
+  // geometry tag. Scanning for the *last* marker then lands inside the point
+  // data, which is why the payload directory is consulted first.
+  const payload = lodaPayload('re17_polyline_3pts.cdr');
+  const trap = buildPathLoda(payload, {
+    points: [
+      { x: 100_000, y: 100_000 },
+      { x: 200_000, y: 100_000 },
+      { x: 200_000, y: 9 },
+    ],
+    closed: false,
+  });
+  const decoded = decodeLoda(trap);
+  assert.equal(decoded.geometry?.kind, 'path');
+  assert.equal(decoded.geometry.points.length, 3);
+  assert.equal(decoded.geometry.points.at(-1).x, 200_000);
+  assert.equal(geometrySectionFromDirectory(trap), findGeometrySection(trap));
+});
+
+test('build: directory and marker scans agree on the whole corpus', () => {
+  for (const name of readdirSync(samples).filter((entry) => entry.endsWith('.cdr'))) {
+    const doc = open(name);
+    for (const object of doc.objects()) {
+      const raw = object.loda?.raw;
+      if (!raw) continue;
+      assert.equal(
+        geometrySectionFromDirectory(raw),
+        findGeometrySection(raw),
+        `${name}: object ${object.id}`,
+      );
+    }
+  }
 });

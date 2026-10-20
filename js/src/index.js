@@ -165,6 +165,7 @@ export {
   extractOutline,
   extractFontFamily,
   findGeometrySection,
+  geometrySectionFromDirectory,
   rectSizeMm,
   ellipseRadiiMm,
   lodaSummary,
