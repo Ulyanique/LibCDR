@@ -41,7 +41,7 @@
     </p>
     <div class="hero-stats" aria-label="Показатели">
       <span><strong>51</strong> файл в корпусе</span>
-      <span><strong>383</strong> тестов</span>
+      <span><strong>391</strong> тест</span>
       <span><strong>0</strong> зависимостей</span>
       <span><strong>100%</strong> локально</span>
     </div>
@@ -97,11 +97,17 @@
 
         <figure class="preview-shell">
           <div class="preview" id="preview" role="img" aria-label="Предпросмотр документа"></div>
-          <figcaption id="preview-caption">Предпросмотр</figcaption>
+          <div class="preview-foot">
+            <figcaption id="preview-caption">Предпросмотр</figcaption>
+            <div class="preview-tools" id="preview-tools" hidden>
+              <span class="fidelity" id="fidelity" data-tone="ok"></span>
+              <button class="link" type="button" id="diff-toggle" aria-pressed="false">Показать различия</button>
+            </div>
+          </div>
         </figure>
 
         <div class="rasters" id="rasters" hidden>
-          <h4>Встроенные растры <span class="dim">· в SVG не переносятся</span></h4>
+          <h4>Встроенные растры <span class="dim">· каждый доступен как PNG</span></h4>
           <div class="raster-grid" id="raster-grid"></div>
         </div>
 

@@ -1,0 +1,166 @@
+/**
+ * How close is our SVG to the preview CorelDRAW stores inside the file?
+ *
+ * Every ZCF document carries `previews/pageN.png` — the thumbnail CorelDRAW
+ * itself rendered, so it is the only reference we have for "what the document
+ * should look like". This module holds the DOM-free half of the comparison:
+ * finding that PNG, and turning two RGBA buffers into a score and an overlay.
+ * The page (`app.js`) adds the canvases that produce those buffers, because
+ * rasterising SVG is a browser job.
+ *
+ * The score is deliberately blunt: a pixel counts as *matching* when every RGB
+ * channel is within `tolerance` levels of the preview. A clean vector page
+ * scores above 99 %; the residue is anti-aliasing of sub-pixel strokes, text
+ * rasterisation and — for a handful of corpus files — a different CMYK profile
+ * on the machine that made the thumbnail.
+ *
+ * @module web/fidelity
+ */
+
+import { base64Encode } from '../js/src/bitmap/base64.js';
+
+/** Default channel tolerance: 24/255 ≈ 10 %, the usual "just noticeable" bar. */
+export const DEFAULT_TOLERANCE = 24;
+
+/**
+ * The preview CorelDRAW saved for a page.
+ *
+ * Multi-page documents carry one PNG per page; when the page has no thumbnail
+ * (Corel only stores a handful) the caller simply gets `null`.
+ *
+ * @param {import('../js/src/model/document.js').CdrDocument} doc
+ * @param {number} pageIndex 1-based
+ * @returns {{name: string, bytes: Uint8Array}|null}
+ */
+export function previewPng(doc, pageIndex) {
+  if (!Number.isInteger(pageIndex) || pageIndex < 1) return null;
+  const name = `previews/page${pageIndex}.png`;
+  try {
+    const entry = doc.archive.zip.entry(name);
+    if (!entry) return null;
+    const bytes = entry.data();
+    return bytes && bytes.length > 0 ? { name, bytes } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `data:` URI for a preview PNG.
+ *
+ * A data URI (rather than an object URL) keeps the comparison free of
+ * lifetime bookkeeping and serves the `<img>` and the `<a download>` alike.
+ *
+ * @param {Uint8Array} png
+ * @returns {string}
+ */
+export function pngDataUrl(png) {
+  return `data:image/png;base64,${base64Encode(png)}`;
+}
+
+/**
+ * Compare two RGBA buffers of the same size.
+ *
+ * @param {Uint8ClampedArray|Uint8Array} actual our rendering
+ * @param {Uint8ClampedArray|Uint8Array} expected Corel's preview
+ * @param {{tolerance?: number}} [options]
+ * @returns {{totalPixels: number, differingPixels: number, matchPct: number,
+ *   meanError: number, maxError: number, p99Error: number, tolerance: number}}
+ */
+export function comparePixels(actual, expected, options = {}) {
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  if (actual.length !== expected.length || actual.length % 4 !== 0) {
+    throw new Error('comparePixels needs two RGBA buffers of the same size');
+  }
+  const totalPixels = actual.length / 4;
+  let differingPixels = 0;
+  let sum = 0;
+  let maxError = 0;
+  /** @type {Uint8Array} histogram of the per-pixel error */
+  const histogram = new Uint8Array(256);
+  for (let at = 0; at < actual.length; at += 4) {
+    const dr = Math.abs(actual[at] - expected[at]);
+    const dg = Math.abs(actual[at + 1] - expected[at + 1]);
+    const db = Math.abs(actual[at + 2] - expected[at + 2]);
+    const error = dr > dg ? (dr > db ? dr : db) : dg > db ? dg : db;
+    sum += error;
+    histogram[error] += 1;
+    if (error > maxError) maxError = error;
+    if (error > tolerance) differingPixels += 1;
+  }
+  let seen = 0;
+  let p99Error = 0;
+  for (let value = 0; value < histogram.length; value += 1) {
+    seen += histogram[value];
+    if (seen >= totalPixels * 0.99) {
+      p99Error = value;
+      break;
+    }
+  }
+  return {
+    totalPixels,
+    differingPixels,
+    matchPct: totalPixels === 0 ? 100 : ((totalPixels - differingPixels) / totalPixels) * 100,
+    meanError: totalPixels === 0 ? 0 : sum / totalPixels,
+    maxError,
+    p99Error,
+    tolerance,
+  };
+}
+
+/**
+ * A picture of where the two renders disagree, for the "различия" toggle.
+ *
+ * Matching pixels come out white, differing ones red — the deeper the red, the
+ * larger the error — so the eye lands on the objects that still need work
+ * instead of on a uniform haze of anti-aliasing.
+ *
+ * @param {Uint8ClampedArray|Uint8Array} actual
+ * @param {Uint8ClampedArray|Uint8Array} expected
+ * @param {{tolerance?: number, gain?: number}} [options]
+ * @returns {Uint8ClampedArray} RGBA, same size as the inputs
+ */
+export function diffOverlay(actual, expected, options = {}) {
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  const gain = options.gain ?? 2.4;
+  if (actual.length !== expected.length || actual.length % 4 !== 0) {
+    throw new Error('diffOverlay needs two RGBA buffers of the same size');
+  }
+  const out = new Uint8ClampedArray(actual.length);
+  for (let at = 0; at < actual.length; at += 4) {
+    const dr = Math.abs(actual[at] - expected[at]);
+    const dg = Math.abs(actual[at + 1] - expected[at + 1]);
+    const db = Math.abs(actual[at + 2] - expected[at + 2]);
+    const error = dr > dg ? (dr > db ? dr : db) : dg > db ? dg : db;
+    if (error <= tolerance) {
+      // Under the bar: a faint grey, so page structure stays legible.
+      const shade = 255 - Math.round((error / Math.max(1, tolerance)) * 28);
+      out[at] = shade;
+      out[at + 1] = shade;
+      out[at + 2] = shade;
+    } else {
+      const heat = Math.min(1, (error - tolerance) / (255 - tolerance));
+      out[at] = 255;
+      out[at + 1] = Math.round(210 * (1 - heat) ** gain);
+      out[at + 2] = Math.round(210 * (1 - heat) ** gain);
+    }
+    out[at + 3] = 255;
+  }
+  return out;
+}
+
+/**
+ * One-line verdict for the UI.
+ *
+ * @param {{matchPct: number, meanError: number, tolerance: number}} stats
+ * @returns {{label: string, tone: 'ok'|'warn'|'off'}}
+ */
+export function verdict(stats) {
+  const pct = stats.matchPct;
+  const label =
+    `совпадение с превью Corel ${pct.toFixed(1).replace('.', ',')} %` +
+    ` · среднее отклонение ${stats.meanError.toFixed(1).replace('.', ',')}/255`;
+  if (pct >= 99) return { label, tone: 'ok' };
+  if (pct >= 90) return { label, tone: 'warn' };
+  return { label, tone: 'off' };
+}

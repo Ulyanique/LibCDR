@@ -32,6 +32,13 @@ import {
   paintBitmaps,
 } from '../../web/svg-to-cdr.js';
 import { parsePathData, parseSvg, parseTransform } from '../../web/svg-parse.js';
+import {
+  comparePixels,
+  diffOverlay,
+  pngDataUrl,
+  previewPng,
+  verdict,
+} from '../../web/fidelity.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -709,4 +716,77 @@ test('web: the vector template list stays in sync with the corpus', () => {
   const kinds = [...doc.objects()].filter((object) => object.bbox).map((object) => object.geometry?.type);
   assert.ok(kinds.includes('rectangle'), 'template has a rectangle');
   assert.ok(kinds.includes('ellipse'), 'template has an ellipse');
+});
+
+/* --------------------------------------------------- preview fidelity check */
+
+test('web: previewPng() finds CorelDRAW’s own thumbnail', () => {
+  const doc = open('test.cdr');
+  const preview = previewPng(doc, 1);
+  assert.ok(preview);
+  assert.equal(preview.name, 'previews/page1.png');
+  // PNG signature: the bytes are a real image, not a placeholder.
+  assert.deepEqual([...preview.bytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.equal(previewPng(doc, 2), null, 'single-page documents have one preview');
+});
+
+test('web: previewPng() follows the page index', () => {
+  const doc = open('re25_page2.cdr');
+  assert.ok(previewPng(doc, 1));
+  assert.ok(previewPng(doc, 2));
+  assert.equal(previewPng(doc, 3), null);
+  assert.equal(previewPng(doc, 0), null);
+});
+
+test('web: pngDataUrl() emits a PNG data URI', () => {
+  const url = pngDataUrl(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+  assert.match(url, /^data:image\/png;base64,iVBORw/);
+});
+
+test('web: comparePixels() scores identical renders as a full match', () => {
+  const pixels = new Uint8ClampedArray([255, 255, 255, 255, 10, 20, 30, 255]);
+  const stats = comparePixels(pixels, pixels);
+  assert.equal(stats.totalPixels, 2);
+  assert.equal(stats.differingPixels, 0);
+  assert.equal(stats.matchPct, 100);
+  assert.equal(stats.meanError, 0);
+  assert.equal(stats.maxError, 0);
+});
+
+test('web: comparePixels() keeps small colour shifts inside the tolerance', () => {
+  const ours = new Uint8ClampedArray([229, 9, 127, 255, 229, 9, 127, 255]);
+  const theirs = new Uint8ClampedArray([229, 33, 127, 255, 229, 9, 60, 255]);
+  const stats = comparePixels(ours, theirs, { tolerance: 30 });
+  assert.equal(stats.differingPixels, 1, 'the second pixel is 67 levels out');
+  assert.equal(stats.maxError, 67);
+  assert.equal(stats.matchPct, 50);
+  assert.equal(stats.meanError, 45.5, '(24 + 67) / 2');
+});
+
+test('web: comparePixels() rejects buffers of different sizes', () => {
+  assert.throws(() => comparePixels(new Uint8ClampedArray(8), new Uint8ClampedArray(4)));
+});
+
+test('web: diffOverlay() paints matches white and misses red', () => {
+  const same = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255]);
+  const other = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255]);
+  const overlay = diffOverlay(same, other);
+  assert.equal(overlay.length, 8);
+  assert.deepEqual([...overlay.subarray(0, 4)], [255, 255, 255, 255]);
+
+  const big = new Uint8ClampedArray([0, 0, 0, 255]);
+  const far = new Uint8ClampedArray([255, 255, 255, 255]);
+  const hot = diffOverlay(big, far);
+  assert.equal(hot[0], 255, 'red stays saturated');
+  assert.ok(hot[1] < 60 && hot[2] < 60, 'green/blue are pushed down');
+});
+
+test('web: verdict() grades the match', () => {
+  assert.equal(verdict({ matchPct: 99.5, meanError: 0.2, tolerance: 24 }).tone, 'ok');
+  assert.equal(verdict({ matchPct: 95, meanError: 2, tolerance: 24 }).tone, 'warn');
+  assert.equal(verdict({ matchPct: 60, meanError: 9, tolerance: 24 }).tone, 'off');
+  assert.match(
+    verdict({ matchPct: 98.94, meanError: 1.2, tolerance: 24 }).label,
+    /98,9 % · среднее отклонение 1,2\/255/,
+  );
 });

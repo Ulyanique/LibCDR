@@ -260,7 +260,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 383 tests, ~20 s
+npm test              # 391 tests, ~20 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```

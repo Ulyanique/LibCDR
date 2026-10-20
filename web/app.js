@@ -22,6 +22,13 @@ import {
   buildRasterCdr,
   buildVectorCdr,
 } from './svg-to-cdr.js';
+import {
+  comparePixels,
+  diffOverlay,
+  pngDataUrl,
+  previewPng,
+  verdict,
+} from './fidelity.js';
 
 /** @typedef {'cdr'|'svg'} Mode */
 
@@ -45,6 +52,9 @@ const ui = {
   pageTabs: $('page-tabs'),
   preview: $('preview'),
   caption: $('preview-caption'),
+  tools: $('preview-tools'),
+  fidelity: $('fidelity'),
+  diffToggle: /** @type {HTMLButtonElement} */ ($('diff-toggle')),
   rasters: $('rasters'),
   rasterGrid: $('raster-grid'),
   actions: $('actions'),
@@ -71,6 +81,10 @@ const state = {
   templateKey: 'draft',
   /** @type {'vector'|'raster'} how an SVG becomes a CDR */
   svgMode: 'vector',
+  /** @type {{svgUrl: string, diffUrl: string, showingDiff: boolean}|null} */
+  fidelity: null,
+  /** @type {number} bumps on every page change so late results are dropped */
+  fidelityToken: 0,
 };
 
 /** @type {Map<string, Uint8Array>} */
@@ -230,6 +244,12 @@ function clearResult() {
   ui.rasters.hidden = true;
   ui.notice.hidden = true;
   ui.caption.textContent = 'Предпросмотр';
+  ui.tools.hidden = true;
+  ui.fidelity.textContent = '';
+  ui.diffToggle.textContent = 'Показать различия';
+  ui.diffToggle.setAttribute('aria-pressed', 'false');
+  state.fidelity = null;
+  state.fidelityToken += 1;
 }
 
 /* -------------------------------------------------------------- CDR → SVG */
@@ -354,7 +374,8 @@ async function loadCdr(file) {
   }
   if (info.bitmaps.length > 0) {
     notes.push(
-      'Растры в SVG-экспорт не входят — они показаны отдельно ниже и доступны для скачивания в PNG.',
+      'Растры попадают в SVG как встроенные PNG (до 512 px по длинной стороне); ' +
+        'полноразмерные копии — ниже.',
     );
   }
   if (info.warnings.length > 0) {
@@ -433,10 +454,147 @@ function selectPage(page) {
   ui.preview.replaceChildren();
   const image = document.createElement('img');
   image.alt = `Страница ${page}`;
-  image.src = svgImageUrl(entry.svg);
+  const svgUrl = svgImageUrl(entry.svg);
+  image.src = svgUrl;
   ui.preview.append(image);
   const { width, height } = state.info?.pageSizeMm ?? { width: 0, height: 0 };
   ui.caption.textContent = `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
+
+  // Corel's own thumbnail is the only ground truth we have for the page; score
+  // against it in the background so the picture is never blocked by it.
+  ui.tools.hidden = true;
+  ui.fidelity.textContent = '';
+  state.fidelity = null;
+  const token = (state.fidelityToken += 1);
+  void measureFidelity(page, svgUrl, token).catch(() => {
+    /* the score is a bonus: never let it break the preview */
+  });
+}
+
+/**
+ * Render our SVG and CorelDRAW's thumbnail at the same size and score them.
+ *
+ * The thumbnail is only ~180 px wide, so both sides are downscaled to exactly
+ * that: comparing at a larger size would count resampling differences as
+ * fidelity. Anything the browser objects to — a tainted canvas, an SVG it will
+ * not draw — leaves the preview untouched and simply reports no score.
+ *
+ * @param {number} page
+ * @param {string} svgUrl object URL of our export
+ * @param {number} token guards against a page switch during the work
+ * @returns {Promise<void>}
+ */
+async function measureFidelity(page, svgUrl, token) {
+  const doc = state.doc;
+  if (!doc) return;
+  const preview = previewPng(doc, page);
+  if (!preview) return;
+  const previewUrl = pngDataUrl(preview.bytes);
+
+  /** @type {{width: number, height: number}|null} */
+  let size = null;
+  /** @type {ImageData|null} */
+  let ours = null;
+  /** @type {ImageData|null} */
+  let theirs = null;
+  try {
+    size = await imageSize(previewUrl);
+    if (!size || size.width === 0 || size.height === 0) return;
+    [ours, theirs] = await Promise.all([
+      rasterize(svgUrl, size.width, size.height),
+      rasterize(previewUrl, size.width, size.height),
+    ]);
+  } catch {
+    return;
+  }
+  if (!ours || !theirs || token !== state.fidelityToken) return;
+
+  const stats = comparePixels(ours.data, theirs.data);
+  let diffUrl = '';
+  try {
+    diffUrl = pngUrlFromPixels(diffOverlay(ours.data, theirs.data), size.width, size.height);
+  } catch {
+    diffUrl = '';
+  }
+  if (token !== state.fidelityToken) return;
+
+  const check = verdict(stats);
+  ui.fidelity.textContent = check.label;
+  ui.fidelity.dataset.tone = check.tone;
+  ui.tools.hidden = false;
+  if (!diffUrl) return;
+  state.fidelity = { svgUrl, diffUrl, showingDiff: false };
+  ui.diffToggle.textContent = 'Показать различия';
+  ui.diffToggle.setAttribute('aria-pressed', 'false');
+}
+
+/**
+ * @param {string} url
+ * @returns {Promise<HTMLImageElement|null>}
+ */
+function loadImage(url) {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.addEventListener('load', () => resolve(image), { once: true });
+    image.addEventListener('error', () => resolve(null), { once: true });
+    image.src = url;
+  });
+}
+
+/**
+ * @param {string} url
+ * @returns {Promise<{width: number, height: number}|null>}
+ */
+async function imageSize(url) {
+  const image = await loadImage(url);
+  if (!image) return null;
+  return {
+    width: image.naturalWidth || image.width,
+    height: image.naturalHeight || image.height,
+  };
+}
+
+/**
+ * Draw an image URL over white into an offscreen canvas and read it back.
+ *
+ * @param {string} url
+ * @param {number} width
+ * @param {number} height
+ * @returns {Promise<ImageData|null>}
+ */
+async function rasterize(url, width, height) {
+  const image = await loadImage(url);
+  if (!image) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingQuality = 'high';
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  try {
+    return context.getImageData(0, 0, width, height);
+  } catch {
+    return null; // tainted canvas (an SVG that reaches outside its own bytes)
+  }
+}
+
+/**
+ * @param {Uint8ClampedArray} rgba
+ * @param {number} width
+ * @param {number} height
+ * @returns {string} PNG data URL
+ */
+function pngUrlFromPixels(rgba, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('canvas 2d context is unavailable');
+  context.putImageData(new ImageData(rgba, width, height), 0, 0);
+  return canvas.toDataURL('image/png');
 }
 
 /* -------------------------------------------------------------- SVG → CDR */
@@ -915,6 +1073,21 @@ window.addEventListener('drop', (event) => event.preventDefault());
 ui.reset.addEventListener('click', () => {
   clearResult();
   setStatus('');
+});
+
+// The preview toggles between our SVG and the difference map, so the "score"
+// above can be inspected instead of taken on faith.
+ui.diffToggle.addEventListener('click', () => {
+  const fidelity = state.fidelity;
+  const image = ui.preview.querySelector('img');
+  if (!fidelity || !image) return;
+  fidelity.showingDiff = !fidelity.showingDiff;
+  image.src = fidelity.showingDiff ? fidelity.diffUrl : fidelity.svgUrl;
+  image.alt = fidelity.showingDiff
+    ? 'Различия с превью CorelDRAW'
+    : `Страница ${state.page}`;
+  ui.diffToggle.textContent = fidelity.showingDiff ? 'Показать результат' : 'Показать различия';
+  ui.diffToggle.setAttribute('aria-pressed', String(fidelity.showingDiff));
 });
 
 /**
