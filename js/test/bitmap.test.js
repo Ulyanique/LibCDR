@@ -28,6 +28,8 @@ import {
   cmykToRgb,
   encodePng,
   zlibStore,
+  decodeBmp,
+  bmpToPng,
 } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -360,4 +362,37 @@ test('bitmap: base64 matches the platform encoder', () => {
   ]) {
     assert.equal(base64Encode(bytes), Buffer.from(bytes).toString('base64'));
   }
+});
+
+test('bitmap: X7 BMP thumbnails decode to RGBA and re-encode as PNG', () => {
+  const archive = CdrArchive.open(
+    new Uint8Array(
+      readFileSync(
+        path.join(
+          samples,
+          'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr',
+        ),
+      ),
+    ),
+  );
+  const bytes = archive.read('metadata/thumbnails/page1.bmp');
+  const image = decodeBmp(bytes);
+  assert.equal(image.width, 181);
+  assert.equal(image.height, 256);
+  assert.equal(image.bitsPerPixel, 24);
+  assert.equal(image.pixels.length, 181 * 256 * 4);
+
+  // Corner is paper white, the middle of the circle is the CMYK 0-0-0-100 grey.
+  const at = (x, y) => {
+    const o = (y * image.width + x) * 4;
+    return [image.pixels[o], image.pixels[o + 1], image.pixels[o + 2], image.pixels[o + 3]];
+  };
+  assert.deepEqual(at(0, 0), [255, 255, 255, 255]);
+  const [r, g, b, a] = at(90, 128);
+  assert.equal(a, 255);
+  assert.ok(r < 90 && g < 90 && b < 90, `centre ${r},${g},${b}`);
+
+  const png = bmpToPng(bytes);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.throws(() => decodeBmp(new Uint8Array(64)), /BMP/);
 });

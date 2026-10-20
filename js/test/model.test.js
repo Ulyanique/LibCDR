@@ -189,3 +189,42 @@ test('model: unsupported MIME types are rejected unless relaxed', () => {
   // Corrupt the MIME entry name so it is not found at all.
   assert.throws(() => CdrDocument.open(bytes.subarray(0, 2000)), /ZIP|archive|end-of-central/i);
 });
+
+test('model: X7 documents lower through the decompressed container', () => {
+  const doc = open('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr');
+  assert.equal(doc.archive.layout, 'legacy-x7');
+  assert.equal(doc.pages.length, 1, 'one drawing page — the master page is split off');
+  assert.ok(doc.masterPage, 'the first page chunk is the master page');
+  assert.deepEqual(
+    doc.masterPage.layers.map((layer) => layer.name),
+    ['Направляющие', 'Рабочий стол', 'Сетка'],
+  );
+
+  const objects = [...doc.objects()].filter((object) => object.bbox);
+  assert.equal(objects.length, 1, 'a single ellipse');
+  const [circle] = objects;
+  assert.equal(circle.kind, 'shape');
+  assert.equal(circle.name, 'Ellipse');
+  assert.equal(circle.geometry.type, 'ellipse');
+  assert.ok(Math.abs(circle.geometry.rx - 50) < 0.01, `rx ${circle.geometry.rx}`);
+  assert.ok(Math.abs(circle.geometry.ry - 50) < 0.01);
+  assert.deepEqual(circle.bbox, { x: -50.0713, y: -50.0053, width: 100, height: 100 });
+
+  // Appearance is not inline in X7: it resolves through the `fild`/`outl` tables
+  // via the `loda` argument style ids (`0x14` fill, `0x0a` outline).
+  assert.deepEqual(circle.loda.styleIds, { fillId: 2, outlineId: 1, styleId: null });
+  assert.deepEqual(circle.fill, { space: 'cmyk', c: 0, m: 0, y: 0, k: 255 });
+  assert.ok(circle.stroke.widthPt > 0.5 && circle.stroke.widthPt < 0.6);
+  assert.deepEqual(circle.styleRefs, { fillId: 2, outlineId: 1 });
+});
+
+test('model: X7 style tables are indexed by record id', () => {
+  const doc = open('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr');
+  const fills = doc.resources.fillStylesById;
+  const outlines = doc.resources.outlineStylesById;
+  assert.equal(fills.size, 2);
+  assert.equal(outlines.size, 3);
+  assert.equal(fills.get(1).isEmpty, true, 'record #1 is the "no fill" style');
+  assert.equal(fills.get(2).color.k, 255);
+  assert.equal(outlines.get(1).outlineId, 1);
+});

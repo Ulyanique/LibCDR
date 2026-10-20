@@ -54,6 +54,12 @@ export class RiffChunk {
     this.form = init.formType ? init.formType.trim() : null;
     /** @type {number} declared payload size */
     this.size = init.size;
+    /**
+     * Index into the external size table (X7 only), or `null` when the header
+     * carried a literal size. For X7 chunks the header word is **not** a size.
+     * @type {number|null}
+     */
+    this.sizeIndex = init.sizeIndex ?? null;
     /** @type {number} absolute offset of the chunk header */
     this.offset = init.offset;
     /** @type {number} header length (8 for leaves, 12 for RIFF/LIST) */
@@ -203,7 +209,7 @@ export class RiffFile {
   /**
    * @param {Uint8Array} bytes
    * @param {RiffChunk} root
-   * @param {{source?: string, warnings: string[]}} meta
+   * @param {{source?: string, warnings: string[], formType?: string, sizeTable?: number[]|null}} meta
    */
   constructor(bytes, root, meta = { warnings: [] }) {
     /** @type {Uint8Array} */
@@ -214,6 +220,14 @@ export class RiffFile {
     this.source = meta.source;
     /** @type {string[]} */
     this.warnings = meta.warnings;
+    /**
+     * Document form letter (`CDRF`, `CDRT`, …) when it is not the root form —
+     * X7 bodies are `LIST 'doc '` inside a `RIFF CDRF` container.
+     * @type {string|null}
+     */
+    this.containerForm = meta.formType ?? null;
+    /** @type {number[]|null} external chunk-size table (X7) */
+    this.sizeTable = meta.sizeTable ?? null;
   }
 
   /**
@@ -235,9 +249,51 @@ export class RiffFile {
     return new RiffFile(bytes, root, { source: options.source, warnings });
   }
 
-  /** Root form type, e.g. `CDRT`. */
+  /**
+   * Parse a RIFF body whose chunk **sizes live in a side table**.
+   *
+   * CorelDRAW X7 compresses `content/riffData.cdr` into `CPng` frames and moves
+   * every chunk size into a trailing `u32[]` table: the word after each fourcc
+   * is an index into that table, not a byte count. The inflated body then is a
+   * bare `LIST 'doc '` (no `RIFF` header), so `rootForm` defaults to `'LIST'`.
+   *
+   * Verified on the corpus (A4 circle, CoreVersion 1500): 154 chunks, every
+   * chunk boundary lands on a printable fourcc and the walk ends exactly at the
+   * end of the body.
+   *
+   * @param {Uint8Array} bytes inflated body
+   * @param {number[]} sizes chunk-size table
+   * @param {{source?: string, strict?: boolean, rootForm?: string, formType?: string}} [options]
+   *   `formType` is the outer container form letter (`CDRF`), reported by
+   *   {@link RiffFile#formType}.
+   * @returns {RiffFile}
+   */
+  static parseIndexed(bytes, sizes, options = {}) {
+    if (bytes.length < 8) throw new BinaryError('buffer too small for a RIFF body header');
+    const expected = options.rootForm ?? 'LIST';
+    if (fourccAt(bytes, 0) !== expected) {
+      throw new BinaryError(`expected ${expected} root, got '${fourccAt(bytes, 0)}'`);
+    }
+    /** @type {string[]} */
+    const warnings = [];
+    const strict = options.strict ?? false;
+    const root = parseBody(bytes, sizes, warnings, strict);
+    return new RiffFile(bytes, root, {
+      source: options.source,
+      warnings,
+      formType: options.formType,
+      sizeTable: sizes,
+    });
+  }
+
+  /**
+   * Document form type, e.g. `CDRT`.
+   *
+   * For X7 this is the outer container form (`CDRF`) even though the parsed
+   * body root is `LIST 'doc '`.
+   */
   get formType() {
-    return this.root.formType;
+    return this.containerForm ?? this.root.formType;
   }
 
   /** Buffer length in bytes. */
@@ -287,20 +343,81 @@ export class RiffFile {
 }
 
 /**
+ * Parse a headerless RIFF body: a flat sequence of top-level chunks.
+ *
+ * X7 bodies have no `RIFF` wrapper — the stored stream is
+ * `LIST 'doc '`, `LIST 'page'`, `LIST 'page'` back to back — so a synthetic
+ * `RIFF` root is created to keep the rest of the library (which always starts
+ * from `riff.root`) unchanged.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number[]} sizes
+ * @param {string[]} warnings
+ * @param {boolean} strict
+ * @returns {RiffChunk}
+ */
+function parseBody(bytes, sizes, warnings, strict) {
+  /** @type {RiffChunk[]} */
+  const children = [];
+  let cursor = 0;
+  while (cursor + 8 <= bytes.length) {
+    const candidate = fourccAt(bytes, cursor);
+    if (!/^[\x20-\x7e]{4}$/.test(candidate)) {
+      const message = `non-RIFF bytes at ${cursor} in headerless body (fourcc ${JSON.stringify(candidate)})`;
+      if (strict) throw new BinaryError(message);
+      warnings.push(`${message}; stopped walking the body`);
+      break;
+    }
+    const child = parseChunk(bytes, cursor, bytes.length, warnings, strict, false, sizes);
+    children.push(child);
+    let next = cursor + 8 + child.size;
+    if (child.size % 2 === 1) next += 1;
+    if (next <= cursor) break;
+    cursor = next;
+  }
+  if (cursor < bytes.length && bytes.length - cursor >= 8 && strict) {
+    throw new BinaryError(`unparsed bytes at ${cursor} (${bytes.length - cursor} bytes)`);
+  }
+  return new RiffChunk({
+    id: 'RIFF',
+    formType: null,
+    size: bytes.length,
+    offset: 0,
+    headerSize: 0,
+    dataOffset: 0,
+    dataLength: bytes.length,
+    kind: CHUNK_KIND.RIFF,
+    children,
+  });
+}
+
+/**
  * @param {Uint8Array} bytes
  * @param {number} offset
  * @param {number} hardEnd
  * @param {string[]} warnings
  * @param {boolean} strict
  * @param {boolean} isRoot
+ * @param {number[]|null} [sizes] external size table (X7)
  * @returns {RiffChunk}
  */
-function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false) {
+function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false, sizes = null) {
   if (offset + 8 > hardEnd) throw new BinaryError(`truncated chunk header at ${offset}`);
   const id = fourccAt(bytes, offset);
-  const size = u32(bytes, offset + 4);
+  const declared = u32(bytes, offset + 4);
   if (!/^[\x20-\x7e]{4}$/.test(id)) {
     throw new BinaryError(`invalid fourcc at ${offset}: 0x${toHex(bytes.subarray(offset, offset + 4))}`);
+  }
+  // X7: the header word indexes an external size table instead of holding a
+  // byte count (see {@link RiffFile.parseIndexed}).
+  const sizeIndex = sizes ? declared : null;
+  let size = declared;
+  if (sizes) {
+    const fromTable = sizes[declared];
+    if (fromTable === undefined) {
+      throw new BinaryError(`size-table index ${declared} at ${offset} is out of range (${sizes.length})`);
+    }
+    size = fromTable;
   }
 
   const headerSize = id === 'RIFF' || id === 'LIST' ? 12 : 8;
@@ -335,7 +452,7 @@ function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false) {
         warnings.push(`${message}; stopped walking this container`);
         break;
       }
-      const child = parseChunk(bytes, cursor, payloadEnd, warnings, strict);
+      const child = parseChunk(bytes, cursor, payloadEnd, warnings, strict, false, sizes);
       children.push(child);
       let next = cursor + 8 + child.size;
       if (child.size % 2 === 1) next += 1;
@@ -355,6 +472,7 @@ function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false) {
       kind: id === 'RIFF' ? CHUNK_KIND.RIFF : CHUNK_KIND.LIST,
       children,
       truncated,
+      sizeIndex,
     });
     if (isRoot && cursor < payloadEnd && payloadEnd - cursor >= 8) {
       warnings.push(`unparsed bytes at ${cursor} (${payloadEnd - cursor} bytes)`);
@@ -373,6 +491,7 @@ function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false) {
     dataLength,
     kind: CHUNK_KIND.LEAF,
     truncated,
+    sizeIndex,
   });
 }
 

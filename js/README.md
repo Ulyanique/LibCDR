@@ -18,7 +18,7 @@ node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
 | Capability | Status |
 |------------|--------|
 | Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | ✅ full object graph |
-| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | ⚠️ container + metadata (object graph blocked by `cmpr` block table) |
+| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | ✅ full object graph — chunk sizes come from the trailing table, appearance from the `fild`/`outl` styles |
 | Inspect ZIP / RIFF / indirection / payloads | ✅ |
 | Pages, layers, groups, shapes, text, fills, strokes, font sizes, layer names | ✅ |
 | SVG preview export, JSON document graph, ASCII tree | ✅ |
@@ -140,7 +140,7 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ## Tests
 
 ```bash
-npm test              # 394 tests
+npm test              # 400 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```

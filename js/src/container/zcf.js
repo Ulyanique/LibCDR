@@ -17,8 +17,10 @@
 
 import { BinaryError, UnsupportedFormatError } from '../errors.js';
 import { ZipArchive } from '../zip/reader.js';
+import { fourccAt } from '../binary/reader.js';
 import { writeArchive } from '../zip/writer.js';
 import { RiffFile } from '../riff.js';
+import { decodeX7Riff, buildX7Riff } from './x7.js';
 import { parseDataFileList, dataFilePath } from '../indirection.js';
 import { parseMetadata } from '../xml.js';
 import {
@@ -80,6 +82,8 @@ export class CdrArchive {
     this._entryOverrides = new Map();
     /** @type {Record<string, any>|null} */
     this._metadata = null;
+    /** @type {string[]} warnings collected while parsing the container layout */
+    this._layoutWarnings = [];
   }
 
   /**
@@ -196,6 +200,12 @@ export class CdrArchive {
 
   /**
    * Parsed root RIFF (cached).
+   *
+   * For `legacy-x7` archives this is the **decompressed** tree: the CPng frames
+   * are inflated and the chunk sizes taken from the trailing size table, so
+   * `bytes` is the body (`LIST 'doc ' …`, no `RIFF` wrapper) rather than the
+   * stored `riffData.cdr`. Use {@link CdrArchive#read} for the stored bytes.
+   *
    * @returns {RiffFile}
    */
   riff() {
@@ -203,8 +213,43 @@ export class CdrArchive {
     const path = this.rootPath;
     if (!path) throw new UnsupportedFormatError('archive has no RIFF root (root.dat / riffData.cdr)');
     const bytes = this.read(path);
-    this._riff = RiffFile.parse(bytes, { source: path });
+    this._riff =
+      this.layout === 'legacy-x7' ? this._parseLegacyRiff(bytes, path) : RiffFile.parse(bytes, { source: path });
     return this._riff;
+  }
+
+  /**
+   * X7: inflate the block container, then rebuild the tree from the size table.
+   * Falls back to a tolerant plain RIFF walk when the table cannot be found.
+   *
+   * @private
+   * @param {Uint8Array} bytes stored `content/riffData.cdr`
+   * @param {string} path
+   * @returns {RiffFile}
+   */
+  _parseLegacyRiff(bytes, path) {
+    /** @type {import('./x7.js').X7RiffPayload|null} */
+    let payload = null;
+    try {
+      payload = decodeX7Riff(bytes);
+    } catch (error) {
+      this._layoutWarnings.push(`X7 container could not be inflated: ${error.message}`);
+    }
+    if (payload?.sizeTable) {
+      try {
+        const riff = buildX7Riff(payload, { source: path, formType: fourccAt(bytes, 8) });
+        const inherited = [...this._layoutWarnings, ...payload.warnings];
+        riff.warnings.unshift(...inherited);
+        return riff;
+      } catch (error) {
+        this._layoutWarnings.push(`X7 body could not be rebuilt: ${error.message}`);
+      }
+    } else if (payload) {
+      this._layoutWarnings.push(...payload.warnings);
+    }
+    const fallback = RiffFile.parse(bytes, { source: path });
+    fallback.warnings.unshift(...this._layoutWarnings);
+    return fallback;
   }
 
   /**

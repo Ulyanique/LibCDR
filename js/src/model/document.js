@@ -95,6 +95,12 @@ export class CdrObject {
     this.bitmap = init.bitmap ?? null;
     /** @type {{loda?: object, trfd?: object, bbox?: object}} payload locators */
     this.refs = init.refs ?? {};
+    /**
+     * Document style ids this object resolved its appearance from
+     * (`fild` / `outl` records — the X7/X8 layout stores no inline colours).
+     * @type {{fillId?: number, outlineId?: number, styleId?: number}|null}
+     */
+    this.styleRefs = init.styleRefs ?? null;
     /** @type {object[]} untyped leaf metadata */
     this.unknown = init.unknown ?? [];
     /** @type {string|null} */
@@ -194,6 +200,7 @@ export class CdrObject {
       flags: this.flags,
       usdn: this.usdn,
       spriteId: this.spriteId,
+      ...(this.styleRefs ? { styleRefs: this.styleRefs } : {}),
       ...(this.unknown.length ? { unknown: this.unknown } : {}),
       ...(this.children.length ? { children: this.children.map((c) => c.toJSON()) } : {}),
     };
@@ -299,8 +306,18 @@ export class CdrDocument {
     this.pages = [];
     /** @type {CdrPage|null} master page (desktop / master-layer objects) */
     this.masterPage = null;
-    /** @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null}} */
-    this.resources = { fonts: [], fillStyles: [], outlineStyles: [], bitmaps: null };
+    /**
+     * @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null,
+     *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>}}
+     */
+    this.resources = {
+      fonts: [],
+      fillStyles: [],
+      outlineStyles: [],
+      bitmaps: null,
+      fillStylesById: new Map(),
+      outlineStylesById: new Map(),
+    };
     /** @type {object|null} */
     this.rootRiff = null;
     /** @type {string[]} */
@@ -773,12 +790,10 @@ export class CdrDocument {
   /** @private */
   _enrich() {
     const archive = this.archive;
-    if (archive.layout === 'legacy-x7' || archive.layout === 'unknown') {
+    if (archive.layout === 'unknown') {
       this.warnings.push(
         `container layout '${archive.layout}' is only partially supported (see docs/CDR-FORMAT-SPEC.md)`,
       );
-      // Keep container-level facts available even though the object graph is
-      // not lowered for X7: the RIFF form letter and the version record.
       if (archive.rootPath) {
         this.rootRiff = archive.riff();
         if (this.rootRiff.warnings.length) this.warnings.push(...this.rootRiff.warnings);
@@ -793,7 +808,13 @@ export class CdrDocument {
     if (riff.warnings.length) this.warnings.push(...riff.warnings);
 
     const streams = archive.dataStreams();
-    const indirections = collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+    // X7 keeps every payload inline in `riffData.cdr`: there are no 16-byte
+    // indirection records and no `data/*.dat` streams, so the fallback inside
+    // `payloadFor` (a slice of `riff.bytes`) already returns the right bytes.
+    const indirections =
+      archive.layout === 'legacy-x7'
+        ? []
+        : collectIndirections(riff.root, riff.bytes, archive.dataFileList);
     for (const entry of indirections) this._indirections.set(entry.chunk.offset, entry);
 
     /** @param {import('../riff.js').RiffChunk} chunk @returns {Uint8Array|undefined} */
@@ -820,7 +841,10 @@ export class CdrDocument {
     };
 
     this._collectResources(riff, payloadFor);
-    this._enrichPagesFromMetadata();
+    // X7 page chunks are in document order (master page first, then page 1…N),
+    // so pages are created from the chunks themselves and metadata is only the
+    // fallback when the body carries none.
+    if (archive.layout !== 'legacy-x7') this._enrichPagesFromMetadata();
 
     const pageChunks = [...riff.root.walk()].filter(
       (chunk) => chunk.isList && chunk.form === 'page',
@@ -828,7 +852,7 @@ export class CdrDocument {
 
     for (const pageChunk of pageChunks) {
       const streamName = this._primaryPageStream(pageChunk);
-      const isMaster = streamName === 'masterPage.dat';
+      const isMaster = streamName === 'masterPage.dat' || this._pageChunkIsMaster(pageChunk);
       const page = isMaster ? null : this._pageForStream(streamName);
       const layers = this._lowerLayers(pageChunk, { payloadFor, refFor });
 
@@ -858,6 +882,25 @@ export class CdrDocument {
         );
       }
     }
+    if (this.pages.length === 0) this._enrichPagesFromMetadata();
+  }
+
+  /**
+   * Whether a page chunk is the **master page**.
+   *
+   * Modern archives say so through an indirection to `masterPage.dat`. X7 has
+   * no indirections, so the page `flgs` word decides: master pages carry
+   * `0x00010000` (`0x90010040` vs `0x90000040` on the corpus, and the modern
+   * sample chunks carry the very same values).
+   *
+   * @private
+   * @param {import('../riff.js').RiffChunk} pageChunk
+   * @returns {boolean}
+   */
+  _pageChunkIsMaster(pageChunk) {
+    if (this.archive.layout !== 'legacy-x7') return false;
+    const flags = this._immediateValue(pageChunk, 'flgs');
+    return typeof flags === 'number' && (flags & 0x00010000) !== 0;
   }
 
   /** @private Fallback for X7 / unknown layouts: metadata only. */
@@ -943,12 +986,19 @@ export class CdrDocument {
         try {
           const decoded = decodeFild(payload);
           this.resources.fillStyles.push(decoded);
+          if (Number.isFinite(decoded.fillId)) {
+            this.resources.fillStylesById.set(decoded.fillId, decoded);
+          }
         } catch {
           /* ignore */
         }
       } else if (chunk.name === 'outl') {
         try {
-          this.resources.outlineStyles.push(decodeOutl(payload));
+          const decoded = decodeOutl(payload);
+          this.resources.outlineStyles.push(decoded);
+          if (Number.isFinite(decoded.outlineId)) {
+            this.resources.outlineStylesById.set(decoded.outlineId, decoded);
+          }
         } catch {
           /* ignore */
         }
@@ -1291,6 +1341,49 @@ export class CdrDocument {
         join: loda.outline.join,
         miterLimit: loda.outline.miterLimit,
       };
+    }
+    this._applyStyleIds(object, loda);
+  }
+
+  /**
+   * Resolve appearance through the document **style tables**.
+   *
+   * X7 objects carry no inline appearance: their `loda` argument table instead
+   * points at a `fild` (fill) and an `outl` (outline) record by id. Modern files
+   * embed the colour in the `loda` JSON as well, so this only fills the gaps and
+   * never overrides an inline value.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {object} loda decoded `loda` (`styleIds` from `readLodaStyleIds`)
+   */
+  _applyStyleIds(object, loda) {
+    // Payloads that embed the appearance JSON (modern files) already carry the
+    // colour, and a half-decoded payload must not borrow a style by accident —
+    // only the X7/X8-era layout has nothing but the style ids.
+    if (loda.inlineJson) return;
+    const ids = loda.styleIds;
+    if (!ids) return;
+    if (object.fill == null && ids.fillId) {
+      const style = this.resources.fillStylesById.get(ids.fillId);
+      if (style?.color) {
+        object.fill = { ...style.color };
+        object.styleRefs = { ...object.styleRefs, fillId: ids.fillId };
+      }
+    }
+    if (!object.stroke && ids.outlineId) {
+      const style = this.resources.outlineStylesById.get(ids.outlineId);
+      if (style?.widthRaw) {
+        object.stroke = {
+          color: style.color ?? null,
+          widthPt: style.widthPt,
+          widthMm: style.widthPt !== null ? (style.widthPt * 25.4) / 72 : null,
+          caps: style.caps ?? null,
+          join: style.join ?? null,
+          miterLimit: style.miterLimit ?? null,
+        };
+        object.styleRefs = { ...object.styleRefs, outlineId: ids.outlineId };
+      }
     }
   }
 

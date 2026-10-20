@@ -216,13 +216,25 @@ export declare function usesModernLayout(coreVersion: number | null): boolean;
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface X7RiffPayload {
+  /** Concatenation of every inflated CPng frame. */
   inflated: Uint8Array;
-  blocks: { offset: number; compressedSize: number; uncompressedSize: number }[];
+  /** Document bytes with the chunk-size frame removed. */
+  body: Uint8Array;
+  /** `u32` size table; a chunk header word is an index into it. */
+  sizeTable: number[] | null;
+  /** Offset of the size-table frame inside `riffData.cdr`. */
+  tableOffset: number | null;
+  blocks: { offset: number; compressedSize: number; uncompressedSize: number; tableSized: boolean }[];
   storedSize: number;
   warnings: string[];
 }
 
 export declare function decodeX7Riff(bytes: Uint8Array): X7RiffPayload;
+/** Rebuild a RIFF tree from a decoded X7 payload (sizes from the table). */
+export declare function buildX7Riff(
+  payload: X7RiffPayload,
+  options?: { source?: string; formType?: string; strict?: boolean },
+): RiffFile;
 export declare function isX7CompressedRiff(bytes: Uint8Array): boolean;
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -776,6 +788,17 @@ export declare function detectColorSpace(
 ): 'bgr' | 'bgra' | 'cmyk';
 /** Base64 that works in Node and in the browser (no Buffer/btoa). */
 export declare function base64Encode(bytes: Uint8Array): string;
+
+/** Windows BMP file decoder (1/4/8/24/32 bpp, bottom-up or top-down). */
+export declare function decodeBmp(bytes: Uint8Array): {
+  width: number;
+  height: number;
+  bitsPerPixel: number;
+  /** RGBA, top-down. */
+  pixels: Uint8Array;
+};
+/** Decode a BMP file and re-encode it as PNG. */
+export declare function bmpToPng(bytes: Uint8Array): Uint8Array;
 
 /** PNG encoder (8-bit RGB/RGBA, stored-DEFLATE IDAT). */
 export declare function encodePng(image: {

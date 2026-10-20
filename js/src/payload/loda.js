@@ -520,6 +520,43 @@ export function readLodaArguments(bytes) {
 }
 
 /**
+ * Style ids referenced by the `loda` argument table.
+ *
+ * `CDRParser::readLoda` dispatches on the argument type tags:
+ *
+ * | tag      | meaning                                    |
+ * |----------|--------------------------------------------|
+ * | `0x1e`   | geometry (`loda coords`)                   |
+ * | `0x14`   | `u32` **fill style id** → `fild` record     |
+ * | `0x0a`   | `u32` **outline style id** → `outl` record  |
+ * | `0xc8`   | `u32` object style id → `stlt` record       |
+ * | `0x64`   | transform (legacy, ignored for version ≥ 4) |
+ *
+ * Modern files point the `0x14`/`0x0a` arguments at an inline JSON block that
+ * already carries the colour, but **X7 stores appearance only in the document
+ * style tables**: an X7 `loda` has no JSON at all, and the fill/outline ids are
+ * the only link to it. Verified on the A4 circle sample — `fillId = 2` resolves
+ * to `fild` #2 (`CMYK 0,0,0,255`) and `outlineId = 1` to `outl` #1.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{fillId: number|null, outlineId: number|null, styleId: number|null}}
+ */
+export function readLodaStyleIds(bytes) {
+  const { offsets } = readLodaArguments(bytes);
+  /**
+   * @param {number} type
+   * @returns {number|null}
+   */
+  const idAt = (type) => {
+    const at = offsets.get(type);
+    if (at === undefined || at + 4 > bytes.length) return null;
+    const id = u32(bytes, at);
+    return id > 0 ? id : null;
+  };
+  return { fillId: idAt(0x14), outlineId: idAt(0x0a), styleId: idAt(0xc8) };
+}
+
+/**
  * Polygon geometry (`loda` chunk type `0x14`).
  *
  * Corel stores **one side** of the polygon and builds the rest by rotation: the
@@ -861,6 +898,7 @@ export function decodeLoda(bytes) {
     objectKind,
     geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
     geometry,
+    styleIds: readLodaStyleIds(bytes),
     fill: extractFill(bytes),
     fountain: extractFountain(bytes),
     fillDescriptor: extractFillDescriptor(bytes),

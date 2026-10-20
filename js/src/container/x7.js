@@ -27,19 +27,37 @@
  * first `CPng` header starts. `compressedSize` counts the 8-byte `CPng` header
  * plus the zlib frame.
  *
- * Inflating every frame and concatenating the results yields the document body
+ * Inflating every frame and concatenating the results yields the stored payload
  * (`LIST \0\0\0\0 'doc ' mcfg …`, 30 910 bytes from 5 280 stored bytes).
  *
- * **Open question:** the inflated body has zeroed container sizes
- * (`LIST 00 00 00 00 'doc '`), so block boundaries — not RIFF sizes — drive
- * reconstruction. The object model therefore exposes X7 metadata and raw chunk
- * access only; see `docs/CDR-FORMAT-SPEC.md`.
+ * ## Chunk sizes live in a side table (Verified)
+ *
+ * The last frame is **not** document data: it is a `u32[]` table of chunk sizes
+ * (167 entries on the sample) that the writer moved out of the chunk headers.
+ * Inside the body the word after every fourcc is an **index** into that table,
+ * not a byte count — `LIST 0 'doc '` therefore means "chunk #0, whose size is
+ * `table[0]` = 24 410". Chunks keep the usual even-byte padding and the walk
+ * ends exactly at the end of the body, so the tree reconstructs losslessly:
+ *
+ * ```text
+ * LIST 'doc ' #0  size 24410
+ *   mcfg #1
+ *   pref #2
+ *   ptrt #3
+ *   LIST 'filt' #4 …  LIST 'page' #16 …  LIST 'page' #125
+ * ```
+ *
+ * {@link buildX7Riff} turns the body + table into a regular
+ * {@link import('../riff.js').RiffFile}, which is what makes X7 documents
+ * readable by the same object-model code as modern ones.
  *
  * @module container/x7
  */
 
 import { inflateZlib } from '../zip/inflate.js';
 import { fourccAt, u32 } from '../binary/reader.js';
+import { RiffFile } from '../riff.js';
+import { BinaryError } from '../errors.js';
 
 /** FourCC of a compressed frame chunk. */
 const CPNG = 'CPng';
@@ -57,7 +75,10 @@ const ZLIB_HEADER = [0x78, 0x9c];
 
 /**
  * @typedef {object} X7RiffPayload
- * @property {Uint8Array} inflated concatenated decompressed body
+ * @property {Uint8Array} inflated concatenated decompressed frames
+ * @property {Uint8Array} body document bytes (the size-table frame removed)
+ * @property {number[]|null} sizeTable chunk sizes, indexed by the word that follows each fourcc
+ * @property {number|null} tableOffset offset of the size-table frame inside `riffData.cdr`
  * @property {X7RiffBlock[]} blocks
  * @property {number} storedSize bytes of the original `riffData.cdr`
  * @property {string[]} warnings
@@ -88,26 +109,113 @@ export function decodeX7Riff(bytes) {
     warnings.push('no CPng frames found in riffData.cdr');
   }
 
-  const total = parts.reduce((sum, part) => sum + part.length, 0);
-  const inflated = new Uint8Array(total);
-  let cursor = 0;
-  for (const part of parts) {
-    inflated.set(part, cursor);
-    cursor += part.length;
-  }
-
-  if (total >= 12 && fourccAt(inflated, 0) === 'LIST' && u32(inflated, 4) === 0) {
-    warnings.push(
-      'inflated X7 body has zeroed container sizes; block boundaries drive reconstruction',
-    );
+  const inflated = concat(parts);
+  const layout = inferLayout(blocks);
+  // A successfully located size table is not a warning: it is how every X7 file
+  // is built. Only the failure to find one is worth reporting.
+  if (!layout && blocks.length > 0) {
+    warnings.push('could not locate an X7 chunk-size table; container sizes are unusable');
   }
 
   return {
     inflated,
+    body: layout ? layout.body : inflated,
+    sizeTable: layout ? layout.sizes : null,
+    tableOffset: layout ? layout.block.offset : null,
     blocks: blocks.map(({ data, ...rest }) => rest),
     storedSize: bytes.length,
     warnings,
   };
+}
+
+/**
+ * Rebuild the RIFF tree of a decompressed X7 payload.
+ *
+ * @param {X7RiffPayload} payload result of {@link decodeX7Riff}
+ * @param {{source?: string, formType?: string, strict?: boolean}} [options]
+ *   `formType` overrides the reported document form letter (the stored
+ *   container is `RIFF CDRF`, the body root is `LIST 'doc '`).
+ * @returns {RiffFile}
+ */
+export function buildX7Riff(payload, options = {}) {
+  if (!payload.sizeTable || payload.sizeTable.length === 0) {
+    throw new BinaryError('X7 payload has no chunk-size table');
+  }
+  return RiffFile.parseIndexed(payload.body, payload.sizeTable, {
+    source: options.source,
+    formType: options.formType,
+    strict: options.strict ?? false,
+    rootForm: 'LIST',
+  });
+}
+
+/**
+ * Split the frames into "document body" + "chunk-size table".
+ *
+ * The table is the frame that makes the rest of the payload parse as RIFF: it
+ * is tried from the last frame backwards and the first candidate that yields a
+ * complete `LIST 'doc '` walk wins. A wrong candidate leaves gaps (a size index
+ * out of range or a fourcc in the middle of a payload), so the check is
+ * self-validating rather than positional.
+ *
+ * @param {(X7RiffBlock & {data: Uint8Array})[]} blocks
+ * @returns {{body: Uint8Array, sizes: number[], block: X7RiffBlock}|null}
+ */
+function inferLayout(blocks) {
+  const usable = blocks.filter((block) => block.data.length > 0);
+  if (usable.length < 2) return null;
+  for (let index = usable.length - 1; index >= 0; index -= 1) {
+    const candidate = usable[index];
+    if (candidate.data.length < 32 || candidate.data.length % 4 !== 0) continue;
+    const sizes = readSizeTable(candidate.data);
+    const body = concat(usable.filter((_, at) => at !== index).map((block) => block.data));
+    if (!bodyIsWellFormed(body, sizes)) continue;
+    return { body, sizes, block: candidate };
+  }
+  return null;
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {number[]}
+ */
+function readSizeTable(bytes) {
+  const out = [];
+  for (let at = 0; at + 4 <= bytes.length; at += 4) out.push(u32(bytes, at));
+  return out;
+}
+
+/**
+ * Dry-run parse used to validate a candidate size table.
+ *
+ * @param {Uint8Array} body
+ * @param {number[]} sizes
+ * @returns {boolean}
+ */
+function bodyIsWellFormed(body, sizes) {
+  try {
+    const riff = RiffFile.parseIndexed(body, sizes, { strict: true, rootForm: 'LIST' });
+    const first = riff.root.children[0];
+    if (!first?.isList || first.form !== 'doc') return false;
+    return [...riff.root.walk()].length >= 8 && riff.warnings.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {Uint8Array[]} parts
+ * @returns {Uint8Array}
+ */
+function concat(parts) {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let cursor = 0;
+  for (const part of parts) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
 }
 
 /**

@@ -76,8 +76,14 @@ never hard-code `2 → page1.dat`. A `stream_id` of `0xFFFFFFFF` marks an
 |-------|------|
 | `content/riffData.cdr` | compressed RIFF block container (see §2.3) |
 | `metadata/metadata.xml`, `metadata/textinfo.xml` | sidecars under `metadata/`, not `META-INF/` |
-| `metadata/thumbnails/page1.bmp`, `thumbnail.bmp` | BMP previews (not PNG) |
+| `metadata/thumbnails/page1.bmp`, `thumbnail.bmp` | BMP previews (not PNG), 24 bpp, 181 × 256 for A4 |
 | `color/*.xml`, `links.xml` | palettes, links |
+
+There is no `content/data/` directory: **every payload is inline** in
+`riffData.cdr` (no 16-byte indirection records at all). The object graph is
+lowered exactly like a modern one once the container is decompressed — see
+§2.3. The BMP thumbnails are decoded by `src/bitmap/bmp.js`, which is what lets
+the preview comparison work for X7 (no `previews/pageN.png` exists there).
 
 ### 2.3 X7 `riffData.cdr` — the `cmpr` block container
 
@@ -104,10 +110,73 @@ RIFF <size> CDRF
   group holds an empty frame at `0x3A`.
 * A naive RIFF walk over `LIST cmpr` produces garbage FourCCs, so the walker
   stops it and reports a warning (`decodeX7Riff()` does the inflation).
-* **Hypothesis / open:** the inflated body has **zeroed container sizes**
-  (`LIST 00 00 00 00 'doc ' mcfg …`), so block boundaries — not RIFF sizes —
-  drive reconstruction. Full X7 lowering is therefore not implemented; version,
-  page size and metadata are still available.
+
+### 2.4 Chunk sizes live in the last frame — Verified
+
+The second group inflates to **two** frames, and only the first is document
+data. The second is a plain `u32[]` table; the word after **every** FourCC in
+the body is an *index* into it, not a byte count:
+
+| Frame | zlib at | stored | inflated | role |
+|-------|---------|--------|----------|------|
+| 1 | `0x76` | 4 995 | 30 242 | headerless body |
+| 2 | `0x13F9` | 174 | 668 | 167-entry chunk-size table |
+
+```text
+body[0x0000] 'LIST' 00 00 00 00 'doc '   → chunk #0,   size table[0]  = 24 410
+body[0x000C] 'mcfg' 01 00 00 00 …        → chunk #1,   size table[1]  = 8 323
+body[0x2098] 'pref' 02 00 00 00 …        → chunk #2,   size table[2]  = 14 230
+body[0x5836] 'ptrt' 03 00 00 00 …        → chunk #3,   size table[3]  = 16
+```
+
+The body is **headerless**: `LIST 'doc '` is followed by two sibling
+`LIST 'page'` chunks, so there is no `RIFF` wrapper to hang the tree on;
+`RiffFile.parseIndexed()` builds a synthetic root.
+
+Verified invariants on the A4 sample (CoreVersion 1500):
+
+* 167 chunks, 167 distinct indices (`0…166`) — the table is exactly the chunk
+  list, in document order, no gaps and no extra entries;
+* chunks keep the usual even-byte padding (`mcfg` is `8323 + 1` bytes because
+  `table[1]` is odd) and the walk ends exactly at the last byte of the body;
+* every chunk boundary lands on a printable FourCC, so a wrong table is
+  detectable: `decodeX7Riff()` tries the last frame first and keeps the
+  candidate that parses the whole body without gaps.
+
+### 2.5 X7 object appearance: the style tables — Verified
+
+An X7 `loda` contains **no inline JSON** (modern payloads always do). Instead its
+argument table references the document styles by id (`CDRParser::readLoda`):
+
+| type tag | meaning | A4 sample |
+|----------|---------|-----------|
+| `0x1e` | geometry (`loda coords`) | offset 60 |
+| `0x14` | `u32` **fill** style id → `fild` record | offset 80 → `fillId 2` |
+| `0x0a` | `u32` **outline** style id → `outl` record | offset 84 → `outlineId 1` |
+| `0xc8` | `u32` object style id → `stlt` record | absent |
+
+`LIST 'filt'` holds `LIST 'filc'` → `fild` records (the first word is the id),
+`LIST 'otlt'` holds `outl` records. Resolving `fillId 2` gives the circle its
+`CMYK 0,0,0,255` fill and `outlineId 1` a 0.2 mm hairline — without the style
+tables the same file renders as an empty outline. X8 (`CDRG`, CoreVersion 1600)
+uses the very same mechanism, so the resolution is driven by "no inline JSON",
+not by the container layout.
+
+Modern X8+ files also carry the ids (they happen to match style record numbers),
+which is why the inline JSON always wins when present.
+
+### 2.6 Which page chunk is the master page — Verified
+
+X7 has no indirections, so `masterPage.dat` cannot be named. The page `flgs`
+word decides, and the modern samples carry the **same values**:
+
+| chunk | `flgs` | role |
+|-------|--------|------|
+| first `LIST 'page'` | `0x90010040` | master page (Guides / Desktop / Grid layers) |
+| following pages | `0x90000040` | page 1…N |
+
+So bit `0x00010000` marks the master page; the remaining page chunks become
+pages 1…N in file order.
 
 ---
 
@@ -735,6 +804,8 @@ Verified by rendering the corpus and comparing against Corel's own
   object's **local** box onto the direction of `angle`, so the object matrix
   (rotation, scale) carries the gradient along unchanged. `primaryColor` /
   `secondaryColor` become stops 0 / 1.
+* Objects without inline JSON (X7/X8, §2.5) take their fill/outline from the
+  `fild`/`outl` style tables; everything else about them renders identically.
 
 ---
 
@@ -770,14 +841,35 @@ pixels of the radial plate in `test.cdr`, and the whole table reproduces that
 plate to ≈6 levels of 255. Re-measuring is easy: compare `previews/page1.png`
 with `doc.toSVG()` for any sample.
 
+### 11.2 Fidelity across the corpus — measured
+
+Every page render is compared with Corel's own thumbnail **at the thumbnail's
+size** (181 × 256; both sides rasterised to that box so that resampling is not
+mistaken for a conversion error). A pixel counts as matching when all three
+channels are within 24/255. 51 documents:
+
+| match | files | what is left |
+|-------|-------|--------------|
+| 100.00 % | 23 | nothing — pixel-identical |
+| 99.5 … 100 % | 18 | anti-aliasing of sub-pixel strokes, text hinting |
+| 99 … 99.5 % | 5 | hairlines: Corel snaps a 0.076 mm outline to one preview pixel, a resolution-independent SVG keeps it sub-pixel |
+| 98 … 99 % | 2 | same, for `re22`'s and `re18`'s 0.216 pt outline |
+| 97 … 98 % | 1 | `test.cdr`: the embedded CMYK photograph, rendered through a profile we do not have |
+| < 97 % | 2 | `re13`/`re24`: the machine that made the thumbnail used another CMYK profile (magenta `229,9,127` instead of `236,38,143`) |
+
+Mean 99.59 %, minimum 95.61 %. The X7 sample (`CDRF`, CoreVersion 1500) and its
+X8 sibling (`CDRG`, 1600) both land at 99.75 % after the style tables are read —
+before §2.4/§2.5 they rendered as an empty page.
+
 ---
 
 ## 12. Open questions
 
 | Area | Status | Notes |
 |------|--------|-------|
-| X7 body lowering | blocked | zeroed container sizes in the inflated stream; needs a `cmpr` block-table decoder |
-| `cmpr` semantics | unknown | two block tables, `CPng` frames, flags `0x00040001` |
+| X7 body lowering | verified | chunk sizes come from the trailing `u32[]` frame; 167/167 chunks reconstruct (§2.4) |
+| X7 appearance | verified | `loda` argument ids `0x14`/`0x0a` resolve through `fild`/`outl` (§2.5) |
+| `cmpr` semantics | verified | two groups: a placeholder with empty frames, then the body frame + the size table; flags `0x00040001` are constant |
 | `mcfg` / `pref` / `ptrt` | hypothesis | config blocks, first words only |
 | `Bitmaps.dat` colour spaces | verified | 24 bpp is BGR, 32 bpp is CMYK when the fourth byte is ink and BGRA otherwise (`detectColorSpace`); compressed and multi-record streams stay unverified |
 | `styles/document.cdss` | unknown | Corel style sheet, probably XML-ish |

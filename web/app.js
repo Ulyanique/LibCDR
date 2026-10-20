@@ -371,10 +371,11 @@ async function loadCdr(file) {
   const notes = [];
   if (info.layout === 'legacy-x7') {
     notes.push(
-      'Это документ CorelDRAW X7 (CorelVersion 1500): контейнер читается, но ' +
-        'сжатое дерево объектов поддерживается частично, поэтому страница может быть пустой.',
+      'Документ CorelDRAW X7 (CorelVersion 1500): блоки `LIST cmpr` распакованы, ' +
+        'размеры чанков взяты из таблицы, заливка и обводка — из таблиц стилей `fild`/`outl`.',
     );
-  } else if (info.objects === 0) {
+  }
+  if (info.objects === 0) {
     notes.push('В документе не найдено ни одного объекта: страница пустая.');
   }
   if (info.bitmaps.length > 0) {
@@ -1084,7 +1085,7 @@ function setMode(mode) {
   }
   if (mode === 'cdr') {
     ui.dropTitle.textContent = 'Перетащите .cdr сюда';
-    ui.dropFormats.textContent = '.cdr — CorelDRAW X8 … 2026, ZCF-контейнер (X7 — частично)';
+    ui.dropFormats.textContent = '.cdr — CorelDRAW X7 … 2026, ZCF-контейнер';
     ui.file.accept = '.cdr,application/zip';
     ui.examples.hidden = false;
   } else {

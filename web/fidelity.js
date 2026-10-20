@@ -18,6 +18,7 @@
  */
 
 import { base64Encode } from '../js/src/bitmap/base64.js';
+import { bmpToPng } from '../js/src/bitmap/bmp.js';
 
 /** Default channel tolerance: 24/255 ≈ 10 %, the usual "just noticeable" bar. */
 export const DEFAULT_TOLERANCE = 24;
@@ -25,8 +26,10 @@ export const DEFAULT_TOLERANCE = 24;
 /**
  * The preview CorelDRAW saved for a page.
  *
- * Multi-page documents carry one PNG per page; when the page has no thumbnail
- * (Corel only stores a handful) the caller simply gets `null`.
+ * Modern archives store `previews/pageN.png`; X7 stores the same thumbnail as
+ * `metadata/thumbnails/pageN.bmp`, which is decoded and re-encoded here so the
+ * rest of the comparison only ever deals with PNG. When the page has no
+ * thumbnail (Corel only stores a handful) the caller gets `null`.
  *
  * @param {import('../js/src/model/document.js').CdrDocument} doc
  * @param {number} pageIndex 1-based
@@ -34,15 +37,18 @@ export const DEFAULT_TOLERANCE = 24;
  */
 export function previewPng(doc, pageIndex) {
   if (!Number.isInteger(pageIndex) || pageIndex < 1) return null;
-  const name = `previews/page${pageIndex}.png`;
-  try {
-    const entry = doc.archive.zip.entry(name);
-    if (!entry) return null;
-    const bytes = entry.data();
-    return bytes && bytes.length > 0 ? { name, bytes } : null;
-  } catch {
-    return null;
+  for (const name of [`previews/page${pageIndex}.png`, `metadata/thumbnails/page${pageIndex}.bmp`]) {
+    try {
+      const entry = doc.archive.zip.entry(name);
+      if (!entry) continue;
+      const bytes = entry.data();
+      if (!bytes || bytes.length === 0) continue;
+      return { name, bytes: name.endsWith('.bmp') ? bmpToPng(bytes) : bytes };
+    } catch {
+      /* try the next preview flavour */
+    }
   }
+  return null;
 }
 
 /**

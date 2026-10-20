@@ -34,14 +34,15 @@ bytes ──► ZipArchive ──► CdrArchive ──► CdrDocument ──► 
 | `src/zip/reader.js`, `writer.js` | ZIP parsing/writing (stored, deflate, UTF-8 flag, no descriptors), lossless re-emission |
 | `src/zip/inflate.js` | pure-JS DEFLATE (fixed/dynamic Huffman, stored blocks), zlib wrapper, adler32 |
 | `src/zip/crc32.js` | CRC-32 with precomputed table |
-| `src/riff.js` | tolerant RIFF walker: containers, form types, pad bytes, warnings |
+| `src/riff.js` | tolerant RIFF walker: containers, form types, pad bytes, warnings; `parseIndexed()` for bodies whose sizes live in a side table |
 | `src/indirection.js` | 16-byte descriptors, `dataFileList` resolution, payload slicing |
 | `src/container/zcf.js` | ZCF layouts (modern / X7 / unknown), metadata, stream map, write-back |
-| `src/container/x7.js` | X7 `LIST cmpr` zlib inflation (`decodeX7Riff`) |
+| `src/container/x7.js` | X7 `LIST cmpr` zlib inflation, chunk-size-table detection and tree rebuild (`decodeX7Riff`, `buildX7Riff`) |
 | `src/format-version.js` | CoreVersion ⇄ RIFF form letter table (corpus-verified only) |
 | `src/payload/*.js` | one decoder + patcher per payload (`bbox`, `obbx`, `trfd`, `loda`, `fild`, `outl`, `font`, `stlt`, `txsm`, `txtj`, `spnd`, `spid`, `flgs`, `usdn`, `ftil`, `misc`) |
 | `src/bitmap/bitmaps.js` | `Bitmaps.dat` parser (BGR24 records, stride padding) + RGB/PPM/PNG conversion |
 | `src/bitmap/png.js` | dependency-free PNG encoder (stored-DEFLATE IDAT), `zlibStore()` |
+| `src/bitmap/bmp.js` | standalone BMP decoder (1/4/8/24/32 bpp) + `bmpToPng()`, used for the X7 thumbnails |
 | `src/xml.js` | tiny XML field reader for `META-INF/metadata.xml` |
 | `src/model/document.js` | document graph + edits |
 | `src/export/svg.js`, `json.js` | preview SVG, document JSON, ASCII tree |
@@ -93,8 +94,12 @@ CdrDocument.open(bytes, { strictMimetype: true, enrich: true })
   for damaged/renamed exports).
 * `enrich: false` gives a container-only object: `archive` is parsed, but no
   pages/objects are lowered (fast path for metadata-only work).
-* X7 documents open too: version, page size, metadata and warnings are
-  available; the object graph is empty and a warning says so.
+* X7 documents open like any other: the container is inflated, the chunk sizes
+  are read from the trailing table and the object graph is lowered from the
+  inline payloads. Appearance comes from the `fild`/`outl` style tables, because
+  X7 `loda` payloads carry no inline JSON. `archive.riff()` therefore returns
+  the **decompressed** tree for X7 (`archive.read('content/riffData.cdr')` still
+  gives the stored bytes).
 
 ### 4.2 Inspection
 
@@ -213,8 +218,9 @@ a structural re-encoder for `loda` and a stream relocator; the format notes in
 * Unknown chunks/entries survive: nothing is regenerated that was not edited.
 * Decoders are defensive: implausible sizes throw `BinaryError` only in strict
   mode; otherwise fields come back `null` and a warning is collected.
-* `doc.warnings` aggregates RIFF warnings (e.g. X7 `LIST cmpr`), layout
-  warnings and enrichment notes.
+* `doc.warnings` aggregates RIFF warnings, layout warnings and enrichment
+  notes. A clean X7 rebuild is silent: the size table is how every X7 file is
+  built, so it only warns when the table cannot be located.
 
 Error hierarchy: `CdrError` → `BinaryError`, `UnsupportedFormatError`,
 `NotImplementedError`, `EditError`.
@@ -260,7 +266,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 394 tests, ~20 s
+npm test              # 400 tests, ~21 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -268,17 +274,17 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | Suite | Tests | What it proves |
 |-------|-------|----------------|
 | `test/zip.test.js` | 208 | CRC-32/adler32 vectors, `inflateRaw` vs `node:zlib` across sample payloads, stored+deflate editing, byte-identical re-serialization |
-| `test/riff.test.js` | 10 | chunk grammar, pad bytes, truncated containers, tolerant X7 walk, descriptor resolution for every leaf of `test.cdr` |
+| `test/riff.test.js` | 13 | chunk grammar, pad bytes, truncated containers, tolerant walk of the stored X7 container, `parseIndexed` (size table), X7 tree reconstruction, descriptor resolution for every leaf of `test.cdr` |
 | `test/format.test.js` | 25 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
-| `test/model.test.js` | 12 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON |
+| `test/model.test.js` | 14 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
 | `test/svg.test.js` | 14 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
-| `test/bitmap.test.js` | 14 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE |
+| `test/bitmap.test.js` | 15 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
-| `test/build.test.js` | 22 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
-| `test/web.test.js` | 39 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/build.test.js` | 23 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
+| `test/web.test.js` | 49 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 
@@ -299,7 +305,11 @@ assert.equal(ours.transform.tx, reference.transform.tx);
 
 Rendering was validated separately by rasterising the SVG with `sharp` and
 comparing with `previews/page1.png` measurements (a 50 × 30 mm rectangle at
-x 18.56 mm, a 40 mm circle centred, a 100 × 100 mm rounded square).
+x 18.56 mm, a 40 mm circle centred, a 100 × 100 mm rounded square), and then for
+the whole corpus: every page is compared with Corel's own thumbnail at the
+thumbnail's size and the match is reported in percent (mean 99.59 %, 23 files
+pixel-identical — the table is in `docs/CDR-FORMAT-SPEC.md` §11.2). The same
+comparison is what the web app shows under the preview (`web/fidelity.js`).
 
 ---
 

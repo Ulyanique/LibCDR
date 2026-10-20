@@ -21,7 +21,7 @@ PORT=8080 node web/server.js
 | Скачать SVG | тот же SVG, страница или все страницы |
 | Скачать JSON | `doc.toJSON()` — граф документа целиком |
 | Посмотреть растры | `doc.bitmaps()` + `bitmapToRgb` + собственный PNG-энкодер |
-| Сверить с CorelDRAW | рендер SVG и `previews/pageN.png` сравниваются попиксельно (`web/fidelity.js`) |
+| Сверить с CorelDRAW | рендер SVG и эскиз Corel (`previews/pageN.png`, у X7 — `metadata/thumbnails/pageN.bmp`) сравниваются попиксельно (`web/fidelity.js`) |
 | Собрать векторный CDR | `parseSvg()` → `buildShapeDocument()` (клонов объектов шаблона) |
 | Скачать `.cdr` из `.svg` | `parseSvg` → `buildShapeDocument` (вектор) или растеризация в canvas → встраивание в шаблон (`svg-to-cdr.js`) |
 
@@ -156,7 +156,7 @@ web/
 ## Проверки
 
 ```bash
-cd js && npm test              # 394 теста, включая js/test/web.test.js
+cd js && npm test              # 400 тестов, включая js/test/web.test.js
 cd js && ./node_modules/.bin/tsc -p ../web/jsconfig.json   # 0 ошибок
 ```
 

@@ -110,13 +110,98 @@ test('riff: opaque payloads inside LIST cmpr stop the walk with a warning', () =
   const archive = CdrArchive.open(
     read('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr'),
   );
-  const riff = archive.riff();
-  assert.equal(riff.formType, 'CDRF');
-  const lists = riff.root.children.filter((c) => c.isList);
+  // The *stored* stream is still opaque: two `LIST cmpr` containers whose
+  // payloads are zlib frames, so a plain walk cannot descend into them.
+  const stored = RiffFile.parse(archive.read(archive.rootPath));
+  assert.equal(stored.formType, 'CDRF');
+  const lists = stored.root.children.filter((c) => c.isList);
   assert.equal(lists.length, 2);
   for (const list of lists) assert.equal(list.children.length, 0);
-  assert.equal(riff.warnings.length, 2);
-  assert.match(riff.warnings[0], /LIST cmpr/);
+  assert.equal(stored.warnings.length, 2);
+  assert.match(stored.warnings[0], /LIST cmpr/);
+});
+
+test('riff: X7 chunk sizes come from the trailing CPng size table', () => {
+  const archive = CdrArchive.open(
+    read('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr'),
+  );
+  const riff = archive.riff();
+  // `riff()` hands back the decompressed body, not `riffData.cdr`.
+  assert.equal(riff.bytes.length, 30_242);
+  assert.ok(riff.bytes.length !== archive.read(archive.rootPath).length);
+  assert.equal(riff.formType, 'CDRF', 'the container form survives the reconstruction');
+  assert.equal(riff.root.id, 'RIFF', 'a synthetic root wraps the headerless body');
+  assert.equal(riff.root.formType, null);
+  assert.deepEqual(
+    riff.root.children.map((chunk) => chunk.form),
+    ['doc', 'page', 'page'],
+    'the body is LIST doc followed by the master page and page 1',
+  );
+  assert.equal(riff.sizeTable.length, 167, 'one u32 per chunk');
+  assert.equal(riff.root.children[0].size, 24_410, 'table[0] ≠ the zeroed header word');
+  assert.equal(riff.root.children[0].children[0].name, 'mcfg');
+  assert.equal(riff.root.children[0].children[0].sizeIndex, 1);
+
+  // Every chunk header word is an index, so all of them must be in range, and
+  // the walk must consume the body exactly.
+  let last = 0;
+  for (const chunk of riff.root.walk()) {
+    if (chunk === riff.root) continue;
+    assert.ok(chunk.sizeIndex !== null, 'sizes always come from the table');
+    assert.ok(chunk.sizeIndex < riff.sizeTable.length);
+    assert.equal(chunk.size, riff.sizeTable[chunk.sizeIndex]);
+    last = Math.max(last, chunk.offset + 8 + chunk.size);
+  }
+  assert.equal(last, riff.bytes.length, 'the last chunk ends at the end of the body');
+  assert.deepEqual(riff.warnings, []);
+});
+
+test('riff: X7 tree exposes the document styles and the drawing page', () => {
+  const archive = CdrArchive.open(
+    read('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr'),
+  );
+  const riff = archive.riff();
+  const forms = [...riff.root.walk()].filter((c) => c.isList).map((c) => c.form);
+  for (const expected of ['doc', 'filt', 'filc', 'otlt', 'page', 'gobj', 'layr', 'obj', 'lgob', 'trfl']) {
+    assert.ok(forms.includes(expected), `expected LIST '${expected}'`);
+  }
+  const filds = [...riff.root.walk()].filter((c) => c.name === 'fild');
+  assert.equal(filds.length, 2);
+  const outls = [...riff.root.walk()].filter((c) => c.name === 'outl');
+  assert.equal(outls.length, 3);
+});
+
+test('riff: parseIndexed reads sizes from a table and skips the header word', () => {
+  const leaf = Uint8Array.from([1, 2, 3, 4]);
+  const listBody = (() => {
+    const form = Uint8Array.from('page', (c) => c.charCodeAt(0));
+    const id = Uint8Array.from('vrsn', (c) => c.charCodeAt(0));
+    const child = new Uint8Array(8 + leaf.length);
+    child.set(id, 0);
+    new DataView(child.buffer).setUint32(4, 1, true); // index 1 → size 4
+    child.set(leaf, 8);
+    const payload = new Uint8Array(4 + child.length);
+    payload.set(form, 0);
+    payload.set(child, 4);
+    const outer = new Uint8Array(12 + payload.length);
+    outer.set(Uint8Array.from('LIST', (c) => c.charCodeAt(0)), 0);
+    new DataView(outer.buffer).setUint32(4, 0, true); // index 0 → size payload
+    outer.set(payload, 8);
+    return outer;
+  })();
+  const sizes = [listBody.length - 8, leaf.length];
+  const riff = RiffFile.parseIndexed(listBody, sizes, { formType: 'CDRF' });
+  assert.equal(riff.formType, 'CDRF');
+  assert.equal(riff.root.children.length, 1);
+  const [list] = riff.root.children;
+  assert.equal(list.form, 'page');
+  assert.equal(list.size, sizes[0]);
+  assert.equal(list.sizeIndex, 0);
+  assert.equal(list.children[0].name, 'vrsn');
+  assert.equal(list.children[0].size, 4);
+  assert.deepEqual([...riff.bytes.subarray(list.children[0].dataOffset, list.children[0].dataOffset + 4)], [1, 2, 3, 4]);
+  // The child's header word is index 1 — a table with a single entry must fail.
+  assert.throws(() => RiffFile.parseIndexed(listBody, [16], {}), /out of range/);
 });
 
 test('riff: real root.dat parses into the page/gobj/layr/lgob skeleton', () => {

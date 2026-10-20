@@ -87,9 +87,14 @@ test('container: X7 keeps its own layout, MIME and sidecars', () => {
   assert.equal(archive.coreVersion(), 1500);
   assert.equal(archive.version().product, 'X7');
   assert.equal(archive.riff().formType, 'CDRF');
-  assert.ok(archive.riff().warnings.length > 0, 'opaque LIST cmpr payloads are reported');
+  assert.deepEqual(archive.riff().warnings, [], 'the container rebuilds cleanly');
 
   const stored = archive.read('content/riffData.cdr');
+  assert.equal(
+    RiffFile.parse(stored).warnings.length,
+    2,
+    'the stored `LIST cmpr` payloads are still reported by a plain walk',
+  );
   assert.equal(isX7CompressedRiff(stored), true);
   const x7 = decodeX7Riff(stored);
   assert.equal(x7.inflated.length, 30_910, 'both CPng frames concatenate to the body');
@@ -101,8 +106,12 @@ test('container: X7 keeps its own layout, MIME and sidecars', () => {
       [0x13f9, 174, 668],
     ],
   );
-  // The inflated body has zeroed container sizes — reported, not fatal.
-  assert.match(x7.warnings.join('\n'), /zeroed container sizes/);
+  // The body has no usable container sizes; the trailing frame is the table.
+  assert.deepEqual(x7.warnings, []);
+  assert.equal(x7.body.length, 30_242);
+  assert.equal(x7.sizeTable.length, 167);
+  assert.equal(x7.sizeTable[0], 24_410);
+  assert.equal(x7.tableOffset, 0x13f9);
   // Payload sizes come from the LIST cmpr table, never from RIFF sizes.
   assert.ok(x7.blocks.every((block) => block.tableSized));
 });

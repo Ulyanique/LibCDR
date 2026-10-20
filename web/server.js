@@ -41,6 +41,11 @@ const DEMOS = [
   { file: 'test.cdr', label: 'Смешанный документ', note: '6 объектов, текст, растр' },
   { file: 're09_text_cyrillic.cdr', label: 'Кириллица', note: 'текстовый объект' },
   { file: 're25_page2.cdr', label: 'Две страницы', note: 'многостраничный' },
+  {
+    file: 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr',
+    label: 'CorelDRAW X7',
+    note: 'сжатый контейнер риффа',
+  },
   { file: 'btm04_256x256_red24.cdr', label: 'Растр 256 × 256', note: 'Bitmaps.dat' },
 ];
 

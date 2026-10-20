@@ -73,7 +73,7 @@ export {
 } from './container/zcf.js';
 
 // X7 compressed RIFF layer
-export { decodeX7Riff, isX7CompressedRiff } from './container/x7.js';
+export { decodeX7Riff, buildX7Riff, isX7CompressedRiff } from './container/x7.js';
 
 // RIFF
 export { RiffFile, RiffChunk, CHUNK_KIND, walkRiff, writeLeafChunk } from './riff.js';
@@ -258,6 +258,7 @@ export {
   BITMAP_RECORD_HEADER,
 } from './bitmap/bitmaps.js';
 export { encodePng, zlibStore } from './bitmap/png.js';
+export { decodeBmp, bmpToPng } from './bitmap/bmp.js';
 export { base64Encode } from './bitmap/base64.js';
 
 // Exporters

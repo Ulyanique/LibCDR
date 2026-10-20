@@ -86,7 +86,12 @@ test('corpus: ZIP entries survive verbatim (store + deflate inputs)', () => {
     const bytes = new Uint8Array(readFileSync(path.join(samples, name)));
     const doc = CdrDocument.open(bytes);
     for (const entry of doc.archive.entries) {
-      const original = entry.name === doc.archive.rootPath ? doc.archive.riff().bytes : doc.archive.read(entry.name);
+      // `riff()` is the *decompressed* tree for X7, so the stored entry is read
+      // straight from the ZIP there.
+      const original =
+        entry.name === doc.archive.rootPath && doc.archive.layout !== 'legacy-x7'
+          ? doc.archive.riff().bytes
+          : doc.archive.read(entry.name);
       assert.equal(original.length, entry.uncompressedSize, `${name}:${entry.name} size`);
     }
   }
