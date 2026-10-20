@@ -38,6 +38,7 @@ import { EditError } from '../errors.js';
 import { CdrDocument } from './document.js';
 import { toRiffNode, serializeRiff, leafNode, listNode } from '../riff-writer.js';
 import { decodeLoda, extractInlineJson } from '../payload/loda.js';
+import { cmykToRgb } from '../payload/common.js';
 import {
   applyAppearance,
   assertConsistent,
@@ -95,22 +96,194 @@ export const UNITS_PER_MM_BUILD = 10_000;
 /**
  * Convert RGB (0..255) to CMYK (0..255), the model the templates store.
  *
- * @param {[number, number, number]} rgb
+ * The naive `255(1-c)(1-k)` inverse is *device* CMYK: it says nothing about how
+ * the ink actually prints, so a CSS blue of `#2f5bea` came back as `#4571a5`
+ * when the document was read again — the round trip lost a third of the
+ * saturation. This routine inverts the calibrated press model instead
+ * ({@link cmykToRgb}): the four channels are searched so that the *rendered*
+ * colour lands on the requested RGB, exactly the way CorelDRAW converts a
+ * colour into the document space.
+ *
+ * Two rules keep the recipes printable and predictable:
+ *
+ * - neutrals (`max − min ≤ 8`) print with black ink alone, so `#000000` stays
+ *   `K 100` and greys stay on the K ramp rather than becoming a rich mix;
+ * - chromatic colours start from the naive recipe and refine it, keeping the
+ *   result close to what a designer would write by hand, and the ink that
+ *   cannot reach the target (the press gamut is smaller than sRGB) is clipped
+ *   to the nearest printable colour.
+ *
+ * @param {number[]} rgb three channels, 0..255
  * @returns {[number, number, number, number]}
  */
 export function rgbToCmyk255(rgb) {
-  const [r, g, b] = rgb.map((value) => Math.max(0, Math.min(255, value)) / 255);
-  const k = 1 - Math.max(r, g, b);
-  if (k >= 1) return [0, 0, 0, 255];
-  const c = (1 - r - k) / (1 - k);
-  const m = (1 - g - k) / (1 - k);
-  const y = (1 - b - k) / (1 - k);
-  return [
-    Math.round(c * 255),
-    Math.round(m * 255),
-    Math.round(y * 255),
-    Math.round(k * 255),
-  ];
+  const [r, g, b] = rgb.map((value) => Math.max(0, Math.min(255, Math.round(value))));
+  const key = `${r},${g},${b}`;
+  const cached = CMYK_CACHE.get(key);
+  if (cached) {
+    return /** @type {[number, number, number, number]} */ ([...cached]);
+  }
+
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const target = [r, g, b];
+
+  // Neutrals print with black ink alone: `#000000` stays K 100 and greys stay
+  // on the K ramp instead of turning into a rich mix of four inks. When the
+  // target is darker than the K ramp can go, the search below takes over and
+  // the colour becomes a rich black — which is what it takes to reach it.
+  const neutral = max - min <= 8;
+  const greyK = neutral ? searchBlack(r) : -1;
+  if (neutral && (greyK === 255 || rendersTo(0, 0, 0, greyK, target) <= 3)) {
+    return [0, 0, 0, greyK];
+  }
+
+  const miss = (c, m, y, k) => {
+    const out = cmykToRgb({ space: 'cmyk', c, m, y, k });
+    return Math.max(
+      Math.abs(out.r - target[0]),
+      Math.abs(out.g - target[1]),
+      Math.abs(out.b - target[2]),
+    );
+  };
+
+  // Several starting points: the device recipe, the same without black, black
+  // only, and bare paper. Each descends to a local minimum; the winner is the
+  // closest one, and among recipes that are visually tied we keep the simplest
+  // (fewest inks, then least ink) — the one a prepress operator would write.
+  const kDevice = Math.round((1 - max / 255) * 255);
+  const device = (k) => {
+    if (k >= 255) return [0, 0, 0, 255];
+    const scale = 255 / (255 - k);
+    return [
+      clampChannel((255 - r - k) * scale),
+      clampChannel((255 - g - k) * scale),
+      clampChannel((255 - b - k) * scale),
+      k,
+    ];
+  };
+  /** @type {[number, number, number, number][]} */
+  const candidates = [];
+  for (const seed of [device(kDevice), device(0), [0, 0, 0, 0], [0, 0, 0, kDevice]]) {
+    // Keep the seed itself: the plain device recipe is often within a level of
+    // the optimum and is the one a human would write.
+    candidates.push(/** @type {[number, number, number, number]} */ (seed.map(clampChannel)));
+    candidates.push(descend(seed, miss, target));
+  }
+
+  let bestError = Infinity;
+  for (const candidate of candidates) {
+    bestError = Math.min(bestError, miss(candidate[0], candidate[1], candidate[2], candidate[3]));
+  }
+  const tied = candidates.filter(
+    (candidate) => miss(candidate[0], candidate[1], candidate[2], candidate[3]) <= bestError + 3,
+  );
+  tied.sort((left, right) => {
+    const inks = (ink) => ink.slice(0, 3).filter((value) => value > 0).length + (ink[3] > 0 ? 1 : 0);
+    const sum = (ink) => ink[0] + ink[1] + ink[2] + ink[3];
+    return inks(left) - inks(right) || sum(left) - sum(right);
+  });
+  const result = /** @type {[number, number, number, number]} */ (tied[0] ?? [0, 0, 0, 0]);
+  if (CMYK_CACHE.size > 512) CMYK_CACHE.clear();
+  CMYK_CACHE.set(key, [...result]);
+  return result;
+}
+
+/**
+ * The search costs a millisecond, and documents repeat their palette, so the
+ * answers are memoised. Cleared wholesale once it grows past 512 colours.
+ *
+ * @type {Map<string, number[]>}
+ */
+const CMYK_CACHE = new Map();
+
+/**
+ * Coordinate descent on C, M, Y and K with a shrinking step.
+ *
+ * @param {number[]} start
+ * @param {(c: number, m: number, y: number, k: number) => number} miss
+ *   largest channel error of a recipe, 0..255
+ * @param {number[]} target
+ * @returns {[number, number, number, number]}
+ */
+function descend(start, miss, target) {
+  const cost = (c, m, y, k) => {
+    const error = miss(c, m, y, k);
+    // A gentle ink term steers equal-error recipes towards less ink.
+    return error * error + 0.01 * (c + m + y + k);
+  };
+  let best = start.map(clampChannel);
+  let bestCost = cost(best[0], best[1], best[2], best[3]);
+  let step = 64;
+  while (step >= 1) {
+    let improved = false;
+    for (let axis = 0; axis < 4; axis += 1) {
+      for (const direction of [1, -1]) {
+        const candidate = [...best];
+        candidate[axis] = clampChannel(candidate[axis] + direction * step);
+        if (candidate[axis] === best[axis]) continue;
+        const value = cost(candidate[0], candidate[1], candidate[2], candidate[3]);
+        if (value < bestCost - 1e-9) {
+          best = candidate;
+          bestCost = value;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) step = step === 1 ? 0 : Math.ceil(step / 2);
+  }
+  return /** @type {[number, number, number, number]} */ (best);
+}
+
+/**
+ * Largest channel error of a recipe against an RGB target.
+ *
+ * @param {number} c
+ * @param {number} m
+ * @param {number} y
+ * @param {number} k
+ * @param {number[]} target
+ * @returns {number} 0..255
+ */
+function rendersTo(c, m, y, k, target) {
+  const out = cmykToRgb({ space: 'cmyk', c, m, y, k });
+  return Math.max(
+    Math.abs(out.r - target[0]),
+    Math.abs(out.g - target[1]),
+    Math.abs(out.b - target[2]),
+  );
+}
+
+/**
+ * @param {number} value
+ * @returns {number}
+ */
+function clampChannel(value) {
+  return Math.max(0, Math.min(255, Math.round(value)));
+}
+
+/**
+ * Black ink that renders closest to a neutral RGB triple.
+ *
+ * `cmykToRgb` darkens monotonically with K, so a binary search over 0..255 is
+ * exact and cannot wander into a coloured recipe.
+ *
+ * @param {number} rgb target value, 0..255
+ * @returns {number} K channel, 0..255
+ */
+function searchBlack(rgb) {
+  let low = 0;
+  let high = 255;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const { r } = cmykToRgb({ space: 'cmyk', c: 0, m: 0, y: 0, k: mid });
+    if (r > rgb) low = mid;
+    else high = mid - 1;
+  }
+  const at = cmykToRgb({ space: 'cmyk', c: 0, m: 0, y: 0, k: low });
+  const above = Math.min(255, low + 1);
+  const beyond = cmykToRgb({ space: 'cmyk', c: 0, m: 0, y: 0, k: above });
+  return Math.abs(beyond.r - rgb) < Math.abs(at.r - rgb) ? above : low;
 }
 
 /**

@@ -271,6 +271,12 @@ export function buildRasterCdr(templateBytes, options) {
 }
 
 /**
+ * Free space the vector writer leaves around the drawing, in millimetres.
+ * The UI needs it to know where the shapes ended up on the page.
+ */
+export const VECTOR_MARGIN_MM = 15;
+
+/**
  * @typedef {object} VectorCdrResult
  * @property {Uint8Array} bytes
  * @property {{kind: string, boxMm: object}[]} placed
@@ -298,7 +304,7 @@ export function buildVectorCdr(templateBytes, svgText, options = {}) {
   const pageMm = options.pageMm ?? pageSizeOf(templateBytes);
   const parsed = parseSvg(svgText, {
     pageMm,
-    marginMm: options.marginMm ?? 15,
+    marginMm: options.marginMm ?? VECTOR_MARGIN_MM,
     maxShapes: options.maxShapes ?? 200,
   });
   if (parsed.shapes.length === 0) {

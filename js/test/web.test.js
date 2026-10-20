@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, bitmapToRgb, parseBitmaps } from '../src/index.js';
+import { CdrDocument, bitmapToRgb, cmykToRgb, parseBitmaps } from '../src/index.js';
 import {
   openDocument,
   describe,
@@ -25,6 +25,7 @@ import {
 import {
   PATH_TEMPLATE,
   RASTER_TEMPLATES,
+  VECTOR_MARGIN_MM,
   VECTOR_TEMPLATE,
   buildRasterCdr,
   buildVectorCdr,
@@ -34,6 +35,7 @@ import {
 import { parsePathData, parseSvg, parseTransform } from '../../web/svg-parse.js';
 import {
   comparePixels,
+  contentCrop,
   diffOverlay,
   pngDataUrl,
   previewPng,
@@ -558,7 +560,11 @@ test('web: buildVectorCdr() produces real CDR objects from SVG', () => {
   assert.equal(objects.length, 3);
   assert.equal(objects[0].geometry.type, 'rectangle');
   assert.equal(objects[1].geometry.type, 'ellipse');
-  assert.deepEqual(objects[0].fill, { space: 'cmyk', c: 204, m: 156, y: 0, k: 21 });
+  // The stored CMYK is the inverse of the press model, so #2f5bea comes back as
+  // the nearest printable blue instead of the washed-out device recipe.
+  assert.equal(objects[0].fill.space, 'cmyk');
+  const blue = cmykToRgb(objects[0].fill);
+  assert.ok(blue.b > 180 && blue.g < 160, `blue renders as ${blue.r},${blue.g},${blue.b}`);
   // 1.5 user units on a 180 mm wide rendering of a 200-unit viewBox.
   const expectedStroke = 1.5 * (180 / 200);
   assert.ok(
@@ -789,4 +795,54 @@ test('web: verdict() grades the match', () => {
     verdict({ matchPct: 98.94, meanError: 1.2, tolerance: 24 }).label,
     /98,9 % · среднее отклонение 1,2\/255/,
   );
+  assert.match(
+    verdict({ matchPct: 100, meanError: 0, tolerance: 24 }, 'исходным SVG').label,
+    /^совпадение с исходным SVG 100,0 %/,
+  );
+});
+
+test('web: contentCrop() finds the box the vector writer used', () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
+    <rect x="10" y="10" width="80" height="50" fill="#2f5bea"/>
+    <rect x="120" y="60" width="60" height="40" fill="#e63c28"/>
+  </svg>`;
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const result = buildVectorCdr(template, svg);
+  const page = CdrDocument.open(result.bytes).pageSizeMm();
+  const plan = contentCrop({
+    pageMm: page,
+    aspect: 200 / 120,
+    marginMm: VECTOR_MARGIN_MM,
+    width: 512,
+  });
+
+  assert.equal(plan.reference.width, 512);
+  assert.ok(Math.abs(plan.reference.height - 512 / (200 / 120)) <= 1, 'reference keeps the aspect');
+  assert.ok(Math.abs(plan.page.width / plan.page.height - page.width / page.height) < 0.01);
+
+  // The crop, converted back to millimetres, is the centred page minus margins.
+  const perMm = plan.page.width / page.width;
+  const crop = {
+    x: plan.crop.sx / perMm - page.width / 2,
+    y: page.height / 2 - (plan.crop.sy + plan.crop.sh) / perMm,
+    width: plan.crop.sw / perMm,
+    height: plan.crop.sh / perMm,
+  };
+  assert.ok(Math.abs(crop.width - (page.width - 2 * VECTOR_MARGIN_MM)) < 0.5, 'full width inside margins');
+  assert.ok(Math.abs(crop.x + crop.width / 2) < 0.5, 'horizontally centred');
+  assert.ok(Math.abs(crop.y + crop.height / 2) < 0.5, 'vertically centred');
+  for (const placed of result.placed) {
+    const box = placed.boxMm;
+    assert.ok(box.x >= crop.x - 0.1 && box.x + box.width <= crop.x + crop.width + 0.1, 'inside the crop');
+    assert.ok(box.y >= crop.y - 0.1 && box.y + box.height <= crop.y + crop.height + 0.1, 'inside the crop');
+  }
+});
+
+test('web: contentCrop() letterboxes a tall drawing', () => {
+  const pageMm = { width: 210, height: 297 };
+  const plan = contentCrop({ pageMm, aspect: 0.5, marginMm: 15, width: 400 });
+  const perMm = plan.page.width / pageMm.width;
+  // 0.5 aspect is taller than the margins allow, so height is the limit.
+  assert.ok(Math.abs(plan.crop.sh / perMm - 267) < 0.5);
+  assert.ok(Math.abs(plan.crop.sw / perMm - 267 * 0.5) < 0.5);
 });

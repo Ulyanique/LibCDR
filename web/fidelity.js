@@ -150,15 +150,59 @@ export function diffOverlay(actual, expected, options = {}) {
 }
 
 /**
+ * Where the shapes of an SVG land on the page of the CDR we just wrote.
+ *
+ * SVG → CDR fits the drawing into the template page with a margin, so the new
+ * document is *not* a copy of the source: the same picture sits smaller and in
+ * the middle. Comparing whole pages would report that shift as a conversion
+ * error, so the rebuilt page is cropped to exactly the box the writer used and
+ * compared with the source rendered at the same aspect.
+ *
+ * @param {{pageMm: {width: number, height: number}, aspect: number,
+ *   marginMm: number, width: number}} options `aspect` is width / height of the
+ *   source SVG, `width` the width of the reference bitmap in pixels
+ * @returns {{reference: {width: number, height: number},
+ *   page: {width: number, height: number},
+ *   crop: {sx: number, sy: number, sw: number, sh: number}}}
+ */
+export function contentCrop({ pageMm, aspect, marginMm, width }) {
+  const availableWidth = Math.max(1, pageMm.width - 2 * marginMm);
+  const availableHeight = Math.max(1, pageMm.height - 2 * marginMm);
+  let boxWidth = availableWidth;
+  let boxHeight = boxWidth / aspect;
+  if (boxHeight > availableHeight) {
+    boxHeight = availableHeight;
+    boxWidth = boxHeight * aspect;
+  }
+  const referenceWidth = Math.max(1, Math.round(width));
+  const referenceHeight = Math.max(1, Math.round(referenceWidth / aspect));
+  const perMm = referenceWidth / boxWidth;
+  return {
+    reference: { width: referenceWidth, height: referenceHeight },
+    page: {
+      width: Math.max(1, Math.round(pageMm.width * perMm)),
+      height: Math.max(1, Math.round(pageMm.height * perMm)),
+    },
+    crop: {
+      sx: (pageMm.width / 2 - boxWidth / 2) * perMm,
+      sy: (pageMm.height / 2 - boxHeight / 2) * perMm,
+      sw: boxWidth * perMm,
+      sh: boxHeight * perMm,
+    },
+  };
+}
+
+/**
  * One-line verdict for the UI.
  *
  * @param {{matchPct: number, meanError: number, tolerance: number}} stats
+ * @param {string} [reference] what was compared against, e.g. "превью Corel"
  * @returns {{label: string, tone: 'ok'|'warn'|'off'}}
  */
-export function verdict(stats) {
+export function verdict(stats, reference = 'превью Corel') {
   const pct = stats.matchPct;
   const label =
-    `совпадение с превью Corel ${pct.toFixed(1).replace('.', ',')} %` +
+    `совпадение с ${reference} ${pct.toFixed(1).replace('.', ',')} %` +
     ` · среднее отклонение ${stats.meanError.toFixed(1).replace('.', ',')}/255`;
   if (pct >= 99) return { label, tone: 'ok' };
   if (pct >= 90) return { label, tone: 'warn' };

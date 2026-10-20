@@ -18,12 +18,14 @@ import {
 import {
   RASTER_TEMPLATES,
   VECTOR_TEMPLATE,
+  VECTOR_MARGIN_MM,
   PATH_TEMPLATE,
   buildRasterCdr,
   buildVectorCdr,
 } from './svg-to-cdr.js';
 import {
   comparePixels,
+  contentCrop,
   diffOverlay,
   pngDataUrl,
   previewPng,
@@ -73,6 +75,8 @@ const state = {
   objectUrls: [],
   /** @type {{page: number, svg: string}[]} */
   pages: [],
+  /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
+  sourceSvgUrl: null,
   page: 1,
   fileName: 'drawing.cdr',
   /** @type {string|null} */
@@ -250,6 +254,7 @@ function clearResult() {
   ui.diffToggle.setAttribute('aria-pressed', 'false');
   state.fidelity = null;
   state.fidelityToken += 1;
+  state.sourceSvgUrl = null;
 }
 
 /* -------------------------------------------------------------- CDR → SVG */
@@ -490,40 +495,112 @@ async function measureFidelity(page, svgUrl, token) {
   const preview = previewPng(doc, page);
   if (!preview) return;
   const previewUrl = pngDataUrl(preview.bytes);
+  const size = await imageSize(previewUrl);
+  if (!size || size.width === 0 || size.height === 0) return;
+  const scored = await score(svgUrl, previewUrl, size.width, size.height, token);
+  if (!scored) return;
+  showScore(scored, svgUrl, 'превью Corel');
+}
 
-  /** @type {{width: number, height: number}|null} */
-  let size = null;
+/**
+ * Score what SVG → CDR actually wrote against the SVG the user handed us.
+ *
+ * The two renders are compared at the source SVG's own size (capped at 512 px
+ * on the long edge): the rebuilt document goes through the same exporter, so
+ * whatever differs is what the conversion dropped — text, clip paths,
+ * transparency.
+ *
+ * @param {string} rebuiltUrl object URL of the SVG re-read from the new CDR
+ * @returns {Promise<void>}
+ */
+async function measureRoundTrip(rebuiltUrl, pageMm) {
+  const source = state.sourceSvgUrl;
+  if (!source || !pageMm) return;
+  const token = (state.fidelityToken += 1);
+  const natural = await imageSize(source);
+  if (!natural || natural.width === 0 || natural.height === 0) return;
+  const aspect = natural.width / natural.height;
+  const plan = contentCrop({
+    pageMm,
+    aspect,
+    marginMm: VECTOR_MARGIN_MM,
+    width: Math.min(512, natural.width),
+  });
+  /** @type {ImageData|null} */
+  const built = await rasterize(rebuiltUrl, plan.reference.width, plan.reference.height, {
+    ...plan.crop,
+    canvas: plan.page,
+  });
+  const sourcePixels = await rasterize(source, plan.reference.width, plan.reference.height);
+  if (!built || !sourcePixels || token !== state.fidelityToken) return;
+  const stats = comparePixels(built.data, sourcePixels.data);
+  /** @type {string} */
+  let diffUrl = '';
+  try {
+    diffUrl = pngUrlFromPixels(
+      diffOverlay(built.data, sourcePixels.data),
+      plan.reference.width,
+      plan.reference.height,
+    );
+  } catch {
+    diffUrl = '';
+  }
+  if (token !== state.fidelityToken) return;
+  showScore({ stats, diffUrl }, rebuiltUrl, 'исходным SVG');
+}
+
+/**
+ * Rasterise both sides at one size and score them.
+ *
+ * @param {string} oursUrl
+ * @param {string} referenceUrl
+ * @param {number} width
+ * @param {number} height
+ * @param {number} token guards against a page switch during the work
+ * @returns {Promise<{stats: ReturnType<typeof comparePixels>, diffUrl: string}|null>}
+ */
+async function score(oursUrl, referenceUrl, width, height, token) {
   /** @type {ImageData|null} */
   let ours = null;
   /** @type {ImageData|null} */
   let theirs = null;
   try {
-    size = await imageSize(previewUrl);
-    if (!size || size.width === 0 || size.height === 0) return;
     [ours, theirs] = await Promise.all([
-      rasterize(svgUrl, size.width, size.height),
-      rasterize(previewUrl, size.width, size.height),
+      rasterize(oursUrl, width, height),
+      rasterize(referenceUrl, width, height),
     ]);
   } catch {
-    return;
+    return null;
   }
-  if (!ours || !theirs || token !== state.fidelityToken) return;
+  if (!ours || !theirs || token !== state.fidelityToken) return null;
 
   const stats = comparePixels(ours.data, theirs.data);
+  /** @type {string} */
   let diffUrl = '';
   try {
-    diffUrl = pngUrlFromPixels(diffOverlay(ours.data, theirs.data), size.width, size.height);
+    diffUrl = pngUrlFromPixels(diffOverlay(ours.data, theirs.data), width, height);
   } catch {
     diffUrl = '';
   }
-  if (token !== state.fidelityToken) return;
+  if (token !== state.fidelityToken) return null;
+  return { stats, diffUrl };
+}
 
-  const check = verdict(stats);
+/**
+ * @param {{stats: ReturnType<typeof comparePixels>, diffUrl: string}} scored
+ * @param {string} svgUrl what the toggle should restore
+ * @param {string} reference what we compared against, for the label
+ */
+function showScore(scored, svgUrl, reference) {
+  const check = verdict(scored.stats, reference);
   ui.fidelity.textContent = check.label;
   ui.fidelity.dataset.tone = check.tone;
   ui.tools.hidden = false;
-  if (!diffUrl) return;
-  state.fidelity = { svgUrl, diffUrl, showingDiff: false };
+  if (!scored.diffUrl) {
+    state.fidelity = null;
+    return;
+  }
+  state.fidelity = { svgUrl, diffUrl: scored.diffUrl, showingDiff: false };
   ui.diffToggle.textContent = 'Показать различия';
   ui.diffToggle.setAttribute('aria-pressed', 'false');
 }
@@ -560,9 +637,12 @@ async function imageSize(url) {
  * @param {string} url
  * @param {number} width
  * @param {number} height
+ * @param {{sx: number, sy: number, sw: number, sh: number,
+ *   canvas: {width: number, height: number}}} [crop] take a rectangle out of the
+ *   image (in the canvas size given by `canvas`) and scale it to `width`×`height`
  * @returns {Promise<ImageData|null>}
  */
-async function rasterize(url, width, height) {
+async function rasterize(url, width, height, crop) {
   const image = await loadImage(url);
   if (!image) return null;
   const canvas = document.createElement('canvas');
@@ -573,6 +653,28 @@ async function rasterize(url, width, height) {
   context.imageSmoothingQuality = 'high';
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, width, height);
+  if (crop) {
+    // `sx…sh` are in the crop's own canvas space; drawImage wants the source
+    // image's natural pixels, which the browser picks from the SVG's size.
+    const scaleX = (image.naturalWidth || image.width) / crop.canvas.width;
+    const scaleY = (image.naturalHeight || image.height) / crop.canvas.height;
+    context.drawImage(
+      image,
+      crop.sx * scaleX,
+      crop.sy * scaleY,
+      crop.sw * scaleX,
+      crop.sh * scaleY,
+      0,
+      0,
+      width,
+      height,
+    );
+    try {
+      return context.getImageData(0, 0, width, height);
+    } catch {
+      return null;
+    }
+  }
   context.drawImage(image, 0, 0, width, height);
   try {
     return context.getImageData(0, 0, width, height);
@@ -625,9 +727,11 @@ async function loadSvg(file) {
 
   const image = document.createElement('img');
   image.alt = 'Предпросмотр SVG';
-  image.src = svgImageUrl(text);
+  state.sourceSvgUrl = svgImageUrl(text);
+  image.src = state.sourceSvgUrl;
   ui.preview.replaceChildren(image);
   ui.caption.textContent = 'Исходный SVG';
+  ui.tools.hidden = true;
 
   const lengths = [...text.matchAll(/<(rect|circle|ellipse|line|polyline|polygon|path|text|image|use)\b/gi)].length;
   ui.facts.replaceChildren(
@@ -716,10 +820,11 @@ async function loadSvg(file) {
         document.createTextNode(
           'Поддерживаются <rect> (в том числе со скруглением), <circle>, <ellipse>, <path>, ' +
             '<polygon>, <polyline>, <line>, группы и transform — включая поворот: он пишется ' +
-            'матрицей объекта, а не рамкой. Кривые и дуги раскладываются в отрезки. Текст, ' +
-            'градиенты, clip-path и прозрачность не конвертируются — о них сообщит отчёт после ' +
-            'сборки. Объекты клонируются из Corel-шаблона, поэтому документ остаётся настоящим ' +
-            'CDR; в CorelDRAW результат не проверялся.',
+            'матрицей объекта, а не рамкой. Кривые и дуги раскладываются в отрезки. Линейный ' +
+            'градиент становится фонтанной заливкой Corel. Текст, радиальные градиенты, ' +
+            'clip-path и прозрачность не конвертируются — о них сообщит отчёт после сборки. ' +
+            'Объекты клонируются из Corel-шаблона, поэтому документ остаётся настоящим CDR; ' +
+            'в CorelDRAW результат не проверялся.',
         ),
       );
     } else {
@@ -794,7 +899,8 @@ async function convertToVector(base) {
   const built = openDocument(result.bytes);
   const image = document.createElement('img');
   image.alt = 'Векторный CDR, прочитанный обратно';
-  image.src = svgImageUrl(pageSvg(built, built.pages[0]?.index ?? 1, { background: null }));
+  const rebuiltUrl = svgImageUrl(pageSvg(built, built.pages[0]?.index ?? 1, { background: null }));
+  image.src = rebuiltUrl;
   ui.preview.replaceChildren(image);
   ui.caption.textContent =
     `Что записано в CDR: ${result.placed.length} ` +
@@ -803,6 +909,11 @@ async function convertToVector(base) {
       .slice(0, 4)
       .map((item) => `${round(item.boxMm.width)}×${round(item.boxMm.height)} мм`)
       .join(', ');
+  ui.tools.hidden = true;
+  ui.fidelity.textContent = '';
+  void measureRoundTrip(rebuiltUrl, built.pageSizeMm()).catch(() => {
+    /* the score is a bonus: never let it break the conversion */
+  });
 }
 
 /**

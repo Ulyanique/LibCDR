@@ -260,7 +260,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 391 tests, ~20 s
+npm test              # 394 tests, ~20 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -368,8 +368,17 @@ no build step and no duplicated parser.
   whose raster dimensions or object boxes disagree. Both downloads are labelled
   *experimental*: CorelDRAW itself has not been used to open the result.
 
-The DOM-free half (`web/convert.js`, `web/svg-to-cdr.js`) is covered by
-`test/web.test.js`, so the demo cannot silently rot as the library changes.
+* **Both directions are scored against a reference.** For CDR → SVG the page
+  compares its export with `previews/pageN.png` — CorelDRAW's own thumbnail,
+  the only ground truth in the file — and reports the share of pixels that stay
+  within 24/255 of it, with a heat map of the rest. For SVG → CDR it renders
+  the source SVG and the rebuilt page at the same size and crops the page to
+  the box the writer used (`contentCrop()`), so the score measures what the
+  conversion kept rather than where it moved the drawing.
+
+The DOM-free half (`web/convert.js`, `web/fidelity.js`, `web/svg-to-cdr.js`) is
+covered by `test/web.test.js`, so the demo cannot silently rot as the library
+changes.
 
 ---
 
@@ -405,6 +414,18 @@ const { bytes } = buildShapeDocument(template, [
   templateDocuments: [pathTemplate],
 });
 ```
+
+Colours deserve a note, because the writer does **not** use the textbook
+`255(1-c)(1-k)` conversion. It inverts the calibrated press model of the
+exporter (`cmykToRgb`, see `docs/CDR-FORMAT-SPEC.md` §11.1): the four channels
+are searched so that the stored ink *renders* as the requested RGB, which is
+exactly how CorelDRAW converts an RGB colour into the document space. The naive
+formula turned `#2f5bea` into `#4571a5` when the file was read back — 65 levels
+off on the green channel; the search keeps every in-gamut colour within a few
+levels and clips the rest to the nearest printable mix. Neutrals stay on the
+black ramp (`#000000` → `K 100`), so black text does not become rich black, and
+among recipes that look the same the simplest one wins (fewest inks, then least
+total ink) — the one a prepress operator would write.
 
 `rotationDeg` is counter-clockwise in page space (Y-up), so it is the same
 number an SVG user computes as `-rotate(θ)`. `strokeCap` / `strokeJoin` use

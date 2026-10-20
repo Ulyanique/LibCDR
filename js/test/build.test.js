@@ -38,6 +38,7 @@ import {
   polylinePoints,
   rotatedExtents,
   cmykToCss,
+  cmykToRgb,
 } from '../src/index.js';
 
 
@@ -51,6 +52,30 @@ function spanEnd(payload) {
   const span = lodaJsonSpan(payload);
   if (!span) throw new Error('no inline JSON');
   return span.end;
+}
+
+/**
+ * Largest channel difference between what a stored CMYK fill renders as and
+ * the RGB a caller asked for.
+ *
+ * @param {number[]|{c: number, m: number, y: number, k: number}} cmyk
+ * @param {number[]} rgb
+ * @returns {number}
+ */
+function channelError(cmyk, rgb) {
+  const channels = Array.isArray(cmyk) ? cmyk : [cmyk.c, cmyk.m, cmyk.y, cmyk.k];
+  const shown = cmykToRgb({
+    space: 'cmyk',
+    c: channels[0],
+    m: channels[1],
+    y: channels[2],
+    k: channels[3],
+  });
+  return Math.max(
+    Math.abs(shown.r - rgb[0]),
+    Math.abs(shown.g - rgb[1]),
+    Math.abs(shown.b - rgb[2]),
+  );
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -117,6 +142,22 @@ test('build: rgbToCmyk255 matches the corpus colour model', () => {
   assert.deepEqual(rgbToCmyk255([255, 255, 255]), [0, 0, 0, 0]);
   const [c, m, y, k] = rgbToCmyk255([255, 0, 0]);
   assert.deepEqual([c, m, y, k], [0, 255, 255, 0]);
+});
+
+test('build: rgbToCmyk255 inverts the press model, not just the device formula', () => {
+  // In-gamut colours come back within a couple of levels of the request...
+  for (const rgb of [[0, 160, 227], [236, 38, 143], [255, 242, 0], [20, 160, 90], [200, 120, 30]]) {
+    const cmyk = rgbToCmyk255(rgb);
+    assert.ok(channelError(cmyk, rgb) <= 4, `${rgb} → ${cmyk}`);
+  }
+  // ...the device formula would have been dozens of levels off.
+  const device = [204, 156, 0, 21]; // 255(1-c)(1-k) for #2f5bea
+  assert.ok(channelError(device, [47, 91, 234]) > 60);
+  assert.ok(channelError(rgbToCmyk255([47, 91, 234]), [47, 91, 234]) < channelError(device, [47, 91, 234]));
+  // Neutrals stay on the black ramp, so black text is not turned into rich black.
+  assert.deepEqual(rgbToCmyk255([0, 0, 0]), [0, 0, 0, 255]);
+  assert.deepEqual(rgbToCmyk255([128, 128, 128]).slice(0, 3), [0, 0, 0]);
+  assert.ok(channelError(rgbToCmyk255([128, 128, 128]), [128, 128, 128]) <= 3);
 });
 
 test('build: replaceJsonValue keeps the rest of the JSON intact', () => {
@@ -252,7 +293,17 @@ test('build: buildShapeDocument places rectangles and ellipses', () => {
   });
   assert.equal(objects[0].geometry.type, 'rectangle');
   assert.equal(objects[1].geometry.type, 'ellipse');
-  assert.deepEqual(objects[0].fill, { space: 'cmyk', c: 204, m: 156, y: 0, k: 21 });
+  // The fill is stored as CMYK, but chosen so that the *rendered* colour lands
+  // on the requested RGB: #2f5bea is outside the press gamut, so it is clipped
+  // to the nearest printable blue rather than to the device recipe (which used
+  // to show #4571a5, i.e. 65 levels away on the green channel).
+  assert.equal(objects[0].fill.space, 'cmyk');
+  assert.ok(
+    channelError(objects[0].fill, [47, 91, 234]) <= 50,
+    `blue ${JSON.stringify(objects[0].fill)}`,
+  );
+  assert.ok(channelError(objects[1].fill, [230, 60, 40]) <= 10, 'red stays red');
+  assert.ok(channelError(objects[2].fill, [20, 160, 90]) <= 4, 'green is exact');
   assert.equal(objects[2].stroke.widthMm.toFixed(3), '0.500');
   assert.equal(objects[0].stroke, null, 'no stroke requested');
 
@@ -261,8 +312,6 @@ test('build: buildShapeDocument places rectangles and ellipses', () => {
   const svg = doc.toSVG();
   assert.match(svg, /<rect[^>]+width="60"/);
   assert.match(svg, /<ellipse[^>]+rx="20"/);
-  // The writer stores CMYK, so the preview shows the colour that round-trips
-  // through the palette, not the original RGB triplet (#2f5bea).
   assert.match(svg, new RegExp(`fill="${cmykToCss(objects[0].fill)}"`));
 });
 
