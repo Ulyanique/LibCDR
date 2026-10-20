@@ -88,6 +88,24 @@ npx cdr-js bitmap    drawing.cdr -o raster.png
 
 Full command reference: [`docs/JS-LIBRARY.md` §7](../docs/JS-LIBRARY.md).
 
+## Building documents
+
+`buildShapeDocument(template, shapes)` writes rectangles and ellipses by cloning
+objects that CorelDRAW itself produced, patching verified fields and rebuilding
+`root.dat`:
+
+```js
+import { buildShapeDocument } from '@libcdr/cdr';
+
+const { bytes } = buildShapeDocument(readFileSync('template.cdr'), [
+  { kind: 'rectangle', box: { x: -80, y: 40, width: 60, height: 40 }, fill: [47, 91, 234] },
+  { kind: 'ellipse', box: { x: 10, y: 40, width: 40, height: 40 }, fill: [230, 60, 40] },
+]);
+```
+
+Experimental: payloads and the document are re-parsed and self-checked, but the
+result has not been opened in CorelDRAW. See `docs/JS-LIBRARY.md` §14.
+
 ## Design rules
 
 1. **Unknown bytes survive.** Untouched ZIP entries are emitted verbatim and
@@ -114,7 +132,7 @@ import { CdrDocument, type SvgOptions } from '@libcdr/cdr';
 ## Tests
 
 ```bash
-npm test              # 323 tests
+npm test              # 344 tests
 npm run test:corpus   # corpus layer only (all 51 samples)
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```

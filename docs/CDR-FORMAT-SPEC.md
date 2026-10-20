@@ -389,6 +389,32 @@ inline JSON           // appearance: fill, outline, … (length-prefixed)
 * Names are UTF-16LE and may start at an **odd** byte offset (verified on
   `re14_layer2`), so name scanning must try both parities.
 
+### 8.0 Rewriting the inline JSON (Verified by round-trip)
+
+The inline appearance JSON is length-prefixed exactly like the rest of the
+blob, which makes colour edits possible even when the digit count changes:
+
+```text
+u32 json_len          // sits immediately before the first `{`
+{ … }                 // json_len ASCII bytes, no terminator
+next section …        // its offset is a table entry that points past the JSON
+```
+
+Verified on `re10` (`json_len` 351 at `jsonStart - 4`) and `re02` (577): the
+current library rewrites a colour, stores the new length, adds the delta to
+`total_size` and to every table entry that points past the JSON. Re-decoding
+the result — object kind, geometry, UTF-16 names — is the acceptance test; a
+wrong shift shows up immediately, and the writer refuses to use the payload.
+
+Two details matter for re-serialization:
+
+* `section_count` counts a prefix of the table, not the table itself: on
+  `re10` (455 bytes) the u32 run after the header starts `20, 44, 2, 64, 423,
+  427, 447, 451, 455` — 20…64 describe the pre-JSON sections, 423…455 the post-JSON
+  ones, and the numbers do **not** line up with `section_count` 5/6.
+* Only entries whose value is greater than the JSON end offset move; entries
+  that point before it (or into the geometry block) stay untouched.
+
 ### 8.1 Geometry section
 
 The geometry section is found by taking the **last** `09 00 00 00` marker

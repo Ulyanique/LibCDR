@@ -942,3 +942,123 @@ export declare function documentToJson(
   options?: { pretty?: boolean },
 ): string | Record<string, unknown>;
 export declare function objectTree(doc: CdrDocument): string;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Structural RIFF writer
+// ──────────────────────────────────────────────────────────────────────────────
+
+/** Writer-friendly RIFF chunk: a leaf (`payload`) or a container (`children`). */
+export interface RiffNode {
+  /** Raw fourcc, spaces preserved (`'obj '`). */
+  id: string;
+  /** Form / list type; `null` (or absent) for plain leaves. */
+  formType?: string | null;
+  /** Leaf payload, copied verbatim. */
+  payload?: Uint8Array;
+  /** Container children. */
+  children?: RiffNode[];
+}
+
+export declare function toRiffNode(
+  chunk: import('./src/riff.js').RiffChunk,
+  bytes: Uint8Array,
+): RiffNode;
+export declare function serializeRiffNode(node: RiffNode): Uint8Array;
+export declare function serializeRiff(root: RiffNode): Uint8Array;
+/** Re-serialize a parsed stream, preserving the original pad bytes. */
+export declare function serializeRiffFile(file: import('./src/riff.js').RiffFile): Uint8Array;
+export declare function leafNode(id: string, payload: Uint8Array): RiffNode;
+export declare function listNode(id: string, children: RiffNode[], formType?: string | null): RiffNode;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// `loda` payload surgery
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface LodaJsonSpan {
+  /** Offset of the opening `{`. */
+  start: number;
+  /** Offset just past the closing `}`. */
+  end: number;
+  /** Offset of the `u32` that stores the JSON length. */
+  lengthField: number;
+}
+
+export declare function lodaJsonSpan(bytes: Uint8Array): LodaJsonSpan | null;
+export declare function jsonObjectSpan(text: string, key: string): { start: number; end: number } | null;
+export declare function rewriteLodaJson(
+  bytes: Uint8Array,
+  transform: (text: string) => string,
+): Uint8Array;
+export declare function replaceJsonValue(text: string, key: string, value: string): string;
+export declare function applyAppearance(
+  text: string,
+  settings: {
+    fill?: [number, number, number, number] | null;
+    outline?: {
+      color?: [number, number, number, number] | null;
+      widthRaw?: number | null;
+    };
+  },
+): string;
+export declare function colorStringWithChannels(
+  value: string,
+  channels: [number, number, number, number],
+): string;
+export declare function patchLodaGeometry(
+  bytes: Uint8Array,
+  shape: { kind: 'rectangle' | 'ellipse'; width: number; height: number },
+): Uint8Array;
+export declare function assertConsistent(
+  before: Uint8Array,
+  after: Uint8Array,
+  expected: {
+    kind: string;
+    width: number;
+    height: number;
+    fill?: [number, number, number, number] | null;
+  },
+): void;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Building documents from primitives (experimental)
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface ShapeSpec {
+  kind: 'rectangle' | 'ellipse';
+  /** Millimetres; `y` is the bottom edge in page coordinates. */
+  box: { x: number; y: number; width: number; height: number };
+  /** RGB 0..255; `null` or absent = no fill. */
+  fill?: [number, number, number] | null;
+  stroke?: [number, number, number] | null;
+  strokeWidthMm?: number;
+  cornerRadiusMm?: number;
+}
+
+export interface BuildResult {
+  bytes: Uint8Array;
+  pageIndex: number;
+  warnings: string[];
+  placed: {
+    kind: string;
+    boxMm: { x: number; y: number; width: number; height: number };
+    streamId: number;
+    offset: number;
+    size: number;
+  }[];
+}
+
+/** Page units per millimetre. */
+export declare const UNITS_PER_MM_BUILD: number;
+/** Convert RGB 0..255 to the CMYK 0..255 model the templates store. */
+export declare function rgbToCmyk255(rgb: [number, number, number]): [number, number, number, number];
+/**
+ * Build a document from primitives by cloning template objects.
+ *
+ * Experimental: the output is re-parsed and self-checked, but has not been
+ * validated against CorelDRAW itself.
+ */
+export declare function buildShapeDocument(
+  templateBytes: Uint8Array,
+  shapes: ShapeSpec[],
+  options?: { document?: object },
+): BuildResult;

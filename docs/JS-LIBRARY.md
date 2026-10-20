@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 323 tests, ~7 s
+npm test              # 344 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,7 +269,8 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 12 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
-| `test/web.test.js` | 12 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
+| `test/build.test.js` | 11 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with offset shifting, geometry patches, template-based document building and its self-check |
+| `test/web.test.js` | 20 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
 
 ---
 
@@ -356,3 +357,50 @@ no build step and no duplicated parser.
 
 The DOM-free half (`web/convert.js`, `web/svg-to-cdr.js`) is covered by
 `test/web.test.js`, so the demo cannot silently rot as the library changes.
+
+---
+
+## 14. Writing documents (experimental)
+
+Reading and in-place editing came first; this is the layer that *creates*
+documents, and it is deliberately template-based.
+
+| Module | What it does |
+|--------|--------------|
+| `src/riff-writer.js` | Re-serializes a parsed RIFF tree with sizes **re-measured** from the tree, so children can be added, removed or replaced. Untouched modern files come out byte-identical (50/50, verified by `test/build.test.js`), pad bytes included. |
+| `src/payload/loda-write.js` | Length-changing surgery on `loda`: locate the inline JSON, replace one value while keeping every other byte, fix `json_len`, `total_size` and the section offsets that point past the JSON, then **re-decode** the payload and refuse it if the object kind, geometry or UTF-16 names moved. |
+| `src/model/build.js` | `buildShapeDocument(template, shapes)` clones a rectangle/ellipse object that CorelDRAW itself wrote, patches its geometry (`f64 × 4` / `i32 × 4`) and colours, writes fresh `bbox`/`obbx`/`trfd`/`spid` descriptors, appends payloads to the template's data stream and rebuilds `root.dat`. |
+
+```js
+import { buildShapeDocument } from '@libcdr/cdr';
+
+const { bytes } = buildShapeDocument(template, [
+  { kind: 'rectangle', box: { x: -80, y: 40, width: 60, height: 40 }, fill: [47, 91, 234] },
+  { kind: 'ellipse', box: { x: 10, y: 40, width: 40, height: 40 }, fill: [230, 60, 40],
+    stroke: [0, 0, 0], strokeWidthMm: 0.5 },
+]);
+```
+
+Rules that keep this honest:
+
+* **Nothing is synthesised from nothing.** Every new object starts as a copy of
+  a real Corel object (found by kind + presence of an inline `primaryColor`), so
+  its `loda` layout, `ftil`, `trfd` and `flgs` come from the file itself.
+* **Only verified fields change.** Geometry, inline colour strings, the three
+  numeric placement blocks and the descriptor table. Unknown sections are
+  copied verbatim.
+* **Every payload is checked before use** and the finished document is
+  re-parsed: object count and all four box edges must match the request, or the
+  call throws `EditError` instead of returning a broken file.
+* **Not validated against CorelDRAW.** The output re-parses correctly and
+  renders as expected through this library's SVG exporter, but Corel itself has
+  never opened it. Treat it as experimental, keep the template's page setup.
+
+CLI:
+
+```bash
+cdr-js build template.cdr --rect -80,40,60,40,47,91,234 \
+                         --ellipse 10,40,40,40,230,60,40 \
+                         --rect -80,-60,120,50,20,160,90,stroke=0,0,0,sw=0.5 -o new.cdr
+cdr-js build template.cdr --shapes shapes.json -o new.cdr
+```

@@ -382,6 +382,18 @@ placement lives in the object, not in the bitmap record. The `loda` tail of such
 an object also repeats the raster's pixel width/height as `u32` pairs (10, 10 on
 `btm01`; 2000, 1500 on `btm05`), which a future vector writer must keep in sync.
 
+### `loda` inline JSON — Verified (length field + offset shift)
+
+The ASCII appearance JSON is preceded by its own `u32` length (351 on `re10`,
+577 on `re02`). Rewriting a colour so the payload grows/shrinks requires:
+update the length field, update `total_size`, shift every section offset that
+points past the JSON. Implemented in `js/src/payload/loda-write.js` and checked
+by re-decoding kind + geometry + UTF-16 names after every write. Building a
+whole object from a template (geometry patch + colour patch + fresh
+`bbox`/`obbx`/`trfd`/`spid` descriptors) produces documents that this parser
+reads back with exactly the requested boxes
+(`js/src/model/build.js`, `web/svg-to-cdr.js`).
+
 ### `Bitmaps.dat` — Verified (full record layout)
 
 Embedded rasters are **not** opaque. File header (40 bytes) then bitmap records:

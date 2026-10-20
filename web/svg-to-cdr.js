@@ -20,7 +20,10 @@
  * @module web/svg-to-cdr
  */
 
-import { CdrDocument, parseBitmaps } from '../js/src/index.js';
+import { CdrDocument, buildShapeDocument, parseBitmaps } from '../js/src/index.js';
+import { fitBox, parseSvg } from './svg-parse.js';
+
+export { fitBox };
 
 /**
  * Template documents bundled with the corpus, with the raster size each one
@@ -34,6 +37,13 @@ import { CdrDocument, parseBitmaps } from '../js/src/index.js';
  * @property {string} label human label for the UI
  * @property {string} note size hint
  */
+
+/** Template with a rectangle *and* an ellipse that both carry inline fills. */
+export const VECTOR_TEMPLATE = Object.freeze({
+  path: '/samples/re10_two_shapes.cdr',
+  label: 'Векторный шаблон',
+  note: 're10: прямоугольник + эллипс с inline-заливками',
+});
 
 /** @type {Record<string, RasterTemplate>} */
 export const RASTER_TEMPLATES = Object.freeze({
@@ -251,27 +261,59 @@ export function buildRasterCdr(templateBytes, options) {
 }
 
 /**
- * Fit a `aspect`-shaped box inside the page margins, centred on the page.
- *
- * @param {{width: number, height: number}} pageMm
- * @param {number} marginMm
- * @param {number} aspect width / height
- * @returns {{x: number, y: number, width: number, height: number}} millimetres,
- *   page-centred coordinates
+ * @typedef {object} VectorCdrResult
+ * @property {Uint8Array} bytes
+ * @property {{kind: string, boxMm: object}[]} placed
+ * @property {Record<string, number>} skipped
+ * @property {string[]} warnings
  */
-export function fitBox(pageMm, marginMm, aspect) {
-  const availableWidth = Math.max(1, pageMm.width - 2 * marginMm);
-  const availableHeight = Math.max(1, pageMm.height - 2 * marginMm);
-  let width = availableWidth;
-  let height = width / aspect;
-  if (height > availableHeight) {
-    height = availableHeight;
-    width = height * aspect;
+
+/**
+ * Build a **vector** CDR from an SVG document.
+ *
+ * Only the primitives the writer understands are converted (`rect`, `circle`,
+ * `ellipse`); the caller gets the skipped element histogram so the UI can say
+ * what was left out instead of pretending the export is complete.
+ *
+ * @param {Uint8Array} templateBytes document with rect + ellipse templates
+ * @param {string} svgText
+ * @param {{pageMm?: {width: number, height: number}, marginMm?: number, maxShapes?: number}} [options]
+ * @returns {VectorCdrResult}
+ */
+export function buildVectorCdr(templateBytes, svgText, options = {}) {
+  const pageMm = options.pageMm ?? pageSizeOf(templateBytes);
+  const parsed = parseSvg(svgText, {
+    pageMm,
+    marginMm: options.marginMm ?? 15,
+    maxShapes: options.maxShapes ?? 200,
+  });
+  if (parsed.shapes.length === 0) {
+    const reasons = Object.entries(parsed.skipped)
+      .map(([name, count]) => `<${name}> × ${count}`)
+      .join(', ');
+    throw new Error(
+      `в SVG нет поддерживаемых фигур${reasons ? ` (пропущено: ${reasons})` : ''}; используйте растровый режим`,
+    );
   }
+  const result = buildShapeDocument(templateBytes, parsed.shapes);
   return {
-    x: -width / 2,
-    y: -height / 2,
-    width: Math.round(width * 1000) / 1000,
-    height: Math.round(height * 1000) / 1000,
+    bytes: result.bytes,
+    placed: result.placed.map((item) => ({ kind: item.kind, boxMm: item.boxMm })),
+    skipped: parsed.skipped,
+    warnings: [...parsed.warnings, ...result.warnings],
   };
+}
+
+/**
+ * Page size of a template document, in millimetres.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{width: number, height: number}}
+ */
+function pageSizeOf(bytes) {
+  try {
+    return CdrDocument.open(bytes).pageSizeMm();
+  } catch {
+    return { width: 210, height: 297 };
+  }
 }

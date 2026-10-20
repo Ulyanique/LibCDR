@@ -198,6 +198,31 @@ export {
 // Document Graph
 export { CdrDocument, CdrPage, CdrLayer, CdrObject } from './model/document.js';
 
+// Building documents from primitives (experimental, template-based)
+export { buildShapeDocument, rgbToCmyk255, UNITS_PER_MM_BUILD } from './model/build.js';
+
+// Structural RIFF writer (sizes are re-measured from the tree)
+export {
+  serializeRiff,
+  serializeRiffFile,
+  serializeRiffNode,
+  toRiffNode,
+  leafNode,
+  listNode,
+} from './riff-writer.js';
+
+// `loda` payload surgery (length-changing JSON rewrites are self-checked)
+export {
+  lodaJsonSpan,
+  jsonObjectSpan,
+  rewriteLodaJson,
+  replaceJsonValue,
+  applyAppearance,
+  colorStringWithChannels,
+  patchLodaGeometry,
+  assertConsistent,
+} from './payload/loda-write.js';
+
 // Bitmaps
 export {
   parseBitmaps,

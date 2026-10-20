@@ -376,6 +376,19 @@ main { padding: 0 24px; }
 }
 .btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 .btn[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
+
+.segmented {
+  display: inline-flex; gap: 2px; padding: 3px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px;
+}
+.segment {
+  appearance: none; border: 0; background: transparent; cursor: pointer;
+  font: 500 12.5px/1 var(--sans); color: var(--muted);
+  padding: 8px 13px; border-radius: 999px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.segment:hover { color: var(--ink); }
+.segment.is-active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
 select.btn { display: inline-block; max-width: 100%; }
 
 details.tree {
@@ -436,6 +449,10 @@ details.tree pre {
 .grid { display: grid; gap: 12px; margin-top: 28px; }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-2 { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: start; }
+.cards-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cards-4 .card { padding: 16px 16px 18px; }
+.cards-4 .card h3 { font-size: 13.5px; }
+.cards-4 .card p { font-size: 12.5px; }
 
 .card {
   background: var(--surface);
@@ -557,8 +574,12 @@ details.tree pre {
 
 /* ---------- responsive ---------- */
 
+@media (max-width: 1080px) {
+  .cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 860px) {
-  .grid-3, .code-grid, .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .grid-3, .code-grid, .grid-2, .cards-4 { grid-template-columns: minmax(0, 1fr); }
   .api-list { grid-template-columns: minmax(0, 1fr); }
   .nav { gap: 14px; }
   .nav-links { display: none; }

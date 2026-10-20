@@ -180,3 +180,76 @@ test('cli: fill and stroke honour --id and colour parsing', () => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /expects four numbers/);
 });
+
+test('cli: build creates a document from --rect/--ellipse specs', () => {
+  const out = path.join(tmp, 'built.cdr');
+  const result = runRaw([
+    'build',
+    sample('re10_two_shapes.cdr'),
+    '--rect',
+    '-80,40,60,40,47,91,234',
+    '--ellipse',
+    '10,40,40,40,230,60,40',
+    '--rect',
+    '-80,-60,120,50,20,160,90,stroke=0,0,0,sw=0.5',
+    '-o',
+    out,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /3 object\(s\)/);
+
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(out)));
+  const objects = [...doc.objects()].filter((object) => object.bbox);
+  assert.equal(objects.length, 3);
+  assert.deepEqual(
+    objects.map((object) => [object.bbox.x, object.bbox.y, object.bbox.width, object.bbox.height]),
+    [
+      [-80, 40, 60, 40],
+      [-80, -60, 120, 50],
+      [10, 40, 40, 40],
+    ],
+  );
+  assert.equal(objects[1].stroke.widthMm.toFixed(2), '0.50');
+  assert.equal(run(['roundtrip', out]).includes('round-trip OK'), true);
+});
+
+test('cli: build accepts a shapes JSON file and validates its input', () => {
+  const shapes = path.join(tmp, 'shapes.json');
+  writeFileSync(
+    shapes,
+    JSON.stringify({
+      shapes: [
+        {
+          kind: 'ellipse',
+          box: { x: 0, y: 0, width: 30, height: 20 },
+          fill: [0, 0, 255],
+        },
+      ],
+    }),
+  );
+  const out = path.join(tmp, 'from-json.cdr');
+  const ok = runRaw(['build', sample('re10_two_shapes.cdr'), '--shapes', shapes, '-o', out]);
+  assert.equal(ok.status, 0, ok.stderr);
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(out)));
+  assert.equal(doc.summary().objects, 1);
+
+  // No shapes at all.
+  const none = runRaw(['build', sample('re10_two_shapes.cdr'), '-o', out]);
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /needs --shapes/);
+
+  // No output path.
+  const noOut = runRaw(['build', sample('re10_two_shapes.cdr'), '--rect', '0,0,10,10']);
+  assert.equal(noOut.status, 2);
+  assert.match(noOut.stderr, /refusing to write/);
+
+  // Template without the required primitive.
+  const badTemplate = runRaw(['build', sample('re02_rect.cdr'), '--ellipse', '0,0,10,10', '-o', out]);
+  assert.equal(badTemplate.status, 1);
+  assert.match(badTemplate.stderr, /no ellipse object/);
+
+  // Malformed colour.
+  const badColour = runRaw(['build', sample('re10_two_shapes.cdr'), '--rect', '0,0,10,10,1,2', '-o', out]);
+  assert.equal(badColour.status, 1);
+  assert.match(badColour.stderr, /colour expects three/);
+});

@@ -1,0 +1,447 @@
+/**
+ * Building documents from primitives.
+ *
+ * The library does not synthesise `loda` blobs from scratch — the layout is too
+ * rich and too speculative for that. Instead this module **clones** objects that
+ * CorelDRAW itself wrote in a template document, then patches the verified
+ * fields:
+ *
+ * ```text
+ * template.cdr                       new document
+ *   LIST page                         LIST page
+ *     LIST layr                         LIST layr
+ *       LIST grp  ── remove ──►          LIST obj   ← cloned + patched
+ *         LIST obj (rect)                  LIST obj
+ *         LIST obj (ellipse)
+ * ```
+ *
+ * Only three things move:
+ *
+ * 1. new payloads are appended to the existing data stream (`page1.dat`), so the
+ *    container's ZIP entries keep their names and order;
+ * 2. a new 16-byte descriptor is written for each payload — descriptors hold
+ *    stream id + offset + size, so appending never invalidates the old ones;
+ * 3. `root.dat` is rebuilt with the new object subtrees (see
+ *    {@link import('../riff-writer.js')}), because chunk sizes change.
+ *
+ * Everything else — styles, layers, page setup, master page — is carried over
+ * byte for byte, and every produced payload is re-decoded before it is used.
+ *
+ * Confidence: the descriptor / `bbox` / `obbx` / `trfd` semantics are
+ * `verified`; the reconstruction itself has not been opened in CorelDRAW, so the
+ * API is marked experimental.
+ *
+ * @module model/build
+ */
+
+import { EditError } from '../errors.js';
+import { CdrDocument } from './document.js';
+import { toRiffNode, serializeRiff, leafNode, listNode } from '../riff-writer.js';
+import { decodeLoda } from '../payload/loda.js';
+import {
+  applyAppearance,
+  assertConsistent,
+  patchLodaGeometry,
+  rewriteLodaJson,
+} from '../payload/loda-write.js';
+
+/** Page units per millimetre (verified across the corpus). */
+export const UNITS_PER_MM_BUILD = 10_000;
+
+/**
+ * A primitive to place on the page.
+ *
+ * @typedef {object} ShapeSpec
+ * @property {'rectangle'|'ellipse'} kind
+ * @property {{x: number, y: number, width: number, height: number}} box
+ *   millimetres; `y` is the **bottom** edge in page coordinates, the same Y-up
+ *   convention the document graph uses
+ * @property {[number, number, number]|null} [fill] RGB 0..255, `null` = no fill
+ * @property {[number, number, number]|null} [stroke] RGB 0..255
+ * @property {number} [strokeWidthMm]
+ * @property {number} [cornerRadiusMm] rectangles only
+ */
+
+/**
+ * @typedef {object} BuildResult
+ * @property {Uint8Array} bytes the new `.cdr`
+ * @property {number} pageIndex
+ * @property {string[]} warnings
+ * @property {{kind: string, boxMm: object, streamId: number, offset: number, size: number}[]} placed
+ */
+
+/**
+ * Convert RGB (0..255) to CMYK (0..255), the model the templates store.
+ *
+ * @param {[number, number, number]} rgb
+ * @returns {[number, number, number, number]}
+ */
+export function rgbToCmyk255(rgb) {
+  const [r, g, b] = rgb.map((value) => Math.max(0, Math.min(255, value)) / 255);
+  const k = 1 - Math.max(r, g, b);
+  if (k >= 1) return [0, 0, 0, 255];
+  const c = (1 - r - k) / (1 - k);
+  const m = (1 - g - k) / (1 - k);
+  const y = (1 - b - k) / (1 - k);
+  return [
+    Math.round(c * 255),
+    Math.round(m * 255),
+    Math.round(y * 255),
+    Math.round(k * 255),
+  ];
+}
+
+/**
+ * @param {number} mm
+ * @returns {number}
+ */
+function raw(mm) {
+  return Math.round(mm * UNITS_PER_MM_BUILD);
+}
+
+/**
+ * @param {import('../riff-writer.js').RiffNode} node
+ * @returns {import('../riff-writer.js').RiffNode}
+ */
+function cloneNode(node) {
+  return {
+    id: node.id,
+    formType: node.formType ?? null,
+    ...(node.children
+      ? { children: node.children.map((child) => cloneNode(child)) }
+      : { payload: node.payload ? Uint8Array.from(node.payload) : new Uint8Array(0) }),
+  };
+}
+
+/**
+ * @param {import('../riff-writer.js').RiffNode} node
+ * @param {string} form e.g. `'layr'`; `null` matches any form type
+ * @param {string} [id]
+ * @returns {import('../riff-writer.js').RiffNode[]}
+ */
+function findNodes(node, form, id = 'LIST') {
+  /** @type {import('../riff-writer.js').RiffNode[]} */
+  const out = [];
+  /** @param {import('../riff-writer.js').RiffNode} current */
+  const visit = (current) => {
+    if (current.id.trim() === id && (current.formType?.trim() ?? null) === form) out.push(current);
+    for (const child of current.children ?? []) visit(child);
+  };
+  visit(node);
+  return out;
+}
+
+/**
+ * @param {import('../riff-writer.js').RiffNode} node
+ * @param {string} id
+ * @returns {import('../riff-writer.js').RiffNode|undefined}
+ */
+function childWithId(node, id) {
+  return (node.children ?? []).find((child) => child.id.trim() === id);
+}
+
+/**
+ * Read a 16-byte descriptor payload.
+ *
+ * @param {Uint8Array} payload
+ * @returns {{streamId: number, size: number, offset: number, reserved: number}}
+ */
+function descriptorOf(payload) {
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  return {
+    streamId: view.getUint32(0, true),
+    size: view.getUint32(4, true),
+    offset: view.getUint32(8, true),
+    reserved: view.getUint32(12, true),
+  };
+}
+
+/**
+ * @param {number} streamId
+ * @param {number} size
+ * @param {number} offset
+ * @returns {Uint8Array}
+ */
+function descriptorBytes(streamId, size, offset) {
+  const out = new Uint8Array(16);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, streamId, true);
+  view.setUint32(4, size, true);
+  view.setUint32(8, offset, true);
+  view.setUint32(12, 0, true);
+  return out;
+}
+
+/**
+ * A GUID-like 16-byte identifier (the corpus uses v4 UUIDs in `spid`).
+ *
+ * @param {number} seed
+ * @returns {Uint8Array}
+ */
+function guidBytes(seed) {
+  const out = new Uint8Array(16);
+  let state = (0x9e3779b1 ^ (seed * 2654435761)) >>> 0;
+  for (let i = 0; i < 16; i += 1) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    out[i] = (state >>> 24) & 0xff;
+  }
+  out[6] = (out[6] & 0x0f) | 0x40; // version 4
+  out[8] = (out[8] & 0x3f) | 0x80; // variant 1
+  return out;
+}
+
+/**
+ * Build a document that contains exactly the given primitives on the last page.
+ *
+ * @param {Uint8Array} templateBytes a Corel-authored document that already has
+ *   rectangle and/or ellipse objects with inline colours
+ * @param {ShapeSpec[]} shapes
+ * @param {{document?: object}} [options] unused, reserved
+ * @returns {BuildResult}
+ */
+export function buildShapeDocument(templateBytes, shapes, options = {}) {
+  void options;
+  if (!Array.isArray(shapes) || shapes.length === 0) {
+    throw new EditError('buildShapeDocument needs at least one shape');
+  }
+  const doc = CdrDocument.open(templateBytes);
+  const archive = doc.archive;
+  const riff = archive.riff();
+  const rootNode = toRiffNode(riff.root, riff.bytes);
+
+  const pages = findNodes(rootNode, 'page');
+  if (pages.length === 0) throw new EditError('template has no LIST page');
+  const page = pages[pages.length - 1]; // master page comes first in the corpus
+  const gobj = findNodes(page, 'gobj')[0];
+  if (!gobj) throw new EditError('template page has no LIST gobj');
+
+  /** @type {import('../riff-writer.js').RiffNode|undefined} */
+  let layer;
+  for (const candidate of findNodes(gobj, 'layr')) {
+    if (findNodes(candidate, 'obj').length > 0 || findNodes(candidate, 'grp').length > 0) {
+      layer = candidate;
+      break;
+    }
+  }
+  if (!layer) throw new EditError('template page has no layer with objects');
+
+  // Collect the template objects (rect / ellipse) with real inline colours.
+  /** @type {Map<string, {node: import('../riff-writer.js').RiffNode, streamId: number, loda: Uint8Array, ftil: Uint8Array|null, trfd: Uint8Array, obbxSize: number, flgs: Uint8Array}>} */
+  const templates = new Map();
+  for (const obj of findNodes(rootNode, 'obj')) {
+    const lgob = findNodes(obj, 'lgob')[0];
+    const lodaNode = lgob && childWithId(lgob, 'loda');
+    if (!lodaNode?.payload) continue;
+    const record = descriptorOf(lodaNode.payload);
+    const stream = archive.streamByBasename(archive.dataFileList[record.streamId]);
+    if (!stream) continue;
+    const payload = stream.subarray(record.offset, record.offset + record.size);
+    const decoded = decodeLoda(payload);
+    const kind = decoded.objectKind;
+    if (kind !== 'rectangle' && kind !== 'ellipse') continue;
+    if (!templates.has(kind) && decoded.inlineJson?.fill?.primaryColor) {
+      const trfl = findNodes(lgob, 'trfl')[0];
+      const trfdNode = trfl && childWithId(trfl, 'trfd');
+      const ftilNode = childWithId(lgob, 'ftil');
+      /** @param {import('../riff-writer.js').RiffNode|undefined} node */
+      const readPayload = (node) => {
+        if (!node?.payload) return null;
+        const desc = descriptorOf(node.payload);
+        const source = archive.streamByBasename(archive.dataFileList[desc.streamId]);
+        if (!source) return null;
+        return source.subarray(desc.offset, desc.offset + desc.size);
+      };
+      const obbxNode = childWithId(obj, 'obbx');
+      const flgsNode = childWithId(obj, 'flgs');
+      if (!trfdNode?.payload) continue;
+      templates.set(kind, {
+        node: obj,
+        streamId: record.streamId,
+        loda: Uint8Array.from(payload),
+        ftil: readPayload(ftilNode),
+        trfd: /** @type {Uint8Array} */ (readPayload(trfdNode)),
+        obbxSize: obbxNode?.payload ? descriptorOf(obbxNode.payload).size : 32,
+        flgs: flgsNode?.payload ? Uint8Array.from(flgsNode.payload) : new Uint8Array(16),
+      });
+    }
+  }
+
+  const needed = new Set(shapes.map((shape) => shape.kind));
+  for (const kind of needed) {
+    if (!templates.has(kind)) {
+      throw new EditError(`template has no ${kind} object with an inline fill to clone`);
+    }
+  }
+
+  // The stream that will receive every new payload.
+  const targetStreamId = [...templates.values()][0].streamId;
+  const streamPath = `content/data/${archive.dataFileList[targetStreamId]}`;
+  const baseStream = archive.streamByPath(streamPath);
+  if (!baseStream) throw new EditError(`template stream ${streamPath} is missing`);
+  /** @type {Uint8Array[]} */
+  const appended = [];
+  let cursor = baseStream.length;
+  if (cursor % 4 !== 0) {
+    const pad = new Uint8Array(4 - (cursor % 4));
+    appended.push(pad);
+    cursor += pad.length;
+  }
+
+  // Remove the template's own objects from the content layer.
+  layer.children = (layer.children ?? []).filter((child) => {
+    const form = child.formType?.trim();
+    return form !== 'obj' && form !== 'grp';
+  });
+
+  const warnings = [];
+  /** @type {BuildResult['placed']} */
+  const placed = [];
+  let nextUsdn = 1;
+  let guidSeed = 1;
+
+  /**
+   * Append a payload and return a descriptor leaf for it.
+   *
+   * @param {string} id
+   * @param {Uint8Array} payload
+   * @returns {import('../riff-writer.js').RiffNode}
+   */
+  const appendPayload = (id, payload) => {
+    const offset = cursor;
+    appended.push(payload);
+    cursor += payload.length;
+    return leafNode(id, descriptorBytes(targetStreamId, payload.length, offset));
+  };
+
+  for (const shape of shapes) {
+    const template = templates.get(shape.kind);
+    if (!template) throw new EditError(`no template for ${shape.kind}`);
+    const widthRaw = raw(shape.box.width);
+    const heightRaw = raw(shape.box.height);
+    if (widthRaw <= 0 || heightRaw <= 0) {
+      throw new EditError(`zero-sized ${shape.kind} (${shape.box.width} × ${shape.box.height} mm)`);
+    }
+
+    let loda = patchLodaGeometry(template.loda, {
+      kind: shape.kind,
+      width: widthRaw,
+      height: heightRaw,
+    });
+    const fillCmyk = shape.fill ? rgbToCmyk255(shape.fill) : null;
+    const strokeCmyk = shape.stroke ? rgbToCmyk255(shape.stroke) : null;
+    const widthRawMm = shape.strokeWidthMm
+      ? Math.max(1, Math.round(shape.strokeWidthMm * UNITS_PER_MM_BUILD))
+      : shape.stroke
+        ? 1764
+        : 0;
+    loda = rewriteLodaJson(loda, (text) =>
+      applyAppearance(text, {
+        fill: fillCmyk,
+        outline: {
+          color: strokeCmyk,
+          widthRaw: widthRawMm,
+        },
+      }),
+    );
+    assertConsistent(template.loda, loda, {
+      kind: shape.kind,
+      width: widthRaw,
+      height: heightRaw,
+    });
+
+    const x0 = raw(shape.box.x);
+    const y0 = raw(shape.box.y);
+    const x1 = x0 + widthRaw;
+    const y1 = y0 + heightRaw;
+
+    const bbox = new Uint8Array(16);
+    const bboxView = new DataView(bbox.buffer);
+    bboxView.setInt32(0, x0, true);
+    bboxView.setInt32(4, y1, true);
+    bboxView.setInt32(8, x1, true);
+    bboxView.setInt32(12, y0, true);
+
+    const obbx = new Uint8Array(template.obbxSize === 16 ? 16 : 32);
+    for (let at = 0; at + 16 <= obbx.length; at += 16) obbx.set(bbox, at);
+
+    const trfd = Uint8Array.from(template.trfd);
+    const trfdView = new DataView(trfd.buffer);
+    trfdView.setFloat64(0x28, 1, true); // xx
+    trfdView.setFloat64(0x30, 0, true); // xy
+    trfdView.setFloat64(0x38, x0, true); // tx
+    trfdView.setFloat64(0x40, 0, true); // yx
+    trfdView.setFloat64(0x48, 1, true); // yy
+    trfdView.setFloat64(0x50, y0, true); // ty
+
+    const lgobChildren = [
+      appendPayload('loda', loda),
+      ...(template.ftil ? [appendPayload('ftil', Uint8Array.from(template.ftil))] : []),
+      listNode('LIST', [appendPayload('trfd', trfd)], 'trfl'),
+    ];
+    const usdn = new Uint8Array(16);
+    new DataView(usdn.buffer).setUint32(0, 0xffffffff, true);
+    new DataView(usdn.buffer).setUint32(4, 4, true);
+    new DataView(usdn.buffer).setUint32(8, nextUsdn, true);
+    nextUsdn += 1;
+
+    const object = {
+      id: 'LIST',
+      formType: 'obj ',
+      children: [
+        leafNode('flgs', Uint8Array.from(template.flgs)),
+        appendPayload('spid', guidBytes(guidSeed++)),
+        appendPayload('bbox', bbox),
+        appendPayload('obbx', obbx),
+        leafNode('usdn', usdn),
+        listNode('LIST', lgobChildren, 'lgob'),
+      ],
+    };
+    layer.children = layer.children ?? [];
+    layer.children.push(object);
+    placed.push({
+      kind: shape.kind,
+      boxMm: shape.box,
+      streamId: targetStreamId,
+      offset: cursor,
+      size: loda.length,
+    });
+  }
+
+  // Assemble the data stream and the rebuilt root.
+  const totalLength = cursor;
+  const stream = new Uint8Array(totalLength);
+  stream.set(baseStream, 0);
+  let at = baseStream.length;
+  for (const part of appended) {
+    stream.set(part, at);
+    at += part.length;
+  }
+  archive.replaceEntry(streamPath, stream);
+  archive.replaceEntry(archive.rootPath ?? 'content/root.dat', serializeRiff(rootNode));
+  const bytes = doc.write();
+
+  // Self-check: the produced document must parse back with the requested boxes.
+  const reopened = CdrDocument.open(bytes);
+  const objects = [...reopened.objects()].filter((object) => object.bbox);
+  const expectedCount = placed.length;
+  if (objects.length !== expectedCount) {
+    throw new EditError(
+      `self-check failed: rebuilt document has ${objects.length} objects, expected ${expectedCount}`,
+    );
+  }
+  for (const [index, object] of objects.entries()) {
+    const expected = placed[index].boxMm;
+    const ok =
+      Math.abs(object.bbox.x - expected.x) < 0.01 &&
+      Math.abs(object.bbox.y - expected.y) < 0.01 &&
+      Math.abs(object.bbox.width - expected.width) < 0.01 &&
+      Math.abs(object.bbox.height - expected.height) < 0.01;
+    if (!ok) {
+      throw new EditError(
+        `self-check failed for object ${index}: ${JSON.stringify(object.bbox)} != ${JSON.stringify(expected)}`,
+      );
+    }
+  }
+
+  return { bytes, pageIndex: reopened.pages.length, warnings, placed };
+}

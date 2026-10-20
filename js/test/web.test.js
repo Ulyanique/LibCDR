@@ -24,10 +24,13 @@ import {
 } from '../../web/convert.js';
 import {
   RASTER_TEMPLATES,
+  VECTOR_TEMPLATE,
   buildRasterCdr,
+  buildVectorCdr,
   fitBox,
   paintBitmaps,
 } from '../../web/svg-to-cdr.js';
+import { parseSvg, parseTransform } from '../../web/svg-parse.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -202,4 +205,116 @@ test('web: pageSvg() paints the page white by default and can stay transparent',
   assert.match(white, /<rect[^>]+fill="#ffffff"/);
   const transparent = pageSvg(doc, 1, { background: null });
   assert.doesNotMatch(transparent, /fill="#ffffff"/);
+});
+
+test('web: parseSvg() reads primitives, transforms and colours', () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+    <g transform="translate(5,5)">
+      <rect x="10" y="10" width="30" height="20" fill="#2f5bea"/>
+      <circle cx="70" cy="25" r="10" fill="rgb(230,60,40)" stroke="black" stroke-width="2"/>
+    </g>
+  </svg>`;
+  const parsed = parseSvg(svg);
+  assert.equal(parsed.shapes.length, 2);
+  assert.deepEqual(parsed.shapes[0].fill, [47, 91, 234]);
+  assert.deepEqual(parsed.shapes[1].fill, [230, 60, 40]);
+  assert.deepEqual(parsed.shapes[1].stroke, [0, 0, 0]);
+  assert.ok(parsed.shapes[1].strokeWidthMm > 0);
+  // A 100 × 50 unit viewport is fitted into 180 mm of A4 (15 mm margins).
+  assert.equal(parsed.viewportMm.width.toFixed(1), (100 * 25.4 / 96).toFixed(1));
+  assert.equal(parsed.shapes[0].box.width, 30 * 1.8);
+  assert.deepEqual(parsed.skipped, {});
+});
+
+test('web: parseSvg() maps the SVG Y axis onto the CDR one', () => {
+  const parsed = parseSvg(
+    '<svg width="100" height="100" viewBox="0 0 100 100"><rect x="0" y="0" width="50" height="50" fill="red"/></svg>',
+  );
+  const [shape] = parsed.shapes;
+  // Square in the top-left corner of the viewport → top-left on the page,
+  // where y is the *bottom* edge of the box (CDR Y is up).
+  assert.ok(shape.box.x < 0, `x=${shape.box.x}`);
+  // The top half of the viewport ends at the page centre, so the bottom edge
+  // of the box sits at y = 0 and the box is 90 mm tall.
+  assert.equal(shape.box.y, 0);
+  assert.equal(shape.box.height, 90);
+  assert.equal(shape.box.width, 90);
+});
+
+test('web: parseSvg() reports what it cannot convert', () => {
+  const parsed = parseSvg(
+    '<svg width="100" height="100"><path d="M0 0"/><polygon points="0,0 1,1"/><text>hi</text></svg>',
+  );
+  assert.equal(parsed.shapes.length, 0);
+  assert.deepEqual(parsed.skipped, { path: 1, polygon: 1, text: 1 });
+  assert.match(parsed.warnings.join(' '), /ни одной поддерживаемой фигуры/);
+});
+
+test('web: parseSvg() turns rotated shapes into their bounding box and says so', () => {
+  const parsed = parseSvg(
+    '<svg width="100mm" height="100mm"><rect x="10" y="10" width="30" height="20" transform="rotate(45 25 20)"/></svg>',
+  );
+  assert.equal(parsed.rotated, 1);
+  assert.equal(parsed.shapes[0].kind, 'ellipse');
+  assert.match(parsed.warnings[0], /повёрнут/);
+});
+
+test('web: parseTransform() composes matrix/translate/scale/rotate', () => {
+  assert.deepEqual(parseTransform('translate(10,5)'), { a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 });
+  const scaled = parseTransform('scale(2) translate(3,0)');
+  assert.equal(scaled.a, 2);
+  assert.equal(scaled.e, 6);
+  const rotated = parseTransform('rotate(90)');
+  assert.ok(Math.abs(rotated.a) < 1e-9 && Math.abs(rotated.b - 1) < 1e-9);
+  assert.deepEqual(parseTransform(undefined), { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+});
+
+test('web: buildVectorCdr() produces real CDR objects from SVG', () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
+    <rect x="10" y="10" width="80" height="50" fill="#2f5bea"/>
+    <circle cx="150" cy="40" r="25" fill="rgb(230,60,40)"/>
+    <ellipse cx="60" cy="95" rx="40" ry="18" fill="#14a05a" stroke="#000000" stroke-width="1.5"/>
+  </svg>`;
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const result = buildVectorCdr(template, svg);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.skipped, {});
+  assert.equal(result.placed.length, 3);
+  assert.deepEqual(result.placed.map((item) => item.kind), ['rectangle', 'ellipse', 'ellipse']);
+
+  const doc = CdrDocument.open(result.bytes);
+  const objects = [...doc.objects()].filter((object) => object.bbox);
+  assert.equal(objects.length, 3);
+  assert.equal(objects[0].geometry.type, 'rectangle');
+  assert.equal(objects[1].geometry.type, 'ellipse');
+  assert.deepEqual(objects[0].fill, { space: 'cmyk', c: 204, m: 156, y: 0, k: 21 });
+  // 1.5 user units on a 180 mm wide rendering of a 200-unit viewBox.
+  const expectedStroke = 1.5 * (180 / 200);
+  assert.ok(
+    Math.abs(objects[2].stroke.widthMm - expectedStroke) < 0.05,
+    `stroke ${objects[2].stroke.widthMm} vs ${expectedStroke}`,
+  );
+  // Aspect ratio of the 200 × 120 mm page is preserved.
+  const widths = result.placed.map((item) => item.boxMm.width);
+  assert.ok(Math.abs(widths[0] / result.placed[0].boxMm.height - 80 / 50) < 0.01);
+});
+
+test('web: buildVectorCdr() reports skipped elements and refuses empty SVG', () => {
+  const template = file(path.basename(VECTOR_TEMPLATE.path));
+  const mixed = `<svg width="100" height="100"><rect width="40" height="40"/><path d="M0 0"/></svg>`;
+  const result = buildVectorCdr(template, mixed);
+  assert.deepEqual(result.skipped, { path: 1 });
+  assert.equal(result.placed.length, 1);
+
+  assert.throws(
+    () => buildVectorCdr(template, '<svg width="10" height="10"><text>x</text></svg>'),
+    /нет поддерживаемых фигур.*text/,
+  );
+});
+
+test('web: the vector template list stays in sync with the corpus', () => {
+  const doc = open(path.basename(VECTOR_TEMPLATE.path));
+  const kinds = [...doc.objects()].filter((object) => object.bbox).map((object) => object.geometry?.type);
+  assert.ok(kinds.includes('rectangle'), 'template has a rectangle');
+  assert.ok(kinds.includes('ellipse'), 'template has an ellipse');
 });

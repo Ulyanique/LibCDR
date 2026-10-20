@@ -15,7 +15,12 @@ import {
   splitName,
   formatBytes,
 } from './convert.js';
-import { RASTER_TEMPLATES, buildRasterCdr } from './svg-to-cdr.js';
+import {
+  RASTER_TEMPLATES,
+  VECTOR_TEMPLATE,
+  buildRasterCdr,
+  buildVectorCdr,
+} from './svg-to-cdr.js';
 
 /** @typedef {'cdr'|'svg'} Mode */
 
@@ -63,6 +68,8 @@ const state = {
   svgText: null,
   /** @type {string} */
   templateKey: 'draft',
+  /** @type {'vector'|'raster'} how an SVG becomes a CDR */
+  svgMode: 'vector',
 };
 
 /** @type {Map<string, Uint8Array>} */
@@ -470,6 +477,37 @@ async function loadSvg(file) {
     fact('Режим', 'растр → CDR'),
   );
 
+  // Two strategies: real vector primitives, or a raster embedded in a template.
+  const modeGroup = document.createElement('div');
+  modeGroup.className = 'segmented';
+  modeGroup.setAttribute('role', 'radiogroup');
+  modeGroup.setAttribute('aria-label', 'Способ сборки CDR');
+  /** @type {Record<string, string>} */
+  const MODE_LABEL = {
+    vector: 'Вектор',
+    raster: 'Растр',
+  };
+  /** @type {Record<string, string>} */
+  const MODE_NOTE = {
+    vector: 'прямоугольники и эллипсы становятся настоящими объектами CorelDRAW',
+    raster: 'весь SVG встраивается картинкой — сохраняет вид, но не редактируется',
+  };
+  const modeButtons = Object.entries(MODE_LABEL).map(([mode, label]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'segment';
+    button.role = 'radio';
+    button.dataset.mode = mode;
+    button.textContent = label;
+    button.title = MODE_NOTE[mode];
+    button.addEventListener('click', () => {
+      state.svgMode = /** @type {'vector'|'raster'} */ (mode);
+      sync();
+    });
+    modeGroup.append(button);
+    return button;
+  });
+
   const select = document.createElement('select');
   select.className = 'btn';
   select.setAttribute('aria-label', 'Качество растра');
@@ -492,26 +530,55 @@ async function loadSvg(file) {
     void convertSvg(base, convert);
   });
 
-  ui.actions.append(select, convert);
+  const sync = () => {
+    for (const button of modeButtons) {
+      const active = button.dataset.mode === state.svgMode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-checked', String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
+    select.hidden = state.svgMode !== 'raster';
+    ui.caption.textContent =
+      state.svgMode === 'vector'
+        ? 'Предпросмотр SVG · будет собран векторный CDR'
+        : 'Предпросмотр SVG · будет встроен растр';
+    renderSvgNotice();
+  };
 
-  ui.notice.hidden = false;
-  ui.notice.replaceChildren();
-  const strong = document.createElement('strong');
-  strong.textContent = 'Экспериментально. ';
-  ui.notice.append(
-    strong,
-    document.createTextNode(
-      'Библиотека читает CDR, но не создаёт векторные объекты CorelDRAW, поэтому ' +
-      'SVG растеризуется и встраивается в шаблонный документ: служебные структуры ' +
-      'остаются оригинальными, меняются только пиксели и рамка объекта. ' +
-      'Кадр — 1:1 (черновик) или 4:3 (высокое), поля белые; прозрачность ' +
-      'заменяется белым, `previews/page1.png` внутри файла остаётся старым. ' +
-      'Результат проверен парсером проекта, но не открывался в CorelDRAW.',
-    ),
-  );
+  /** @returns {void} */
+  function renderSvgNotice() {
+    ui.notice.hidden = false;
+    ui.notice.replaceChildren();
+    const strong = document.createElement('strong');
+    if (state.svgMode === 'vector') {
+      strong.textContent = 'Векторный режим. ';
+      ui.notice.append(
+        strong,
+        document.createTextNode(
+          'Поддерживаются <rect>, <circle>, <ellipse>, группы и transform; заливка, обводка и толщина ' +
+            'переносятся. Текст, пути, полигоны, градиенты и повороты не конвертируются — о них сообщит ' +
+            'отчёт после сборки. Объекты клонируются из Corel-шаблона, поэтому документ остаётся ' +
+            'настоящим CDR; в CorelDRAW результат не проверялся.',
+        ),
+      );
+    } else {
+      strong.textContent = 'Растровый режим. ';
+      ui.notice.append(
+        strong,
+        document.createTextNode(
+          'SVG рисуется в canvas и встраивается в Bitmaps.dat шаблона: вид сохраняется полностью, ' +
+            'но редактировать фигуры в CorelDRAW нельзя. Поля белые, прозрачность заменяется белым, ' +
+            'previews/page1.png внутри файла остаётся старым.',
+        ),
+      );
+    }
+  }
+
+  ui.actions.append(modeGroup, select, convert);
+  sync();
 
   ui.result.hidden = false;
-  setStatus('SVG загружен. Выберите качество растра и скачайте CDR.');
+  setStatus('SVG загружен. Выберите способ сборки и скачайте CDR.');
 }
 
 /**
@@ -520,46 +587,100 @@ async function loadSvg(file) {
  */
 async function convertSvg(base, button) {
   if (!state.svgText) return;
-  const template = RASTER_TEMPLATES[state.templateKey];
   button.disabled = true;
-  setStatus(`Растеризуем SVG в ${template.width} × ${template.height}…`);
   try {
-    const templateBytes = await loadTemplate(state.templateKey);
-    const { rgb, previewUrl } = await rasterizeSvg(state.svgText, template.width, template.height);
-    setStatus('Собираем CDR…');
-    const result = buildRasterCdr(templateBytes, {
-      rgb,
-      width: template.width,
-      height: template.height,
-    });
-    if (previewUrl) {
-      const image = document.createElement('img');
-      image.alt = 'Растр, который попадёт в CDR';
-      image.src = previewUrl;
-      ui.preview.replaceChildren(image);
-      ui.caption.textContent =
-        `Результат: ${template.width} × ${template.height} px, поля белые · ` +
-        `на странице ${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`;
-    }
-    download(new Blob([result.bytes], { type: 'application/zip' }), `${base}.cdr`);
-    const details = [
-      `CDR готов: ${formatBytes(result.bytes.length)}`,
-      `страница ${round(result.pageMm.width)} × ${round(result.pageMm.height)} мм`,
-      `изображение ${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`,
-      ...result.warnings,
-    ];
-    setStatus(details.join(' · '), 'ok');
-    ui.facts.replaceChildren(
-      fact('Файл', formatBytes(result.bytes.length)),
-      fact('Растр', `${template.width} × ${template.height}`),
-      fact('Место', `${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`),
-      fact('Страница', `${round(result.pageMm.width)} × ${round(result.pageMm.height)} мм`),
-    );
+    if (state.svgMode === 'vector') await convertToVector(base);
+    else await convertToRaster(base);
   } catch (error) {
     setStatus(`Не удалось собрать CDR: ${messageOf(error)}`, 'error');
   } finally {
     button.disabled = false;
   }
+}
+
+/**
+ * Vector path: SVG primitives → cloned Corel objects.
+ *
+ * @param {string} base download name
+ * @returns {Promise<void>}
+ */
+async function convertToVector(base) {
+  setStatus('Разбираем SVG и собираем векторные объекты…');
+  const templateBytes = await loadVectorTemplate();
+  const result = buildVectorCdr(templateBytes, state.svgText);
+  download(new Blob([result.bytes], { type: 'application/zip' }), `${base}.cdr`);
+
+  const skipped = Object.entries(result.skipped);
+  const status = [
+    `CDR готов: ${formatBytes(result.bytes.length)}`,
+    `${result.placed.length} ${plural(result.placed.length, 'объект', 'объекта', 'объектов')}`,
+    skipped.length > 0 ? `пропущено: ${skipped.map(([name, n]) => `${name}×${n}`).join(', ')}` : '',
+    ...result.warnings,
+  ].filter(Boolean);
+  setStatus(status.join(' · '), skipped.length > 0 ? 'info' : 'ok');
+
+  ui.facts.replaceChildren(
+    fact('Объектов', String(result.placed.length)),
+    fact('Пропущено', skipped.length > 0 ? skipped.map(([name, n]) => `${name}×${n}`).join(' ') : '—'),
+    fact('Файл', formatBytes(result.bytes.length)),
+    fact('Тип', 'вектор'),
+  );
+
+  // Show what was actually written, by re-reading the produced document.
+  const built = openDocument(result.bytes);
+  const image = document.createElement('img');
+  image.alt = 'Векторный CDR, прочитанный обратно';
+  image.src = svgImageUrl(pageSvg(built, built.pages[0]?.index ?? 1, { background: null }));
+  ui.preview.replaceChildren(image);
+  ui.caption.textContent =
+    `Что записано в CDR: ${result.placed.length} ` +
+    `${plural(result.placed.length, 'объект', 'объекта', 'объектов')} · ` +
+    result.placed
+      .slice(0, 4)
+      .map((item) => `${round(item.boxMm.width)}×${round(item.boxMm.height)} мм`)
+      .join(', ');
+}
+
+/**
+ * Raster path: the whole SVG becomes one picture in `Bitmaps.dat`.
+ *
+ * @param {string} base download name
+ * @returns {Promise<void>}
+ */
+async function convertToRaster(base) {
+  const template = RASTER_TEMPLATES[state.templateKey];
+  setStatus(`Растеризуем SVG в ${template.width} × ${template.height}…`);
+  const templateBytes = await loadTemplate(state.templateKey);
+  const { rgb, previewUrl } = await rasterizeSvg(state.svgText, template.width, template.height);
+  setStatus('Собираем CDR…');
+  const result = buildRasterCdr(templateBytes, {
+    rgb,
+    width: template.width,
+    height: template.height,
+  });
+  if (previewUrl) {
+    const image = document.createElement('img');
+    image.alt = 'Растр, который попадёт в CDR';
+    image.src = previewUrl;
+    ui.preview.replaceChildren(image);
+    ui.caption.textContent =
+      `Результат: ${template.width} × ${template.height} px, поля белые · ` +
+      `на странице ${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`;
+  }
+  download(new Blob([result.bytes], { type: 'application/zip' }), `${base}.cdr`);
+  const details = [
+    `CDR готов: ${formatBytes(result.bytes.length)}`,
+    `страница ${round(result.pageMm.width)} × ${round(result.pageMm.height)} мм`,
+    `изображение ${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`,
+    ...result.warnings,
+  ];
+  setStatus(details.join(' · '), 'ok');
+  ui.facts.replaceChildren(
+    fact('Файл', formatBytes(result.bytes.length)),
+    fact('Растр', `${template.width} × ${template.height}`),
+    fact('Место', `${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`),
+    fact('Тип', 'растр'),
+  );
 }
 
 /**
@@ -574,6 +695,21 @@ async function loadTemplate(key) {
   if (!response.ok) throw new Error(`шаблон ${template.path} не найден (${response.status})`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   templateCache.set(key, bytes);
+  return bytes;
+}
+
+/**
+ * The vector template is a normal corpus document; it is cached like the rasters.
+ *
+ * @returns {Promise<Uint8Array>}
+ */
+async function loadVectorTemplate() {
+  const cached = templateCache.get('vector');
+  if (cached) return cached;
+  const response = await fetch(VECTOR_TEMPLATE.path);
+  if (!response.ok) throw new Error(`шаблон ${VECTOR_TEMPLATE.path} не найден (${response.status})`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  templateCache.set('vector', bytes);
   return bytes;
 }
 

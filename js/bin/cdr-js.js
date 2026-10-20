@@ -19,6 +19,7 @@
  * cdr-js scale       drawing.cdr --sx 2 --sy 2 [--id 9] -o scaled.cdr
  * cdr-js fill        drawing.cdr --cmyk 0,255,0,0 [--id 9] -o filled.cdr
  * cdr-js stroke      drawing.cdr --cmyk 255,0,0,0 [--width 2] [--id 9] -o out.cdr
+ * cdr-js build       template.cdr --shapes shapes.json -o new.cdr
  * ```
  */
 
@@ -26,7 +27,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import { CdrDocument, CdrArchive } from '../src/index.js';
+import { CdrDocument, CdrArchive, buildShapeDocument } from '../src/index.js';
 import { collectIndirections, payloadOf } from '../src/indirection.js';
 import { decodeLoda, lodaSummary } from '../src/payload/loda.js';
 import { bitmapToPng, bitmapToPpm } from '../src/bitmap/bitmaps.js';
@@ -49,6 +50,12 @@ Inspection
 
 Rendering
   svg <file>             SVG preview (--page N, --master, --background)
+
+Building (experimental, writes nothing without -o)
+
+  build <template.cdr>   new document from primitives in --shapes <file.json>
+                         or repeated --rect x,y,w,h[,r,g,b][,stroke=r,g,b][,sw=mm]
+                         and --ellipse ..., -o out.cdr
 
 Editing (writes only with -o/--out or --in-place)
   translate <file>       --dx MM --dy MM
@@ -82,6 +89,7 @@ const COMMANDS = new Set([
   'scale',
   'fill',
   'stroke',
+  'build',
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -101,6 +109,9 @@ const VALUE_FLAGS = new Set([
   'sy',
   'cmyk',
   'width',
+  'shapes',
+  'rect',
+  'ellipse',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -116,10 +127,10 @@ const BOOLEAN_FLAGS = new Set([
  * Parse `argv` into a command, a file and a flag map.
  *
  * @param {string[]} argv
- * @returns {{command: string|null, file: string|null, flags: Record<string, string|boolean>, errors: string[]}}
+ * @returns {{command: string|null, file: string|null, flags: Record<string, string|boolean|string[]>, errors: string[]}}
  */
 export function parseArgs(argv) {
-  /** @type {Record<string, string|boolean>} */
+  /** @type {Record<string, string|boolean|string[]>} */
   const flags = {};
   /** @type {string[]} */
   const positional = [];
@@ -151,6 +162,12 @@ export function parseArgs(argv) {
         const value = inline ?? argv[i + 1];
         if (value === undefined) {
           errors.push(`--${name} requires a value`);
+        } else if (name === 'rect' || name === 'ellipse') {
+          // Shape specs are repeatable: collect them into an array.
+          const existing = flags[name];
+          if (Array.isArray(existing)) existing.push(value);
+          else flags[name] = [value];
+          if (inline === undefined) i += 1;
         } else {
           flags[name] = value;
           if (inline === undefined) i += 1;
@@ -198,7 +215,7 @@ function cmykFlag(flags, flag = 'cmyk') {
   return /** @type {[number, number, number, number]} */ (parts);
 }
 
-/** @param {string} text @param {Record<string,string|boolean>} flags */
+/** @param {string} text @param {Record<string, string|boolean|string[]>} flags */
 function emitText(text, flags) {
   if (typeof flags.out === 'string') {
     writeFileSync(flags.out, text);
@@ -218,10 +235,135 @@ function readInput(file) {
 }
 
 /**
+ * Parse `--rect` / `--ellipse` specs:
+ * `x,y,w,h[,r,g,b][,stroke=r,g,b][,sw=mm]`.
+ *
+ * @param {string} raw
+ * @param {'rectangle'|'ellipse'} kind
+ * @returns {import('../src/model/build.js').ShapeSpec}
+ */
+function parseShapeSpec(raw, kind) {
+  const flagName = kind === 'rectangle' ? 'rect' : 'ellipse';
+  const tokens = String(raw).split(',').map((part) => part.trim());
+  const numbers = tokens.slice(0, 4).map(Number);
+  if (numbers.length !== 4 || numbers.some((value) => !Number.isFinite(value))) {
+    fail(`--${flagName} expects x,y,w,h (got '${raw}')`);
+  }
+  /** @type {import('../src/model/build.js').ShapeSpec} */
+  const shape = {
+    kind,
+    box: { x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3] },
+  };
+
+  // Group the remaining tokens by their `key=` prefix; a bare group is a colour.
+  /** @type {{key: string|null, values: string[]}[]} */
+  const groups = [];
+  for (const token of tokens.slice(4)) {
+    if (token === '') continue;
+    if (token.includes('=')) {
+      const [key, value] = token.split('=');
+      groups.push({ key, values: value ? [value] : [] });
+    } else if (groups.length > 0) {
+      groups[groups.length - 1].values.push(token);
+    } else {
+      groups.push({ key: null, values: [token] });
+    }
+  }
+
+  /**
+   * @param {string[]} values
+   * @returns {[number, number, number]}
+   */
+  const rgb = (values) => {
+    const channels = values.flatMap((value) => value.split(/[;,\s]+/)).filter(Boolean).map(Number);
+    if (channels.length !== 3 || channels.some((value) => !Number.isFinite(value) || value < 0 || value > 255)) {
+      fail(`--${flagName}: colour expects three 0..255 channels (got '${values.join(',')}')`);
+    }
+    return /** @type {[number, number, number]} */ (channels);
+  };
+
+  shape.fill = [200, 200, 200];
+  for (const group of groups) {
+    if (group.key === null) shape.fill = rgb(group.values);
+    else if (group.key === 'fill') shape.fill = rgb(group.values);
+    else if (group.key === 'none') shape.fill = null;
+    else if (group.key === 'stroke') shape.stroke = rgb(group.values);
+    else if (group.key === 'sw') {
+      const width = Number(group.values[0]);
+      if (!Number.isFinite(width) || width <= 0) fail(`--${flagName}: sw expects millimetres`);
+      shape.strokeWidthMm = width;
+    } else fail(`unknown shape option '${group.key}='`);
+  }
+  return shape;
+}
+
+/**
+ * `build`: create a document from primitives by cloning template objects.
+ *
+ * @param {string} file template document
+ * @param {Record<string, string|boolean|string[]>} flags
+ * @returns {number}
+ */
+function runBuild(file, flags) {
+  /** @type {import('../src/model/build.js').ShapeSpec[]} */
+  const shapes = [];
+  if (typeof flags.shapes === 'string') {
+    /** @type {any} */
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(flags.shapes, 'utf8'));
+    } catch (error) {
+      process.stderr.write(
+        `cdr-js: cannot read --shapes '${flags.shapes}': ${error instanceof Error ? error.message : error}\n`,
+      );
+      return 2;
+    }
+    const list = Array.isArray(parsed) ? parsed : parsed.shapes;
+    if (!Array.isArray(list)) {
+      process.stderr.write('cdr-js: --shapes must be an array or an object with a `shapes` array\n');
+      return 2;
+    }
+    shapes.push(...list);
+  }
+  /** @param {string|boolean|string[]|undefined} value */
+  const listOf = (value) => (value === undefined ? [] : Array.isArray(value) ? value : [String(value)]);
+  for (const value of listOf(flags.rect)) shapes.push(parseShapeSpec(value, 'rectangle'));
+  for (const value of listOf(flags.ellipse)) shapes.push(parseShapeSpec(value, 'ellipse'));
+  if (shapes.length === 0) {
+    process.stderr.write('cdr-js: build needs --shapes <file.json> and/or --rect/--ellipse\n');
+    return 2;
+  }
+  if (typeof flags.out !== 'string') {
+    process.stderr.write('cdr-js: refusing to write — pass -o/--out\n');
+    return 2;
+  }
+  let result;
+  try {
+    result = buildShapeDocument(readInput(file), shapes);
+  } catch (error) {
+    process.stderr.write(`cdr-js: build failed: ${error instanceof Error ? error.message : error}\n`);
+    return 1;
+  }
+  writeFileSync(flags.out, result.bytes);
+  if (!flags.quiet) {
+    const lines = [
+      `wrote ${flags.out} (${result.placed.length} object(s), ${result.bytes.length} bytes)`,
+      ...result.placed.map(
+        (item) =>
+          `  ${item.kind}: ${item.boxMm.width} × ${item.boxMm.height} mm at ${item.boxMm.x}, ${item.boxMm.y}`,
+      ),
+      ...result.warnings.map((warning) => `  warning: ${warning}`),
+    ];
+    process.stderr.write(`${lines.join('\n')}\n`);
+  }
+  return 0;
+}
+
+/**
  * Pick the object to edit: `--id`, else the first object with a bbox.
  *
  * @param {CdrDocument} doc
- * @param {Record<string,string|boolean>} flags
+ * @param {Record<string, string|boolean|string[]>} flags
  */
 function selectObject(doc, flags) {
   if (flags.id !== undefined) {
@@ -371,6 +513,10 @@ export function main(argv) {
     }
     emitText(text, flags);
     return 0;
+  }
+
+  if (command === 'build') {
+    return runBuild(file, flags);
   }
 
   const doc = CdrDocument.open(readInput(file));
