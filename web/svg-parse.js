@@ -145,11 +145,23 @@ export function parseSvg(text, options = {}) {
   let rotated = 0;
   let truncated = false;
   let skewWarned = false;
+  let transparent = 0;
+  let paintServers = 0;
+
+  let defsDepth = 0;
 
   for (const token of tokens) {
     if (token.kind === 'close') {
       while (stack.length > 0 && stack[stack.length - 1].node.name !== token.name) stack.pop();
       stack.pop();
+      if (token.name === 'defs') defsDepth = Math.max(0, defsDepth - 1);
+      continue;
+    }
+    // `<defs>` holds paint servers and symbols: it is a library, not artwork,
+    // so its children must not show up in the "skipped" histogram.
+    if (defsDepth > 0) {
+      if (token.name === 'defs' && !token.selfClosing) defsDepth += 1;
+      if (!token.selfClosing) stack.push({ node: token, matrix: identity, style: {}, depth: 0 });
       continue;
     }
     const parent = stack[stack.length - 1];
@@ -162,10 +174,15 @@ export function parseSvg(text, options = {}) {
       if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
       continue;
     }
-    if (token.name === 'defs' || token.name === 'title' || token.name === 'desc' || token.name === 'metadata') {
-      const name = token.name;
+    if (token.name === 'defs') {
+      if (!token.selfClosing) {
+        defsDepth += 1;
+        stack.push({ node: token, matrix, style, depth: 0 });
+      }
+      continue;
+    }
+    if (token.name === 'title' || token.name === 'desc' || token.name === 'metadata') {
       if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
-      void name;
       continue;
     }
     if (!SHAPE_TAGS.has(token.name) && !PATH_TAGS.has(token.name)) {
@@ -175,16 +192,23 @@ export function parseSvg(text, options = {}) {
 
     const fill = readPaint(style.fill, [0, 0, 0]);
     const stroke = readPaint(style.stroke, null);
-    const strokeWidth = readLength(style['stroke-width'], 1); // user units
-    const strokeWidthMm =
-      stroke && Number.isFinite(strokeWidth) && strokeWidth > 0
-        ? round(strokeWidth * scale)
-        : undefined;
-    const common = { fill, stroke, strokeWidthMm };
+    if (/url\(/.test(style.fill ?? '') || /url\(/.test(style.stroke ?? '')) paintServers += 1;
 
     // `oriented` maps user units straight onto the page: the root transform
     // (fit + Y flip) closes on the right, the element transform on the left.
     const oriented = multiply(pageMatrix, matrix);
+
+    // `scale` maps user units to page millimetres; the element transform may
+    // scale further, and `stroke-width` follows it (SVG scales strokes).
+    const elementScale = Math.hypot(oriented.c, oriented.d) || scale;
+    const strokeWidth = readLength(style['stroke-width'], 1); // user units
+    const strokeWidthMm =
+      stroke && Number.isFinite(strokeWidth) && strokeWidth > 0
+        ? round(strokeWidth * elementScale)
+        : undefined;
+    const opacity = Number(style.opacity ?? style['fill-opacity'] ?? 1);
+    if (Number.isFinite(opacity) && opacity < 1) transparent += 1;
+    const common = { fill, stroke, strokeWidthMm };
 
     if (PATH_TAGS.has(token.name)) {
       const contours = readContours(token);
@@ -285,6 +309,16 @@ export function parseSvg(text, options = {}) {
   if (rotated > 0) {
     warnings.push(
       `${rotated} ${rotated === 1 ? 'элемент повёрнут' : 'элементов повёрнуты'}: поворот записан матрицей объекта`,
+    );
+  }
+  if (paintServers > 0) {
+    warnings.push(
+      `градиент/узор (${paintServers}) заменён плоским цветом: заливки-ссылки не переносятся`,
+    );
+  }
+  if (transparent > 0) {
+    warnings.push(
+      `прозрачность (${transparent}) не переносится: цвет записан непрозрачным`,
     );
   }
   const rounded = shapes.filter((shape) => shape.rounded).length;

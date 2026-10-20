@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 359 tests, ~9 s
+npm test              # 361 tests, ~9 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -270,7 +270,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
 | `test/build.test.js` | 19 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
-| `test/web.test.js` | 26 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/web.test.js` | 28 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 

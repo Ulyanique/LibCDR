@@ -91,7 +91,7 @@ web/
 ## Проверки
 
 ```bash
-cd js && npm test              # 359 тестов, включая js/test/web.test.js
+cd js && npm test              # 361 тест, включая js/test/web.test.js
 cd js && ./node_modules/.bin/tsc -p ../web/jsconfig.json   # 0 ошибок
 ```
 

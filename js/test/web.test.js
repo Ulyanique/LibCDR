@@ -320,6 +320,34 @@ test('web: parseSvg() turns paths, polygons and lines into path objects', () => 
   assert.equal(parsed.shapes[2].box.height, 0);
 });
 
+test('web: parseSvg() scales stroke-width with the element transform', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <rect x="0" y="0" width="20" height="20" fill="none" stroke="#000" stroke-width="2"/>
+      <rect x="30" y="0" width="20" height="20" fill="none" stroke="#000" stroke-width="2" transform="scale(2)"/>
+    </svg>`,
+  );
+  const [plain, scaled] = parsed.shapes;
+  // The 100 mm viewport is fitted into 180 mm, so 2 user units are 3.6 mm.
+  assert.ok(Math.abs(plain.strokeWidthMm - 3.6) < 0.01, 'fit scale only');
+  assert.ok(Math.abs(scaled.strokeWidthMm / plain.strokeWidthMm - 2) < 0.01, 'follows scale()');
+});
+
+test('web: parseSvg() reports paint it cannot carry', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient></defs>
+      <rect x="0" y="0" width="40" height="40" fill="url(#g)"/>
+      <circle cx="70" cy="20" r="15" fill="#000" fill-opacity="0.4"/>
+    </svg>`,
+  );
+  // Definitions are a library, not artwork: they never show up as "skipped".
+  assert.deepEqual(parsed.skipped, {});
+  assert.equal(parsed.shapes.length, 2);
+  assert.match(parsed.warnings.join(' '), /градиент\/узор \(1\)/);
+  assert.match(parsed.warnings.join(' '), /прозрачность \(1\)/);
+});
+
 test('web: parseTransform() composes matrix/translate/scale/rotate', () => {
   assert.deepEqual(parseTransform('translate(10,5)'), { a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 });
   const scaled = parseTransform('scale(2) translate(3,0)');
