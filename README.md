@@ -155,6 +155,26 @@ node js/bin/cdr-js.js bitmap samples/btm06_64x64_checker.cdr -o raster.png
 - [JS library design](docs/JS-LIBRARY.md)
 - [`js/README.md`](js/README.md) — package usage
 
+### Demo web app (`web/`)
+
+[`web/`](web/) is a showcase, not a product: one page that loads the library
+sources directly (no bundler) and converts CDR → SVG in the browser.
+
+```bash
+node web/server.js        # http://0.0.0.0:4173
+```
+
+- **CDR → SVG** — real vector export: pages, layers, shapes, text, fills and
+  embedded rasters, with SVG/JSON download.
+- **SVG → CDR — experimental, raster only.** The library does not synthesise
+  CorelDRAW vector objects, so the page rasterises the SVG into the
+  `Bitmaps.dat` of a Corel-authored template and patches three verified numeric
+  fields (`bbox`, `obbx`, `trfd`). The result is re-parsed and checked before it
+  is offered for download; it has not been opened in CorelDRAW itself.
+- The page also documents the library API and the container/RIFf layout.
+
+See [`web/README.md`](web/README.md) for the details and the known limits.
+
 ## Documentation
 
 - [Architecture](docs/Architecture.md)

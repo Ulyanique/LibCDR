@@ -67,6 +67,7 @@ const RECORD_MAGIC = 'RI';
  * @typedef {object} CdrBitmap
  * @property {number} index 0-based position in the stream
  * @property {number} offset record start in `Bitmaps.dat`
+ * @property {number} headerSize bytes between `offset` and the first pixel byte
  * @property {number} width
  * @property {number} height
  * @property {number} bitsPerPixel
@@ -157,6 +158,7 @@ export function parseBitmaps(bytes) {
     bitmaps.push({
       index: bitmaps.length,
       offset: at,
+      headerSize,
       width,
       height,
       bitsPerPixel,

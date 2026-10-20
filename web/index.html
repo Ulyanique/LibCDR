@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LibCDR — конвертер CDR ⇄ SVG</title>
+<meta name="description" content="Открывайте файлы CorelDRAW прямо в браузере: просмотр, конвертация в SVG и обратно. Без загрузки на сервер, без зависимостей.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Cpath d='M11 21V11h10M11 16h7' stroke='white' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/web/styles.css">
+</head>
+<body>
+<a class="skip" href="#converter">Перейти к конвертеру</a>
+
+<header class="nav">
+  <a class="brand" href="#top" aria-label="LibCDR, на главную">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="currentColor"/>
+      <path d="M11 21V11h10M11 16h7" stroke="var(--bg)" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+    </svg>
+    <span>LibCDR<span class="brand-suffix">.js</span></span>
+  </a>
+  <nav class="nav-links" aria-label="Разделы">
+    <a href="#converter">Конвертер</a>
+    <a href="#library">Библиотека</a>
+    <a href="#format">Формат</a>
+  </nav>
+  <a class="nav-gh" href="https://github.com/Ulyanique/LibCDR" rel="noreferrer noopener" target="_blank">
+    GitHub <span aria-hidden="true">↗</span>
+  </a>
+</header>
+
+<main>
+  <section class="hero" id="top">
+    <p class="eyebrow">CorelDRAW · ZCF · RIFF · SVG</p>
+    <h1>Открыть CDR<br><span class="dim">и сохранить в SVG</span></h1>
+    <p class="lede">
+      Онлайн-конвертер на чистом JavaScript. Файл разбирается в браузере:
+      ZIP, RIFF-дерево и объектные блоки <code>loda</code> читаются локально,
+      ничего не загружается на сервер.
+    </p>
+    <div class="hero-stats" aria-label="Показатели">
+      <span><strong>51</strong> файл в корпусе</span>
+      <span><strong>321</strong> тест</span>
+      <span><strong>0</strong> зависимостей</span>
+      <span><strong>100%</strong> локально</span>
+    </div>
+  </section>
+
+  <section class="converter" id="converter" aria-labelledby="converter-title">
+    <h2 id="converter-title" class="sr-only">Конвертер</h2>
+    <div class="panel">
+      <div class="tabs" role="tablist" aria-label="Направление конвертации">
+        <button class="tab is-active" role="tab" aria-selected="true" data-mode="cdr" id="tab-cdr">
+          CDR <span aria-hidden="true">→</span> SVG
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-mode="svg" id="tab-svg">
+          SVG <span aria-hidden="true">→</span> CDR
+        </button>
+      </div>
+
+      <div class="drop" id="drop" tabindex="0" role="button" aria-describedby="drop-hint">
+        <svg class="drop-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
+                fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <p class="drop-title" id="drop-title">Перетащите файл сюда</p>
+        <p class="drop-hint" id="drop-hint">
+          <span id="drop-formats">.cdr — CorelDRAW, .cdr из архива или папки</span>
+          <span class="drop-or">или</span>
+          <button class="link" type="button" id="browse">выберите на диске</button>
+        </p>
+        <input type="file" id="file" accept=".cdr,.svg,application/zip,image/svg+xml" hidden>
+      </div>
+
+      <div class="examples" id="examples" aria-label="Примеры">
+        <span class="examples-label">Примеры</span>
+        <div class="chips" id="example-chips"></div>
+      </div>
+
+      <p class="status" id="status" role="status" aria-live="polite" hidden></p>
+
+      <div class="result" id="result" hidden>
+        <div class="result-head">
+          <div>
+            <h3 id="result-name">—</h3>
+            <p class="result-sub" id="result-sub"></p>
+          </div>
+          <button class="ghost" type="button" id="reset" aria-label="Закрыть результат">Сбросить</button>
+        </div>
+
+        <dl class="facts" id="facts"></dl>
+
+        <div class="pages" id="pages" hidden>
+          <div class="page-tabs" id="page-tabs" role="tablist" aria-label="Страницы"></div>
+        </div>
+
+        <figure class="preview-shell">
+          <div class="preview" id="preview" role="img" aria-label="Предпросмотр документа"></div>
+          <figcaption id="preview-caption">Предпросмотр</figcaption>
+        </figure>
+
+        <div class="rasters" id="rasters" hidden>
+          <h4>Встроенные растры <span class="dim">· в SVG не переносятся</span></h4>
+          <div class="raster-grid" id="raster-grid"></div>
+        </div>
+
+        <div class="actions" id="actions"></div>
+
+        <p class="notice" id="notice" hidden></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="library">
+    <div class="section-head">
+      <p class="eyebrow">Библиотека</p>
+      <h2>Один пакет: чтение, правка, запись</h2>
+      <p class="section-lede">
+        <code>@libcdr/cdr</code> — JavaScript-порт идей LibCDR: разбирает контейнер,
+        собирает граф документа и умеет писать файл обратно без потерь.
+      </p>
+    </div>
+
+    <div class="grid grid-3">
+      <article class="card">
+        <h3>Читает всё, что видит</h3>
+        <p>ZIP/ZCF, RIFF-дерево, 16-байтные дескрипторы потоков, 11 декодеров payload
+           и объектные блоки <code>loda</code>. Неизвестные байты сохраняются.</p>
+      </article>
+      <article class="card">
+        <h3>Пишет байт в байт</h3>
+        <p>Нетронутый документ сериализуется идентично исходнику — 51/51 файл корпуса.
+           Правки геометрии и цвета не сдвигают смещения.</p>
+      </article>
+      <article class="card">
+        <h3>Работает в браузере</h3>
+        <p>Ноль зависимостей, собственный inflate, никаких Node-API в ядре.
+           Тот же код запускается в Node 18+ и в этой странице.</p>
+      </article>
+    </div>
+
+    <div class="code-grid">
+      <div class="code-card">
+        <div class="code-head"><span>Node.js / браузер</span><span class="dots" aria-hidden="true">● ● ●</span></div>
+        <pre><code><span class="tok-key">import</span> { CdrDocument } <span class="tok-key">from</span> <span class="tok-str">'@libcdr/cdr'</span>;
+
+<span class="tok-key">const</span> doc = CdrDocument.<span class="tok-fn">open</span>(bytes);
+doc.<span class="tok-fn">summary</span>();          <span class="tok-com">// версия, страницы, объекты</span>
+doc.<span class="tok-fn">toSVG</span>({ pageIndex: <span class="tok-num">1</span> });
+doc.<span class="tok-fn">bitmaps</span>();           <span class="tok-com">// растры из Bitmaps.dat</span>
+
+doc.<span class="tok-fn">translateObjectMm</span>(object, <span class="tok-num">10</span>, <span class="tok-num">0</span>);
+doc.<span class="tok-fn">write</span>();              <span class="tok-com">// → Uint8Array</span></code></pre>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span>CLI</span><span class="dots" aria-hidden="true">● ● ●</span></div>
+        <pre><code><span class="tok-com">$</span> npx cdr-js info drawing.cdr
+<span class="tok-com">$</span> npx cdr-js svg drawing.cdr -o drawing.svg
+<span class="tok-com">$</span> npx cdr-js bitmap drawing.cdr --json
+<span class="tok-com">$</span> npx cdr-js roundtrip drawing.cdr
+<span class="tok-out">byte-identical ✓</span></code></pre>
+      </div>
+    </div>
+
+    <h3 class="subhead">Публичный API</h3>
+    <div class="api-list">
+      <div><code>CdrDocument.open(input)</code><span>разобрать CDR из <code>Uint8Array</code></span></div>
+      <div><code>doc.objects()</code><span>объекты всех страниц и слоёв</span></div>
+      <div><code>doc.toSVG(options)</code><span>превью-экспорт в SVG</span></div>
+      <div><code>doc.toJSON()</code><span>граф документа целиком</span></div>
+      <div><code>doc.write()</code><span>сериализация с правками</span></div>
+      <div><code>bitmapToPng(bitmap)</code><span>растр в PNG без зависимостей</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="format">
+    <div class="section-head">
+      <p class="eyebrow">Формат</p>
+      <h2>Что внутри .cdr</h2>
+      <p class="section-lede">
+        Современный CDR — это обычный ZIP-контейнер (ZCF), внутри которого лежит
+        RIFF-дерево и несколько потоков данных. Всё ниже проверено на корпусе
+        из 51 файла и помечено уровнем достоверности.
+      </p>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="anatomy">
+        <div class="anatomy-head">drawing.cdr <span>— ZIP</span></div>
+        <pre><code>mimetype                    <span class="tok-com">Corel ZCF</span>
+content/
+  root.dat                  <span class="tok-com">RIFF CDRT</span>
+    LIST doc
+      mcfg · pref · ptrt · filt · otlt
+    LIST page
+      LIST gobj → LIST layr → LIST obj
+        lgob → loda · ftil · trfl/trfd
+  data/
+    data1.dat               <span class="tok-com">потоки payload</span>
+    page1.dat
+    Bitmaps.dat             <span class="tok-com">встроенные растры</span>
+  dataFileList.dat          <span class="tok-com">имена потоков</span>
+previews/page1.png
+styles/document.cdss</code></pre>
+      </div>
+
+      <div class="stack">
+        <article class="card">
+          <h3>Ссылки вместо вложений</h3>
+          <p>Лист в дереве — это 16-байтный дескриптор, а не сами данные:</p>
+          <pre class="inline-code"><code>[stream u32][size u32][offset u32][flags u32]
+<span class="tok-com">0xFFFFFFFF — значение лежит прямо здесь</span></code></pre>
+        </article>
+        <article class="card">
+          <h3>Единицы и матрицы</h3>
+          <p>1 мм = 10 000 единиц. Положение объекта — <code>trfd</code> (96 байт,
+            6 × f64 с 0x28: <code>xx xy tx yx yy ty</code>), начало координат
+            страницы — её центр.</p>
+        </article>
+        <article class="card">
+          <h3>Версии</h3>
+          <p>Четвёртая буква формы — поколение:</p>
+          <p class="mono-line">CDRF <span class="dim">X7 · 1500</span> →
+             CDRT <span class="dim">2026 · 2600</span></p>
+        </article>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="legend-title">Достоверность</span>
+      <span class="badge badge-verified">verified — подтверждено корпусом</span>
+      <span class="badge badge-likely">likely — сильные свидетельства</span>
+      <span class="badge badge-hypothesis">hypothesis — гипотеза</span>
+      <span class="badge badge-unknown">unknown — байты сохранены</span>
+    </div>
+
+    <p class="section-note">
+      Полное описание — <a href="https://github.com/Ulyanique/LibCDR/blob/dev/docs/CDR-FORMAT-SPEC.md" target="_blank" rel="noreferrer noopener">docs/CDR-FORMAT-SPEC.md</a>,
+      заметки по мере исследования — <a href="https://github.com/Ulyanique/LibCDR/blob/dev/docs/FormatNotes.md" target="_blank" rel="noreferrer noopener">docs/FormatNotes.md</a>.
+    </p>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <p><strong>LibCDR.js</strong> — Apache-2.0 OR MIT. Документация, корпус и Rust-крейты в
+      <a href="https://github.com/Ulyanique/LibCDR" target="_blank" rel="noreferrer noopener">репозитории</a>.</p>
+    <p class="dim">Файлы не покидают браузер: сеть нужна только для загрузки страницы.</p>
+  </div>
+</footer>
+
+<script type="module" src="/web/app.js"></script>
+</body>
+</html>

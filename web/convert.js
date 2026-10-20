@@ -1,0 +1,172 @@
+/**
+ * Browser-side conversion helpers for the LibCDR web app.
+ *
+ * Everything here is DOM-free so the same functions run in Node (the web
+ * tests import them directly) and inside the page.
+ *
+ * @module web/convert
+ */
+
+import {
+  CdrDocument,
+  bitmapToRgb,
+  encodePng,
+} from '../js/src/index.js';
+
+/**
+ * Open a `.cdr` buffer.
+ *
+ * @param {Uint8Array|ArrayBuffer} input
+ * @returns {CdrDocument}
+ */
+export function openDocument(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  return CdrDocument.open(bytes);
+}
+
+/**
+ * Everything the UI shows about a document, in one place.
+ *
+ * @param {CdrDocument} doc
+ * @returns {{
+ *   product: string|null, coreVersion: number|null, form: string|null,
+ *   layout: string|null, pages: number, layers: number, objects: number,
+ *   pageSizeMm: {width: number, height: number}, fonts: string[],
+ *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
+ *   warnings: string[],
+ *   pageList: {index: number, objects: number, layers: number}[],
+ * }}
+ */
+export function describe(doc) {
+  const summary = doc.summary();
+  /** @type {any[]} */
+  let bitmaps = [];
+  try {
+    bitmaps = doc.bitmaps().map((bitmap) => ({
+      index: bitmap.index,
+      width: bitmap.width,
+      height: bitmap.height,
+      bitsPerPixel: bitmap.bitsPerPixel,
+      stride: bitmap.stride,
+      bytes: bitmap.pixelBytes,
+    }));
+  } catch {
+    bitmaps = [];
+  }
+  return {
+    product: summary.product ?? null,
+    coreVersion: summary.coreVersion ?? null,
+    form: summary.riffForm ?? null,
+    layout: summary.layout ?? null,
+    pages: summary.pages,
+    layers: summary.layers,
+    objects: summary.objects,
+    pageSizeMm: summary.pageSizeMm,
+    fonts: summary.fonts,
+    bitmaps,
+    warnings: summary.warnings,
+    pageList: doc.pages.map((page) => ({
+      index: page.index,
+      objects: page.layers.reduce((sum, layer) => sum + layer.objects.length, 0),
+      layers: page.layers.length,
+    })),
+  };
+}
+
+/**
+ * SVG for one page (1-based index).
+ *
+ * @param {CdrDocument} doc
+ * @param {number} pageIndex
+ * @param {{background?: string}} [options]
+ * @returns {string}
+ */
+export function pageSvg(doc, pageIndex, options = {}) {
+  return doc.toSVG({
+    pageIndex,
+    background: options.background,
+    title: doc.metadata.title || undefined,
+  });
+}
+
+/**
+ * SVG for every page, in order.
+ *
+ * @param {CdrDocument} doc
+ * @returns {{page: number, svg: string}[]}
+ */
+export function allPageSvgs(doc) {
+  return doc.pages.map((page) => ({ page: page.index, svg: pageSvg(doc, page.index) }));
+}
+
+/**
+ * Downscale a bitmap with a box filter and encode it as PNG (for previews and
+ * downloads — the full-size PNG of a 2000 × 1500 raster is ~9 MB).
+ *
+ * @param {import('../js/src/bitmap/bitmaps.js').CdrBitmap} bitmap
+ * @param {number} [maxSize] longest edge in pixels
+ * @returns {{width: number, height: number, png: Uint8Array, scale: number}}
+ */
+export function bitmapPreview(bitmap, maxSize = 640) {
+  const rgb = bitmapToRgb(bitmap);
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  if (width === bitmap.width && height === bitmap.height) {
+    return { width, height, png: encodePng({ width, height, pixels: rgb, channels: 3 }), scale };
+  }
+
+  const out = new Uint8Array(width * height * 3);
+  const xRatio = bitmap.width / width;
+  const yRatio = bitmap.height / height;
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.floor(y * yRatio);
+    const y1 = Math.max(y0 + 1, Math.floor((y + 1) * yRatio));
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.floor(x * xRatio);
+      const x1 = Math.max(x0 + 1, Math.floor((x + 1) * xRatio));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let count = 0;
+      for (let sy = y0; sy < y1; sy += 1) {
+        for (let sx = x0; sx < x1; sx += 1) {
+          const at = (sy * bitmap.width + sx) * 3;
+          r += rgb[at];
+          g += rgb[at + 1];
+          b += rgb[at + 2];
+          count += 1;
+        }
+      }
+      const at = (y * width + x) * 3;
+      out[at] = Math.round(r / count);
+      out[at + 1] = Math.round(g / count);
+      out[at + 2] = Math.round(b / count);
+    }
+  }
+  return { width, height, png: encodePng({ width, height, pixels: out, channels: 3 }), scale };
+}
+
+/**
+ * Split a file name into base and extension; used for download names.
+ *
+ * @param {string} name
+ * @returns {{base: string, ext: string}}
+ */
+export function splitName(name) {
+  const match = /^(.*?)(\.[^./\\]*)?$/.exec(name);
+  return { base: match?.[1] || name, ext: (match?.[2] || '').toLowerCase() };
+}
+
+/**
+ * Human readable byte size.
+ *
+ * @param {number} bytes
+ * @returns {string}
+ */
+export function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace('.0', '')} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1).replace('.0', '')} MB`;
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@libcdr/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LibCDR web app: CDR ⇄ SVG converter served straight from the library sources",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "typecheck": "tsc -p jsconfig.json"
+  }
+}

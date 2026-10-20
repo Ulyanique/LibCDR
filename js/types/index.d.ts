@@ -707,6 +707,8 @@ export interface CdrBitmap {
   /** 0-based position in the stream. */
   index: number;
   offset: number;
+  /** Bytes between `offset` and the first pixel byte (78 on the corpus). */
+  headerSize: number;
   width: number;
   height: number;
   bitsPerPixel: number;

@@ -350,6 +350,12 @@ Verified invariants (five samples, 9 MB of pixels in total):
   its 2 padding bytes per row), so a writer must preserve the container instead
   of regenerating it.
 
+Placement of a bitmap on the page is **not** stored in the record: the object's
+`bbox` / `obbx` (1/10 000 mm quads) and its `trfd` matrix position the raster,
+while the record only says how many pixels exist. The `loda` tail of a bitmap
+object repeats the pixel size as a `u32` pair (`2000, 1500` on `btm05`), so a
+writer must keep that copy in sync with the record.
+
 Still unverified (no corpus sample, so the library follows the DIB conventions
 above and labels the paths as such): 32-bpp records (read as BGRA with the alpha
 byte dropped), compressed records (`compression != 1`), and streams that hold

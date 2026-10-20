@@ -252,7 +252,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 311 tests, ~7 s
+npm test              # 321 tests, ~7 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,6 +269,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 12 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
+| `test/web.test.js` | 10 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, the experimental SVG → CDR bridge and its self-check |
 
 ---
 
@@ -331,3 +332,27 @@ same verification samples. The Rust workspace remains the reference for research
 tooling (entropy maps, FFI, CLI `cdr-lab`); the JS package targets runtime
 consumers that cannot ship a native binary — browsers, Electron/Tauri front
 ends, and Node services.
+
+---
+
+## 13. Demo web application
+
+[`web/`](../web) is a single-page showcase that runs the library **unbundled**
+in the browser: the page imports `/js/src/index.js` as an ES module, so there is
+no build step and no duplicated parser.
+
+* **CDR → SVG** is the real, vector path: `doc.toSVG({ pageIndex })` per page,
+  rendered through an `<img>` blob (so embedded SVG scripts never execute),
+  plus JSON export and per-page/all-page downloads.
+* **SVG → CDR is deliberately not a vector writer.** The library reads `loda`
+  but does not synthesise CorelDRAW objects, so the page rasterises the SVG into
+  the `Bitmaps.dat` stream of a Corel-authored template and rewrites three
+  numeric fields that the reader already verifies — `bbox`, `obbx` and the
+  `trfd` matrix. Payload lengths are untouched, so no descriptor moves and every
+  other byte Corel wrote survives. `buildRasterCdr()` re-opens its own output and
+  refuses to return a file whose raster dimensions or object box disagree; the
+  download is labelled *experimental* because CorelDRAW itself has not been used
+  to open the result.
+
+The DOM-free half (`web/convert.js`, `web/svg-to-cdr.js`) is covered by
+`test/web.test.js`, so the demo cannot silently rot as the library changes.

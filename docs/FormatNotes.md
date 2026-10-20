@@ -371,6 +371,17 @@ by the `js/` test suite (299 tests). Full write-up:
   ≡ `re11`; `re02`+rotate(45°) ≡ `re12` (tx/ty and AABB exact); `re02`+scale(2)
   ≡ `re23`; `re13`+translate ≡ `re24` (children included).
 
+### Raster placement — Verified by reconstruction
+
+A bitmap object carries no pixels of its own: its `bbox` (16 B), `obbx` (16 B or
+32 B, the same quad repeated) and `trfd` matrix place the raster from
+`Bitmaps.dat`. Rebuilding `btm04`/`btm05` with different pixels but identical
+record dimensions, and patching only those three fields, yields a document that
+re-parses with the intended object box and the new raster — evidence that the
+placement lives in the object, not in the bitmap record. The `loda` tail of such
+an object also repeats the raster's pixel width/height as `u32` pairs (10, 10 on
+`btm01`; 2000, 1500 on `btm05`), which a future vector writer must keep in sync.
+
 ### `Bitmaps.dat` — Verified (full record layout)
 
 Embedded rasters are **not** opaque. File header (40 bytes) then bitmap records:
