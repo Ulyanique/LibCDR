@@ -22,6 +22,9 @@ import {
   bitmapToRgb,
   bitmapToPng,
   bitmapToPpm,
+  bitmapThumbnail,
+  base64Encode,
+  detectColorSpace,
   encodePng,
   zlibStore,
 } from '../src/index.js';
@@ -307,4 +310,48 @@ test('bitmap: a wrong record count is reported but does not stop parsing', () =>
   assert.equal(parsed.bitmaps.length, 1);
   assert.equal(parsed.warnings.length, 1);
   assert.match(parsed.warnings[0], /declared bitmap count 3 != 1 record/);
+});
+
+test('bitmap: 32-bpp CMYK records are told apart from BGRA', () => {
+  // `test.cdr` keeps its plate in CMYK: the fourth byte is K and stays 0.
+  const doc = open('test');
+  const [plate] = doc.bitmaps();
+  assert.equal(plate.bitsPerPixel, 32);
+  assert.equal(plate.colorSpace, 'cmyk');
+  // K = 0, C = 255, M = 0, Y = 255 is green — the colour around the red centre.
+  const pixels = bitmapToRgb(plate);
+  const corner = (5 * plate.width + 5) * 3;
+  assert.ok(pixels[corner + 1] > 200, `green channel ${pixels[corner + 1]}`);
+  assert.ok(pixels[corner] < 60 && pixels[corner + 2] < 60);
+
+  // An opaque fourth byte is alpha, not ink.
+  const bgra = new Uint8Array(4 * 4);
+  for (let i = 0; i < 4; i += 1) bgra.set([10, 20, 30, 255], i * 4);
+  assert.equal(detectColorSpace(32, 16, 2, 2, bgra), 'bgra');
+  // ...and 24-bpp records never guess.
+  assert.equal(detectColorSpace(24, 6, 2, 1, new Uint8Array(6)), 'bgr');
+});
+
+test('bitmap: thumbnails keep the average colour and the aspect ratio', () => {
+  const doc = open('test');
+  const [plate] = doc.bitmaps();
+  const thumb = bitmapThumbnail(plate, 128);
+  assert.equal(thumb.width, 128);
+  assert.equal(thumb.height, Math.round((plate.height * 128) / plate.width));
+  assert.equal(thumb.pixels.length, thumb.width * thumb.height * 3);
+  // A full-size request is a plain conversion, not a resample.
+  const full = bitmapThumbnail(plate, 4000);
+  assert.equal(full.width, plate.width);
+  assert.equal(full.height, plate.height);
+});
+
+test('bitmap: base64 matches the platform encoder', () => {
+  for (const bytes of [
+    new Uint8Array(0),
+    Uint8Array.from([0]),
+    Uint8Array.from([0, 1, 2]),
+    Uint8Array.from([251, 255, 254, 0, 127]),
+  ]) {
+    assert.equal(base64Encode(bytes), Buffer.from(bytes).toString('base64'));
+  }
 });

@@ -139,10 +139,16 @@ test('svg: options (origin, background, title, default stroke)', () => {
   assertBalanced(styled);
 
   // An object with neither fill nor stroke falls back to `defaultStroke`.
+  // `test.cdr` has such an object (the orange polygon) — the bitmap is turned
+  // off so the fallback path, not the raster, is what gets rendered.
   const testDoc = CdrDocument.open(
     new Uint8Array(readFileSync(path.join(samples, 'test.cdr'))),
   );
-  const fallback = testDoc.toSVG({ defaultStroke: '#123456', defaultStrokeWidth: 0.3 });
+  const fallback = testDoc.toSVG({
+    defaultStroke: '#123456',
+    defaultStrokeWidth: 0.3,
+    bitmaps: false,
+  });
   assert.match(fallback, /stroke="#123456"/);
   assert.match(fallback, /stroke-width="0\.3"/);
 });
@@ -176,6 +182,36 @@ test('svg: fountain fills become a linearGradient along the stored angle', () =>
   // Both tiles reference their own gradient.
   assert.ok(svg.includes(`fill="url(#grad-${first.id})"`));
   assert.equal((svg.match(/fill="url\(#grad-/g) ?? []).length, objects.length);
+});
+
+test('svg: bitmap objects are embedded as an <image>', () => {
+  const doc = open('test');
+  const [plate] = doc.bitmaps();
+  const object = [...doc.objects()].find((item) => item.bitmap);
+  assert.ok(object, 'the plate is a bitmap object');
+  assert.equal(object.bitmap.width, 2097);
+  assert.equal(object.bitmap.colorSpace, 'cmyk');
+
+  const svg = doc.toSVG();
+  const images = [...svg.matchAll(/<image ([^>]*)\/>/g)];
+  assert.equal(images.length, 1, 'one raster, one <image>');
+  const attrs = images[0][1];
+  assert.match(attrs, /preserveAspectRatio="none"/);
+  assert.match(attrs, /href="data:image\/png;base64,/);
+  // Placed on the object's page box: the plate is 177.5 × 93.7 mm at the bottom.
+  const width = Number(/width="([-\d.]+)"/.exec(attrs)[1]);
+  const height = Number(/height="([-\d.]+)"/.exec(attrs)[1]);
+  assert.ok(Math.abs(width - object.bbox.width) < 0.01);
+  assert.ok(Math.abs(height - object.bbox.height) < 0.01);
+  // The inline PNG is a thumbnail, not the 2097 × 1107 original.
+  const base64 = /base64,([^"]+)/.exec(attrs)[1];
+  const png = Buffer.from(base64, 'base64');
+  assert.equal(png.subarray(1, 4).toString('ascii'), 'PNG');
+  assert.ok(png.length < 600_000, `${png.length} bytes inline`);
+  assert.ok(png.length > 100_000, 'the raster is actually encoded');
+
+  // `bitmaps: false` keeps the document text-only.
+  assert.doesNotMatch(doc.toSVG({ bitmaps: false }), /<image /);
 });
 
 test('svg: master page is only rendered when requested', () => {

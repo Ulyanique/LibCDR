@@ -24,6 +24,7 @@ import { decodeTrfd, patchTrfdMatrix, transformProperties } from '../payload/trf
 import { patchBboxTranslate } from '../payload/bbox.js';
 import {
   LODA_KIND,
+  LODA_TYPE,
   decodeLoda,
   ellipseRadiiMm,
   extractInlineJson,
@@ -90,6 +91,8 @@ export class CdrObject {
     this.spriteId = init.spriteId ?? null;
     /** @type {object|null} full `loda` decode (raw JSON, strings, offsets) */
     this.loda = init.loda ?? null;
+    /** @type {import('../bitmap/bitmaps.js').CdrBitmap|null} attached raster */
+    this.bitmap = init.bitmap ?? null;
     /** @type {{loda?: object, trfd?: object, bbox?: object}} payload locators */
     this.refs = init.refs ?? {};
     /** @type {object[]} untyped leaf metadata */
@@ -183,6 +186,9 @@ export class CdrObject {
       geometry: summarizeGeometry(this.geometry),
       fill: this.fill,
       fillGradient: this.fillGradient,
+      bitmap: this.bitmap
+        ? { index: this.bitmap.index, width: this.bitmap.width, height: this.bitmap.height }
+        : null,
       stroke: this.stroke,
       text: this.text,
       flags: this.flags,
@@ -1175,6 +1181,35 @@ export class CdrDocument {
   }
 
   /**
+   * The raster a bitmap object paints.
+   *
+   * Corel writes bitmap objects as `loda` type code 5 whose geometry argument
+   * holds the pixel size (`samples/test.cdr`: 2097 × 1107 at offset 36 of the
+   * section) but names no record in `Bitmaps.dat`. With a single raster the
+   * association is unambiguous; with several, the first blob that contains a
+   * matching `(width, height)` pair wins.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @returns {import('../bitmap/bitmaps.js').CdrBitmap|null}
+   */
+  _bitmapFor(object) {
+    const bitmaps = this.bitmaps();
+    if (bitmaps.length === 0) return null;
+    if (bitmaps.length === 1) return bitmaps[0];
+    const raw = object.loda?.raw;
+    if (!raw) return null;
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    for (let i = 0; i + 8 <= raw.length; i += 4) {
+      const width = view.getUint32(i, true);
+      const height = view.getUint32(i + 4, true);
+      const hit = bitmaps.find((bitmap) => bitmap.width === width && bitmap.height === height);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /**
    * @private
    * @param {CdrObject} object
    * @param {object} loda
@@ -1237,6 +1272,9 @@ export class CdrDocument {
       }
     }
 
+    if (loda.typeCode === LODA_TYPE.BITMAP) {
+      object.bitmap = this._bitmapFor(object);
+    }
     if (loda.fill) object.fill = loda.fill;
     if (loda.fountain) {
       // Keep a solid colour as well: consumers that cannot draw a gradient

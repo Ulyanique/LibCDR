@@ -58,6 +58,22 @@ import {
   unitsToPt,
 } from './common.js';
 
+/**
+ * Raw `loda` chunk type codes (`CDRParser::readLoda` reads the fifth word).
+ *
+ * Only the kinds the library decodes are listed; a bitmap object carries code
+ * 5 and a polygon 20 (`0x14`), both of which currently arrive as `unknown`
+ * geometry.
+ */
+export const LODA_TYPE = Object.freeze({
+  RECTANGLE: 1,
+  ELLIPSE: 2,
+  PATH: 3,
+  TEXT: 4,
+  BITMAP: 5,
+  POLYGON: 20,
+});
+
 /** Object kinds inferred from `loda` type code. */
 export const LODA_KIND = Object.freeze({
   RECTANGLE: 'rectangle',

@@ -17,6 +17,9 @@
  */
 
 import { cmykToCss, UNITS_PER_MM } from '../payload/common.js';
+import { bitmapThumbnail } from '../bitmap/bitmaps.js';
+import { encodePng } from '../bitmap/png.js';
+import { base64Encode } from '../bitmap/base64.js';
 import { escapeXml } from '../xml.js';
 
 /**
@@ -28,14 +31,20 @@ import { escapeXml } from '../xml.js';
  * @property {'center'|'bottom-left'} [origin] where CDR `(0, 0)` sits on the page.
  * @property {string} [background] optional page background colour
  * @property {string} [title]
+ * @property {boolean} [bitmaps] embed raster objects as `<image>` (default true)
+ * @property {number} [maxBitmapPx] longest edge of an embedded raster in pixels
+ *   (default 512: the preview carries the PNG inline, so full resolution would
+ *   cost megabytes of base64)
  */
 
-/** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'>>} */
+/** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'|'bitmaps'|'maxBitmapPx'>>} */
 const DEFAULTS = {
   defaultStroke: '#222222',
   defaultStrokeWidth: 0.2,
   includeMasterPage: false,
   origin: 'center',
+  bitmaps: true,
+  maxBitmapPx: 512,
 };
 
 /**
@@ -51,6 +60,8 @@ export function documentToSvg(doc, options = {}) {
   const body = [];
   /** @type {string[]} gradient definitions, gathered while rendering */
   const defs = [];
+  /** @type {Map<unknown, string>} encoded rasters, one data URI per bitmap */
+  const rasters = new Map();
 
   const pages = opts.pageIndex
     ? doc.pages.filter((p) => p.index === opts.pageIndex)
@@ -74,7 +85,7 @@ export function documentToSvg(doc, options = {}) {
   if (opts.includeMasterPage && doc.masterPage) {
     body.push('    <g id="master-page" data-spread="master">');
     for (const layer of doc.masterPage.layers) {
-      for (const object of layer.objects) renderObject(object, opts, body, defs);
+      for (const object of layer.objects) renderObject(object, opts, body, defs, rasters);
     }
     body.push('    </g>');
   }
@@ -83,7 +94,7 @@ export function documentToSvg(doc, options = {}) {
     body.push(`    <g id="page-${page.index}" data-page="${page.index}">`);
     for (const layer of page.layers) {
       body.push(`      <g class="layer" data-layer="${escapeXml(layer.name ?? '')}">`);
-      for (const object of layer.objects) renderObject(object, opts, body, defs);
+      for (const object of layer.objects) renderObject(object, opts, body, defs, rasters);
       body.push('      </g>');
     }
     body.push('    </g>');
@@ -110,17 +121,24 @@ export function documentToSvg(doc, options = {}) {
  * @param {import('../model/document.js').CdrObject} object
  * @param {SvgOptions} options
  * @param {string[]} out
+ * @param {string[]} defs
+ * @param {Map<unknown, string>} rasters
  */
-function renderObject(object, options, out, defs) {
+function renderObject(object, options, out, defs, rasters) {
   if (object.kind === 'group') {
     out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
-    for (const child of object.children) renderObject(child, options, out, defs);
+    for (const child of object.children) renderObject(child, options, out, defs, rasters);
     out.push('        </g>');
     return;
   }
 
   if (object.text) {
     renderText(object, options, out);
+    return;
+  }
+
+  if (object.bitmap && options.bitmaps) {
+    renderBitmap(object, options, out, rasters);
     return;
   }
 
@@ -229,6 +247,38 @@ function pathData(commands, closed) {
   }
   if (closed) parts.push('Z');
   return parts.join(' ');
+}
+
+/**
+ * Emit a raster object as `<image>` with an inline PNG.
+ *
+ * The bitmap fills the object's page-space box (`bbox`), which is what Corel's
+ * own preview shows; a rotation stored in the object matrix is not applied to
+ * the raster yet. The group flips Y locally, because the whole page is Y-up
+ * while image rows run downwards.
+ *
+ * @param {import('../model/document.js').CdrObject} object
+ * @param {SvgOptions} options
+ * @param {string[]} out
+ * @param {Map<unknown, string>} rasters
+ */
+function renderBitmap(object, options, out, rasters) {
+  const box = object.bbox;
+  const bitmap = object.bitmap;
+  if (!box || !bitmap) return;
+  const maxPx = options.maxBitmapPx ?? 512;
+  let href = rasters.get(bitmap);
+  if (!href) {
+    const thumb = bitmapThumbnail(bitmap, maxPx);
+    const png = encodePng({ width: thumb.width, height: thumb.height, pixels: thumb.pixels });
+    href = `data:image/png;base64,${base64Encode(png)}`;
+    rasters.set(bitmap, href);
+  }
+  out.push(
+    `        <g data-id="${object.id}" transform="translate(${fmt(box.x, 4)} ${fmt(box.y + box.height, 4)}) scale(1 -1)">`,
+    `          <image width="${fmt(box.width, 4)}" height="${fmt(box.height, 4)}" preserveAspectRatio="none" href="${href}"/>`,
+    '        </g>',
+  );
 }
 
 /**

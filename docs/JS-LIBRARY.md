@@ -118,6 +118,7 @@ for (const object of doc.objects()) {
   object.geometry;     // local path/rect/ellipse geometry
   object.fill;         // CMYK/RGB or null  (solid fill, or the ramp start)
   object.fillGradient; // { angle, from, to } for a fountain fill, else null
+  object.bitmap;       // CdrBitmap for a raster object, else null
   object.stroke;       // { color, widthPt, widthMm } or null
   object.text;         // { content, fontFamily, fontSizePt, … }
   object.children;     // nested objects of a group
@@ -164,7 +165,8 @@ dependencies — files are larger than usual but pixel-exact.
 
 ```js
 doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
-           background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2 });
+           background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2,
+           bitmaps: true, maxBitmapPx: 512 });
 documentToJson(doc);        // pretty JSON string / object
 ```
 
@@ -173,7 +175,8 @@ transforms and text placement, but it is not a round-trip format. A fountain
 fill (`fill.type == "2"`) is written as `<linearGradient gradientUnits=
 "userSpaceOnUse">` inside `<defs>`, one per object, with the ramp axis being the
 projection of the object's local box onto the stored angle; radial fountains are
-not decoded yet.
+not decoded yet. Raster objects become `<image>` with a box-filtered PNG
+thumbnail inline, so the preview is self-contained.
 
 ---
 
@@ -257,7 +260,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 376 tests, ~10 s
+npm test              # 380 tests, ~12 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -269,8 +272,8 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/format.test.js` | 23 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation) |
 | `test/model.test.js` | 12 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
-| `test/svg.test.js` | 12 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>` |
-| `test/bitmap.test.js` | 11 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, PNG/PPM round-trip, stored DEFLATE |
+| `test/svg.test.js` | 13 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>` |
+| `test/bitmap.test.js` | 14 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |

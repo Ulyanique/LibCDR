@@ -251,10 +251,13 @@ export {
   bitmapToRgb,
   bitmapToPng,
   bitmapToPpm,
+  bitmapThumbnail,
+  detectColorSpace,
   BITMAPS_SIGNATURE,
   BITMAP_RECORD_HEADER,
 } from './bitmap/bitmaps.js';
 export { encodePng, zlibStore } from './bitmap/png.js';
+export { base64Encode } from './bitmap/base64.js';
 
 // Exporters
 export { documentToSvg } from './export/svg.js';

@@ -51,6 +51,7 @@
  */
 
 import { BinaryError } from '../errors.js';
+import { cmykToRgb } from '../payload/common.js';
 import { u32 } from '../binary/reader.js';
 import { encodePng } from './png.js';
 
@@ -71,6 +72,9 @@ const RECORD_MAGIC = 'RI';
  * @property {number} width
  * @property {number} height
  * @property {number} bitsPerPixel
+ * @property {'bgr'|'bgra'|'cmyk'} colorSpace channel order of `pixels`;
+ *   32 bpp is CMYK when the document is CMYK (the fourth byte is K) and BGRA
+ *   otherwise — decided by {@link detectColorSpace}
  * @property {number} stride bytes per row (padded)
  * @property {number} pixelBytes stride × height
  * @property {number} compression 1 = uncompressed
@@ -78,7 +82,7 @@ const RECORD_MAGIC = 'RI';
  * @property {number} imageCount
  * @property {number} resolutionX
  * @property {number} resolutionY
- * @property {Uint8Array} pixels raw BGR24 rows (padding included)
+ * @property {Uint8Array} pixels raw rows in `colorSpace` order (padding included)
  * @property {boolean} hasRowPadding true when `stride !== width × 3`
  */
 
@@ -155,6 +159,7 @@ export function parseBitmaps(bytes) {
       break;
     }
 
+    const pixels = bytes.subarray(pixelStart, pixelStart + pixelBytes);
     bitmaps.push({
       index: bitmaps.length,
       offset: at,
@@ -162,6 +167,7 @@ export function parseBitmaps(bytes) {
       width,
       height,
       bitsPerPixel,
+      colorSpace: detectColorSpace(bitsPerPixel, stride, width, height, pixels),
       stride,
       pixelBytes,
       compression,
@@ -169,7 +175,7 @@ export function parseBitmaps(bytes) {
       imageCount,
       resolutionX,
       resolutionY,
-      pixels: bytes.subarray(pixelStart, pixelStart + pixelBytes),
+      pixels,
       hasRowPadding: stride !== Math.ceil((width * bitsPerPixel) / 8),
     });
 
@@ -189,7 +195,51 @@ export function parseBitmaps(bytes) {
 }
 
 /**
- * Unpack a bitmap into tightly packed RGB (BGR input → RGB output).
+ * Decide what the four bytes of a 32-bpp pixel mean.
+ *
+ * Corel keeps a raster in the document's colour space, and a 32-bpp CMYK image
+ * spends the fourth byte on K, while a BGRA image spends it on alpha (usually
+ * 255). The corpus has both: `test.cdr`'s plate is CMYK (K = 0 everywhere) and
+ * the 24-bpp samples are plain BGR. Sampling the fourth byte is enough to tell
+ * the two apart, and 24-bpp records need no guess at all.
+ *
+ * @param {number} bitsPerPixel
+ * @param {number} stride
+ * @param {number} width
+ * @param {number} height
+ * @param {Uint8Array} pixels
+ * @returns {'bgr'|'bgra'|'cmyk'}
+ */
+export function detectColorSpace(bitsPerPixel, stride, width, height, pixels) {
+  if (bitsPerPixel <= 24) return 'bgr';
+  if (bitsPerPixel !== 32) return 'bgr';
+  const total = width * height;
+  if (total === 0) return 'bgra';
+  const step = Math.max(1, Math.floor(total / 4096));
+  let samples = 0;
+  let lowK = 0;
+  let opaque = 0;
+  for (let pixel = 0; pixel < total; pixel += step) {
+    const row = Math.floor(pixel / width);
+    const column = pixel % width;
+    const at = row * stride + column * 4;
+    if (at + 3 >= pixels.length) break;
+    const fourth = pixels[at + 3];
+    samples += 1;
+    if (fourth < 32) lowK += 1;
+    if (fourth > 240) opaque += 1;
+  }
+  if (samples === 0) return 'bgra';
+  // Alpha is opaque or wildly varying; K is small for the vast majority of
+  // artwork. Requiring nine out of ten samples keeps a dark alpha channel from
+  // being mistaken for ink.
+  if (lowK / samples >= 0.9) return 'cmyk';
+  if (opaque / samples >= 0.9) return 'bgra';
+  return 'bgra';
+}
+
+/**
+ * Unpack a bitmap into tightly packed RGB.
  *
  * @param {CdrBitmap} bitmap
  * @param {{flipY?: boolean}} [options] CDR rows are bottom-up; SVG/PNG are top-down
@@ -198,6 +248,7 @@ export function parseBitmaps(bytes) {
 export function bitmapToRgb(bitmap, options = {}) {
   const flipY = options.flipY ?? true;
   const bytesPerPixel = bitmap.bitsPerPixel / 8;
+  const colorSpace = bitmap.colorSpace ?? 'bgr';
   const out = new Uint8Array(bitmap.width * bitmap.height * 3);
   for (let y = 0; y < bitmap.height; y += 1) {
     const sourceRow = flipY ? bitmap.height - 1 - y : y;
@@ -205,14 +256,80 @@ export function bitmapToRgb(bitmap, options = {}) {
     let target = y * bitmap.width * 3;
     for (let x = 0; x < bitmap.width; x += 1) {
       const at = source + x * bytesPerPixel;
-      // CDR stores BGR; PNG/SVG expect RGB.
-      out[target] = bitmap.pixels[at + 2];
-      out[target + 1] = bitmap.pixels[at + 1];
-      out[target + 2] = bitmap.pixels[at];
+      if (colorSpace === 'cmyk') {
+        // Pixels come for free as C, M, Y, K — the order Corel writes.
+        const rgb = cmykToRgb({
+          space: 'cmyk',
+          c: bitmap.pixels[at],
+          m: bitmap.pixels[at + 1],
+          y: bitmap.pixels[at + 2],
+          k: bitmap.pixels[at + 3],
+        });
+        out[target] = rgb.r;
+        out[target + 1] = rgb.g;
+        out[target + 2] = rgb.b;
+      } else {
+        // CDR stores BGR (and BGRA when 32 bpp); PNG/SVG expect RGB.
+        out[target] = bitmap.pixels[at + 2];
+        out[target + 1] = bitmap.pixels[at + 1];
+        out[target + 2] = bitmap.pixels[at];
+      }
       target += 3;
     }
   }
   return out;
+}
+
+/**
+ * Downsample a bitmap to at most `maxSize` pixels on its long edge and convert
+ * it to top-down RGB.
+ *
+ * A preview SVG carries the raster inline as a `data:` URI, and the PNG encoder
+ * has no compressor (stored DEFLATE), so a full-resolution 2097 × 1107 plate
+ * would cost ~9 MB of text. A box filter is enough for a thumbnail and keeps
+ * the average colour of every pixel exact.
+ *
+ * @param {CdrBitmap} bitmap
+ * @param {number} [maxSize]
+ * @returns {{width: number, height: number, pixels: Uint8Array}}
+ */
+export function bitmapThumbnail(bitmap, maxSize = 512) {
+  if (!(maxSize > 0)) throw new RangeError(`invalid thumbnail size ${maxSize}`);
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+  if (scale >= 1) {
+    return { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgb(bitmap) };
+  }
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const source = bitmapToRgb(bitmap);
+  const out = new Uint8Array(width * height * 3);
+  const xRatio = bitmap.width / width;
+  const yRatio = bitmap.height / height;
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.floor(y * yRatio);
+    const y1 = Math.max(y0 + 1, Math.min(bitmap.height, Math.round((y + 1) * yRatio)));
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.floor(x * xRatio);
+      const x1 = Math.max(x0 + 1, Math.min(bitmap.width, Math.round((x + 1) * xRatio)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let sy = y0; sy < y1; sy += 1) {
+        for (let sx = x0; sx < x1; sx += 1) {
+          const at = (sy * bitmap.width + sx) * 3;
+          r += source[at];
+          g += source[at + 1];
+          b += source[at + 2];
+        }
+      }
+      const count = (y1 - y0) * (x1 - x0);
+      const target = (y * width + x) * 3;
+      out[target] = Math.round(r / count);
+      out[target + 1] = Math.round(g / count);
+      out[target + 2] = Math.round(b / count);
+    }
+  }
+  return { width, height, pixels: out };
 }
 
 /**

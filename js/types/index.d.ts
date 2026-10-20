@@ -722,6 +722,8 @@ export interface CdrBitmap {
   width: number;
   height: number;
   bitsPerPixel: number;
+  /** Channel order of `pixels`; 32 bpp is CMYK for a CMYK document, BGRA otherwise. */
+  colorSpace: 'bgr' | 'bgra' | 'cmyk';
   /** Bytes per row, padded to a 4-byte boundary. */
   stride: number;
   pixelBytes: number;
@@ -730,7 +732,7 @@ export interface CdrBitmap {
   imageCount: number;
   resolutionX: number;
   resolutionY: number;
-  /** Raw BGR24 rows, padding included. */
+  /** Raw rows in `colorSpace` order, padding included. */
   pixels: Uint8Array;
   hasRowPadding: boolean;
 }
@@ -748,6 +750,20 @@ export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
 export declare function bitmapToRgb(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
 export declare function bitmapToPng(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
 export declare function bitmapToPpm(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
+/** Box-filter downscale to `maxSize` px on the long edge, top-down RGB. */
+export declare function bitmapThumbnail(
+  bitmap: CdrBitmap,
+  maxSize?: number,
+): { width: number; height: number; pixels: Uint8Array };
+export declare function detectColorSpace(
+  bitsPerPixel: number,
+  stride: number,
+  width: number,
+  height: number,
+  pixels: Uint8Array,
+): 'bgr' | 'bgra' | 'cmyk';
+/** Base64 that works in Node and in the browser (no Buffer/btoa). */
+export declare function base64Encode(bytes: Uint8Array): string;
 
 /** PNG encoder (8-bit RGB/RGBA, stored-DEFLATE IDAT). */
 export declare function encodePng(image: {
@@ -807,6 +823,10 @@ export declare class CdrObject {
   transform: (TransformProperties & { matrix: AffineMatrix | null }) | null;
   geometry: LodaGeometry | null;
   fill: CmykColor | RgbColor | null;
+  /** Two-stop fountain fill (`fill.type == "2"`), rendered as a linear gradient. */
+  fillGradient: FountainFill | null;
+  /** Raster an object of `loda` type code 5 paints. */
+  bitmap: CdrBitmap | null;
   stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null } | null;
   text: {
     content: string;
@@ -875,6 +895,10 @@ export interface SvgOptions {
   origin?: 'center' | 'bottom-left';
   background?: string;
   title?: string;
+  /** Embed raster objects as `<image>` with an inline PNG (default true). */
+  bitmaps?: boolean;
+  /** Longest edge of an embedded raster in pixels (default 512). */
+  maxBitmapPx?: number;
 }
 
 export interface CdrDocumentOptions extends CdrArchiveOptions {

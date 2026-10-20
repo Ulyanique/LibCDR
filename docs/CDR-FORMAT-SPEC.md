@@ -355,7 +355,10 @@ Verified invariants (five samples, 9 MB of pixels in total):
 | `btm04` | 256 × 256 | 768 | 196 608 |
 | `btm05` | 2000 × 1500 | 6000 | 9 000 000 |
 
-* Colour order is **BGR**; a solid red sample stores `00 00 FF`.
+* Colour order is **BGR** on 24-bpp records; a solid red sample stores
+  `00 00 FF`. 32-bpp records exist too: `test.cdr` holds a 2097 × 1107 plate
+  whose bytes are **CMYK** (`C M Y K`, K = 0 across the image), which is why
+  32-bpp is classified by sampling the fourth byte (see below).
 * Rows are stored **bottom-up**: the checker sample's stored first row starts
   black while Corel's own `previews/page1.png` has a white top-left pixel.
 * Row padding is **not zeroed** (`btm01` carries the ASCII run `YOrwea06c2` in
@@ -365,12 +368,22 @@ Verified invariants (five samples, 9 MB of pixels in total):
 Placement of a bitmap on the page is **not** stored in the record: the object's
 `bbox` / `obbx` (1/10 000 mm quads) and its `trfd` matrix position the raster,
 while the record only says how many pixels exist. The `loda` tail of a bitmap
-object repeats the pixel size as a `u32` pair (`2000, 1500` on `btm05`), so a
-writer must keep that copy in sync with the record.
+object repeats the pixel size as a `u32` pair (`2000, 1500` on `btm05`,
+`2097, 1107` at offset 36 of the geometry argument in `test.cdr`), so a writer
+must keep that copy in sync with the record.
 
-Still unverified (no corpus sample, so the library follows the DIB conventions
-above and labels the paths as such): 32-bpp records (read as BGRA with the alpha
-byte dropped), compressed records (`compression != 1`), and streams that hold
+That pixel-size pair is also what links an object to its raster: a `loda` blob
+with type code 5 gets `object.bitmap` set to the record whose dimensions match
+(with a single record the answer is immediate).
+
+32-bpp records carry four channels but no explicit colour-space flag: Corel
+stores the raster in the document's colour space, so a CMYK document keeps K in
+the fourth byte while an RGB document puts alpha there (and 24-bpp is always
+BGR). `detectColorSpace()` samples the fourth byte — under 32 on nine pixels out
+of ten means ink, above 240 means opaque alpha — and the object model exposes the
+verdict as `bitmap.colorSpace`.
+
+Still unverified: compressed records (`compression != 1`) and streams that hold
 more than one record. The record walk is driven by the `'RI'` marker rather than
 `bitmapCount`, and a count mismatch is reported as a warning instead of an
 error — one Corel file per bitmap is the only layout the corpus proves.
@@ -692,6 +705,9 @@ Verified by rendering the corpus and comparing against Corel's own
 * Text is counter-flipped (`scale(1 -1)`) and sized in millimetres
   (12 pt → 4.2333 mm).
 * Colours come from the normalised CMYK (naive device conversion, no ICC).
+* A bitmap object is drawn as `<image>` inside a locally Y-flipped group, filling
+  its page box; the PNG is a 512-px box-filtered thumbnail embedded as a
+  `data:` URI (`{ bitmaps: false }` turns the raster off, `maxBitmapPx` sizes it).
 * A fountain fill becomes `<linearGradient id="grad-<id>" gradientUnits=
   "userSpaceOnUse">` in `<defs>`: the ramp axis is the projection of the
   object's **local** box onto the direction of `angle`, so the object matrix
@@ -707,14 +723,14 @@ Verified by rendering the corpus and comparing against Corel's own
 | X7 body lowering | blocked | zeroed container sizes in the inflated stream; needs a `cmpr` block-table decoder |
 | `cmpr` semantics | unknown | two block tables, `CPng` frames, flags `0x00040001` |
 | `mcfg` / `pref` / `ptrt` | hypothesis | config blocks, first words only |
-| `Bitmaps.dat` beyond 24-bit BGR | likely | 32 bpp / multi-record streams exist in the wild; only 24-bit, single-record samples are in the corpus |
+| `Bitmaps.dat` colour spaces | verified | 24 bpp is BGR, 32 bpp is CMYK when the fourth byte is ink and BGRA otherwise (`detectColorSpace`); compressed and multi-record streams stay unverified |
 | `styles/document.cdss` | unknown | Corel style sheet, probably XML-ish |
 | Layer ordering | likely | `usdn` order; layer z-order inside `gobj` not fully verified |
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
 | ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
 | Effects / blends / lenses | unknown | not present in the corpus |
 | Fountain fill | verified | `fill.type` `"2"` = two-stop linear gradient (§8.2); read as `object.fillGradient`, written as `<linearGradient>` (CDR → SVG) and as the JSON block (SVG → CDR). Radial/conical fountains are not observed in the corpus and stay flat |
-| Bitmap objects (`typeCode` 5) | unknown | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, an `ftil` chunk and `content/data/Bitmaps.dat`. Geometry and sprite linkage are not decoded, so the plate renders as its empty bounding box |
+| Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument, and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
 | Polygon objects (`typeCode` 20) | unknown | `test.cdr` object 12 (the orange triangle) carries type code 20 with arg `0x2af8` (polygon transform) and arg `0x1e` geometry; the point list is not decoded yet, so the triangle renders as its bounding box |
 | Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
