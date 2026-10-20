@@ -463,7 +463,7 @@ export function parseSvg(text, options = {}) {
   const flatPaints = paintServers - gradientCounts.carried - gradientCounts.trimmed;
   if (flatPaints > 0) {
     warnings.push(
-      `радиальный градиент/узор (${flatPaints}) заменён одним цветом: средний цвет, фонтан по окружности шаблон не хранит`,
+      `радиальный градиент/узор/градиентная обводка (${flatPaints}) заменены одним цветом — средним цветом градиента: шаблон хранит только линейную заливку`,
     );
   }
   if (transparent > 0) {

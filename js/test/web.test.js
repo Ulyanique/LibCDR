@@ -365,7 +365,8 @@ test('web: parseSvg() reports paint it cannot carry', () => {
   // Definitions are a library, not artwork: they never show up as "skipped".
   assert.deepEqual(parsed.skipped, {});
   assert.equal(parsed.shapes.length, 2);
-  assert.match(parsed.warnings.join(' '), /градиент\/узор \(1\)/);
+  // A one-stop gradient has no ramp direction, so it stays flat.
+  assert.match(parsed.warnings.join(' '), /радиальный градиент\/узор\/градиентная обводка \(1\)/);
   assert.match(parsed.warnings.join(' '), /прозрачность \(1\)/);
 });
 
@@ -462,7 +463,7 @@ test('web: parseSvg() keeps linear gradients and flattens the rest', () => {
   // A gradient stroke cannot be a fountain fill in the template.
   assert.deepEqual(second.stroke, [128, 128, 128]);
   assert.match(parsed.warnings.join(' '), /фонтанная заливка \(1\)/);
-  assert.match(parsed.warnings.join(' '), /радиальный градиент\/узор \(1\)/);
+  assert.match(parsed.warnings.join(' '), /радиальный градиент\/узор\/градиентная обводка \(1\)/);
 });
 
 test('web: parseSvg() takes the gradient angle from the ramp, not from the box', () => {
