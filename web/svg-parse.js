@@ -110,6 +110,11 @@ export function parseSvg(text, options = {}) {
   const tokens = tokenize(text);
   if (tokens.length === 0) throw new Error('в файле нет элементов SVG');
 
+  // Editors (Illustrator, Inkscape, Figma) rarely write presentation
+  // attributes; they ship a `<style>` block with `.cls-1 { fill: … }`. Without
+  // it every such shape would come out black and unfilled.
+  const cssRules = parseStylesheet(text);
+
   const root = tokens.find((token) => token.name === 'svg');
   if (!root) throw new Error('не найден корневой элемент <svg>');
 
@@ -147,6 +152,7 @@ export function parseSvg(text, options = {}) {
   let skewWarned = false;
   let transparent = 0;
   let paintServers = 0;
+  let hidden = 0;
 
   let defsDepth = 0;
 
@@ -168,7 +174,16 @@ export function parseSvg(text, options = {}) {
     const parentMatrix = parent ? parent.matrix : identity;
     const parentStyle = parent ? parent.style : {};
     const matrix = multiply(parentMatrix, parseTransform(token.attrs.transform));
-    const style = { ...parentStyle, ...collectStyle(token.attrs) };
+    const style = {
+      ...parentStyle,
+      ...cssStyleFor(cssRules, token),
+      ...collectStyle(token.attrs),
+    };
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      hidden += 1;
+      if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
+      continue;
+    }
 
     if (token.name === 'g' || token.name === 'svg') {
       if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
@@ -181,7 +196,13 @@ export function parseSvg(text, options = {}) {
       }
       continue;
     }
-    if (token.name === 'title' || token.name === 'desc' || token.name === 'metadata') {
+    if (
+      token.name === 'title' ||
+      token.name === 'desc' ||
+      token.name === 'metadata' ||
+      token.name === 'style' ||
+      token.name === 'script'
+    ) {
       if (!token.selfClosing) stack.push({ node: token, matrix, style, depth: 0 });
       continue;
     }
@@ -311,6 +332,11 @@ export function parseSvg(text, options = {}) {
       `${rotated} ${rotated === 1 ? 'элемент повёрнут' : 'элементов повёрнуты'}: поворот записан матрицей объекта`,
     );
   }
+  if (hidden > 0) {
+    warnings.push(
+      `скрытые элементы (${hidden}) пропущены: display:none / visibility:hidden не переносятся`,
+    );
+  }
   if (paintServers > 0) {
     warnings.push(
       `градиент/узор (${paintServers}) заменён плоским цветом: заливки-ссылки не переносятся`,
@@ -392,6 +418,94 @@ function parseAttributes(source) {
     attrs[match[1]] = match[3] ?? match[4] ?? '';
   }
   return attrs;
+}
+
+
+/**
+ * @typedef {object} CssRule
+ * @property {string} selector raw selector text, e.g. `.cls-1`
+ * @property {number} specificity
+ * @property {Record<string, string>} declarations
+ */
+
+/**
+ * Parse the `prop: value;` body of a CSS rule.
+ *
+ * @param {string} body
+ * @returns {Record<string, string>}
+ */
+function parseDeclarations(body) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const declaration of body.split(';')) {
+    const colon = declaration.indexOf(':');
+    if (colon < 0) continue;
+    const key = declaration.slice(0, colon).trim().toLowerCase();
+    const value = declaration.slice(colon + 1).trim();
+    if (key && value) out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Read the simple rules of every `<style>` block.
+ *
+ * Only flat selectors are supported (`tag`, `.class`, `#id`, `tag.class`),
+ * which is what the exporters emit; at-rules and descendant combinators are
+ * ignored rather than misapplied.
+ *
+ * @param {string} text
+ * @returns {CssRule[]}
+ */
+export function parseStylesheet(text) {
+  /** @type {CssRule[]} */
+  const rules = [];
+  const blocks = text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi);
+  for (const block of blocks) {
+    const css = block[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const declarations = parseDeclarations(rule[2]);
+      if (Object.keys(declarations).length === 0) continue;
+      for (const selector of rule[1].split(',')) {
+        const clean = selector.trim();
+        if (!clean || /[\s>+~*\[]/.test(clean)) continue; // combinators, universal, attributes
+        const specificity =
+          (clean.includes('#') ? 100 : 0) + (clean.includes('.') ? 10 : 0) + (clean.includes('#') || clean.includes('.') ? 0 : 1);
+        rules.push({ selector: clean, specificity, declarations });
+      }
+    }
+  }
+  return rules;
+}
+
+/**
+ * Declarations of every rule that matches an element, lowest priority first.
+ *
+ * @param {CssRule[]} rules
+ * @param {Token} token
+ * @returns {Record<string, string>}
+ */
+export function cssStyleFor(rules, token) {
+  if (rules.length === 0) return {};
+  const classes = new Set((token.attrs.class ?? '').split(/\s+/).filter(Boolean));
+  const id = token.attrs.id ?? '';
+  /** @type {{specificity: number, declarations: Record<string, string>, order: number}[]} */
+  const matches = [];
+  rules.forEach((rule, order) => {
+    const selector = rule.selector;
+    const tag = /^[a-zA-Z]/.test(selector) ? /^[a-zA-Z][\w-]*/.exec(selector)[0] : '';
+    const ruleClass = [...selector.matchAll(/\.([\w-]+)/g)].map((match) => match[1]);
+    const ruleId = [...selector.matchAll(/#([\w-]+)/g)].map((match) => match[1]);
+    if (tag && tag !== token.name) return;
+    if (ruleClass.some((name) => !classes.has(name))) return;
+    if (ruleId.some((name) => name !== id)) return;
+    matches.push({ specificity: rule.specificity, declarations: rule.declarations, order });
+  });
+  matches.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+  /** @type {Record<string, string>} */
+  const style = {};
+  for (const match of matches) Object.assign(style, match.declarations);
+  return style;
 }
 
 /**
@@ -847,7 +961,7 @@ function readGeometry(token) {
 function collectStyle(attrs) {
   /** @type {Record<string, string>} */
   const style = {};
-  for (const key of ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'opacity']) {
+  for (const key of ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'opacity', 'display', 'visibility']) {
     if (attrs[key] !== undefined) style[key] = String(attrs[key]).trim();
   }
   if (attrs.style) {

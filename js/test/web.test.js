@@ -333,6 +333,27 @@ test('web: parseSvg() scales stroke-width with the element transform', () => {
   assert.ok(Math.abs(scaled.strokeWidthMm / plain.strokeWidthMm - 2) < 0.01, 'follows scale()');
 });
 
+test('web: parseSvg() applies <style> classes like an exporter writes them', () => {
+  const parsed = parseSvg(
+    `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
+      <style>.cls-1{fill:#c00;stroke:#00c;stroke-width:2}.hidden{display:none}
+             #named{fill:none;stroke:#0a0}rect.wide{fill:#0c0}</style>
+      <rect class="cls-1 wide" x="10" y="10" width="30" height="30"/>
+      <rect class="hidden" x="50" y="10" width="30" height="30"/>
+      <ellipse id="named" cx="60" cy="70" rx="20" ry="10"/>
+    </svg>`,
+  );
+  assert.equal(parsed.shapes.length, 2, 'the hidden rect is dropped');
+  const [rect, ellipse] = parsed.shapes;
+  // `rect.wide` (specificity 11) beats `.cls-1` (10).
+  assert.deepEqual(rect.fill, [0, 204, 0]);
+  assert.deepEqual(rect.stroke, [0, 0, 204]);
+  assert.ok(rect.strokeWidthMm > 0);
+  assert.equal(ellipse.fill, null);
+  assert.deepEqual(ellipse.stroke, [0, 170, 0]);
+  assert.match(parsed.warnings.join(' '), /скрытые элементы \(1\)/);
+});
+
 test('web: parseSvg() reports paint it cannot carry', () => {
   const parsed = parseSvg(
     `<svg width="100mm" height="100mm" viewBox="0 0 100 100">
