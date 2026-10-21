@@ -799,13 +799,20 @@ export interface BitmapsFile {
 }
 
 export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
-export declare function bitmapToRgb(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
-export declare function bitmapToPng(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
+export declare function bitmapToRgb(
+  bitmap: CdrBitmap,
+  options?: { flipY?: boolean; inkTargets?: InkTargets },
+): Uint8Array;
+export declare function bitmapToPng(
+  bitmap: CdrBitmap,
+  options?: { flipY?: boolean; inkTargets?: InkTargets },
+): Uint8Array;
 export declare function bitmapToPpm(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
 /** Box-filter downscale to `maxSize` px on the long edge, top-down RGB. */
 export declare function bitmapThumbnail(
   bitmap: CdrBitmap,
   maxSize?: number,
+  inkTargets?: InkTargets,
 ): { width: number; height: number; pixels: Uint8Array };
 export declare function detectColorSpace(
   bitsPerPixel: number,

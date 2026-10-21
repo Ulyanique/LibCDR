@@ -351,7 +351,7 @@ function renderBitmap(object, options, out, rasters) {
   const maxPx = options.maxBitmapPx ?? 512;
   let href = rasters.get(bitmap);
   if (!href) {
-    const thumb = bitmapThumbnail(bitmap, maxPx);
+    const thumb = bitmapThumbnail(bitmap, maxPx, options.inkTargets);
     const png = encodePng({ width: thumb.width, height: thumb.height, pixels: thumb.pixels });
     href = `data:image/png;base64,${base64Encode(png)}`;
     rasters.set(bitmap, href);

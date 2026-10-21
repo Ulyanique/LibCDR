@@ -5,7 +5,7 @@
  * DOM, drag & drop and downloads around them.
  */
 
-import { bitmapToPng } from '../js/src/index.js';
+import { bitmapToPng, inkTargetsFor } from '../js/src/index.js';
 import {
   openDocument,
   describe,
@@ -407,7 +407,8 @@ function renderRasters(doc) {
     const card = document.createElement('div');
     card.className = 'raster';
 
-    const preview = bitmapPreview(bitmap, 160);
+    // Same press as the vector page: a CMYK raster is ink.
+    const preview = bitmapPreview(bitmap, 160, inkTargetsFor(doc.metadata?.colorProfile?.cmyk));
     const image = document.createElement('img');
     image.src = pngUrl(preview.png);
     image.alt = `Растр ${bitmap.width}×${bitmap.height}`;

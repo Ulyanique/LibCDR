@@ -122,10 +122,12 @@ export function chunkTree(doc, options = {}) {
  *
  * @param {import('../js/src/bitmap/bitmaps.js').CdrBitmap} bitmap
  * @param {number} [maxSize] longest edge in pixels
+ * @param {typeof import('../js/src/payload/common.js').INK_TARGETS} [inkTargets] press
+ *   for a CMYK raster, i.e. the document's own profile
  * @returns {{width: number, height: number, png: Uint8Array, scale: number}}
  */
-export function bitmapPreview(bitmap, maxSize = 640) {
-  const rgb = bitmapToRgb(bitmap);
+export function bitmapPreview(bitmap, maxSize = 640, inkTargets) {
+  const rgb = bitmapToRgb(bitmap, { inkTargets });
   const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));

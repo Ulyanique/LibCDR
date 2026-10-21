@@ -241,8 +241,14 @@ export function detectColorSpace(bitsPerPixel, stride, width, height, pixels) {
 /**
  * Unpack a bitmap into tightly packed RGB.
  *
+ * A CMYK raster is a printing plate, not a picture: its pixels are ink, so they
+ * go through the same press model as vector fills ({@link cmykToRgb}) — and
+ * through the *document's* press, because `test.cdr`'s plate and an ISO Coated
+ * document's plate would otherwise render identically.
+ *
  * @param {CdrBitmap} bitmap
- * @param {{flipY?: boolean}} [options] CDR rows are bottom-up; SVG/PNG are top-down
+ * @param {{flipY?: boolean, inkTargets?: typeof import('../payload/common.js').INK_TARGETS}} [options]
+ *   CDR rows are bottom-up (SVG/PNG are top-down); `inkTargets` defaults to SWOP
  * @returns {Uint8Array}
  */
 export function bitmapToRgb(bitmap, options = {}) {
@@ -258,13 +264,16 @@ export function bitmapToRgb(bitmap, options = {}) {
       const at = source + x * bytesPerPixel;
       if (colorSpace === 'cmyk') {
         // Pixels come for free as C, M, Y, K — the order Corel writes.
-        const rgb = cmykToRgb({
-          space: 'cmyk',
-          c: bitmap.pixels[at],
-          m: bitmap.pixels[at + 1],
-          y: bitmap.pixels[at + 2],
-          k: bitmap.pixels[at + 3],
-        });
+        const rgb = cmykToRgb(
+          {
+            space: 'cmyk',
+            c: bitmap.pixels[at],
+            m: bitmap.pixels[at + 1],
+            y: bitmap.pixels[at + 2],
+            k: bitmap.pixels[at + 3],
+          },
+          options.inkTargets,
+        );
         out[target] = rgb.r;
         out[target + 1] = rgb.g;
         out[target + 2] = rgb.b;
@@ -291,17 +300,18 @@ export function bitmapToRgb(bitmap, options = {}) {
  *
  * @param {CdrBitmap} bitmap
  * @param {number} [maxSize]
+ * @param {typeof import('../payload/common.js').INK_TARGETS} [inkTargets] press for a CMYK raster
  * @returns {{width: number, height: number, pixels: Uint8Array}}
  */
-export function bitmapThumbnail(bitmap, maxSize = 512) {
+export function bitmapThumbnail(bitmap, maxSize = 512, inkTargets) {
   if (!(maxSize > 0)) throw new RangeError(`invalid thumbnail size ${maxSize}`);
   const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
   if (scale >= 1) {
-    return { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgb(bitmap) };
+    return { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgb(bitmap, { inkTargets }) };
   }
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  const source = bitmapToRgb(bitmap);
+  const source = bitmapToRgb(bitmap, { inkTargets });
   const out = new Uint8Array(width * height * 3);
   const xRatio = bitmap.width / width;
   const yRatio = bitmap.height / height;

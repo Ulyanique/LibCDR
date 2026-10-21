@@ -191,7 +191,10 @@ cmykToCss({ c: 255, m: 0, y: 0, k: 0 },
 `inkTargetsFor(name)` accepts the profile string or `null`/`undefined`
 (→ SWOP v2) and always returns the same frozen object per profile, so the
 tables can be compared by identity. `doc.toSVG()` picks the document's own
-profile automatically; pass `inkTargets` to override. Eight ink corners are
+profile automatically; pass `inkTargets` to override. CMYK rasters are ink too,
+so `bitmapToRgb(bitmap, { inkTargets })` / `bitmapThumbnail(bitmap, size,
+targets)` take the same table — otherwise a plate would be printed through a
+different press than the vector art around it. Eight ink corners are
 tabulated — white, C, M, Y, K and the overprints CM, CY, MY, CMY — because ink
 on paper mixes rather than subtracts. `docs/CDR-FORMAT-SPEC.md` §11.1 has the
 measurements and why the overprint corners are measured rather than fitted.
@@ -296,7 +299,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 404 tests, ~22 s
+npm test              # 405 tests, ~22 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -309,7 +312,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/model.test.js` | 16 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
 | `test/svg.test.js` | 14 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
-| `test/bitmap.test.js` | 15 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
+| `test/bitmap.test.js` | 16 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |

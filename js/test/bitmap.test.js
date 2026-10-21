@@ -26,6 +26,7 @@ import {
   base64Encode,
   detectColorSpace,
   cmykToRgb,
+  inkTargetsFor,
   encodePng,
   zlibStore,
   decodeBmp,
@@ -338,6 +339,40 @@ test('bitmap: 32-bpp CMYK records are told apart from BGRA', () => {
   assert.equal(detectColorSpace(32, 16, 2, 2, bgra), 'bgra');
   // ...and 24-bpp records never guess.
   assert.equal(detectColorSpace(24, 6, 2, 1, new Uint8Array(6)), 'bgr');
+});
+
+test('bitmap: a CMYK raster is printed through the document press', () => {
+  // A CMYK raster is ink, not a picture, so it goes through the same calibrated
+  // press as vector fills — and through the *document's* press. `test.cdr`'s
+  // plate is SWOP; the same cyan pixel under ISO Coated is 15 levels greener.
+  /** @type {import('../src/bitmap/bitmaps.js').CdrBitmap} */
+  const cyan = /** @type {any} */ ({
+    width: 1,
+    height: 1,
+    stride: 4,
+    bitsPerPixel: 32,
+    colorSpace: 'cmyk',
+    pixels: Uint8Array.from([255, 0, 0, 0]),
+  });
+  const swop = bitmapToRgb(cyan);
+  const iso = bitmapToRgb(cyan, { inkTargets: inkTargetsFor('ISO Coated v2 (ECI)') });
+  assert.deepEqual(Array.from(swop), [0, 175, 239]);
+  assert.deepEqual(Array.from(iso), [0, 160, 227]);
+
+  // The thumbnail path honours the same targets (thumbs are built from RGB).
+  const thumb = bitmapThumbnail(cyan, 32, inkTargetsFor('ISO Coated v2 (ECI)'));
+  assert.deepEqual(Array.from(thumb.pixels), [0, 160, 227]);
+
+  // A real plate keeps its SWOP rendering when no profile is given...
+  const doc = open('test');
+  const [plate] = doc.bitmaps();
+  const at = (5 * plate.width + 5) * 3;
+  const expected = cmykToRgb({ space: 'cmyk', c: 255, m: 0, y: 255, k: 0 });
+  assert.deepEqual(Array.from(bitmapToRgb(plate).subarray(at, at + 3)), [
+    expected.r,
+    expected.g,
+    expected.b,
+  ]);
 });
 
 test('bitmap: thumbnails keep the average colour and the aspect ratio', () => {
