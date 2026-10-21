@@ -423,7 +423,9 @@ no build step and no duplicated parser.
   When a page carries more than eight objects the list grows a filter
   (`matchesRow`: name, text content and kind, case-insensitive) so a drawing
   with hundreds of shapes can be searched by a word that is on the page.
-  Every row carries a swatch of the object's ink (a solid fill, a two-stop
+  A row with no name of its own is labelled by what it is (rectangle, ellipse,
+  path, raster, group) so the list never shows a bare size. Every row carries a
+  swatch of the object's ink (a solid fill, a two-stop
   preview for a fountain, a dashed outline for "no fill"), which turns the list
   into the layer panel a reader expects.
   The selected object also reports its ink — a swatch plus `C… M… Y… K…` read

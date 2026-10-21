@@ -235,6 +235,11 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
     'the text object is listed by its content',
   );
   assert.equal(byId(document, 'objects').hidden, false);
+  // Unnamed objects still get a readable label: CorelDRAW leaves the name of a
+  // hand-drawn shape empty, and a bare size would not say what it is.
+  const rowTexts = rows.map((row) => row.textContent ?? '');
+  assert.ok(rowTexts.some((text) => /Растр/.test(text)), 'the plate is called a raster');
+  assert.ok(!rowTexts.some((text) => /unknown/.test(text)), 'no raw kind leaks into the list');
   // Each row shows the object's ink as a swatch, so the list reads like a
   // layer panel: a colour for a fill, a dashed box for an outline only.
   const swatches = [...document.querySelectorAll('.object-swatch')];
@@ -333,6 +338,7 @@ test('ui: a click on the stage selects the object under the cursor', async () =>
   assert.equal(overlay.hidden, false);
   assert.equal(selection.hidden, false);
   assert.match(selection.textContent ?? '', /Объект \d+/);
+  assert.doesNotMatch(selection.textContent ?? '', /unknown/);
   assert.match(overlay.style.left, /%$/);
   assert.match(overlay.style.width, /%$/);
 

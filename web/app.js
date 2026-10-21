@@ -636,13 +636,30 @@ function showPageImage(url, alt, size, mmPerUnit, options = {}) {
   }
 }
 
-/** What an object kind is called in the list when it has no name of its own. */
-const KIND_LABEL = {
-  shape: 'Фигура',
-  text: 'Текст',
-  group: 'Группа',
-  unknown: 'Объект',
-};
+/**
+ * What a row is called when the document gives it no name of its own.
+ *
+ * CorelDRAW names most objects, but a shape drawn by hand usually arrives with
+ * an empty name — showing a bare size would leave the list unreadable.
+ *
+ * @param {ReturnType<typeof objectRows>[number]} row
+ * @returns {string}
+ */
+function rowLabel(row) {
+  if (row.group) return 'Группа';
+  if (row.text !== null) return 'Текст';
+  if (row.bitmap) return 'Растр';
+  switch (row.geometry) {
+    case 'rect':
+      return 'Прямоугольник';
+    case 'ellipse':
+      return 'Эллипс';
+    case 'path':
+      return 'Контур';
+    default:
+      return 'Объект';
+  }
+}
 
 /** Rebuild the object list for the page on the stage. */
 function renderObjects() {
@@ -698,7 +715,7 @@ function renderObjects() {
     }
     const name = document.createElement('span');
     name.className = 'object-name';
-    name.textContent = `${row.group ? '▾ ' : ''}${row.name}`;
+    name.textContent = row.name || rowLabel(row);
     const meta = document.createElement('span');
     meta.className = 'object-meta';
     if (row.text) {
@@ -798,7 +815,8 @@ function selectObject(id) {
   ui.selectionClear.hidden = false;
   ui.selectionClear.setAttribute('aria-pressed', 'true');
   ui.selection.hidden = false;
-  const bits = [`Объект ${object.id}`, object.name ?? object.kind];
+  const row = viewer.rowItems.find((entry) => entry.row.id === object.id)?.row;
+  const bits = [`Объект ${object.id}`, object.name || (row ? rowLabel(row) : 'объект')];
   if (object.text?.content) bits.push(`«${object.text.content.slice(0, 40)}»`);
   else bits.push(`${round(object.bbox.width)} × ${round(object.bbox.height)} мм`);
   ui.selection.textContent = bits.join(' · ');

@@ -37,6 +37,7 @@ export const MAX_SCALE = PX_PER_MM * 40;
  * @property {ViewerObject[]} [children]
  * @property {any} [geometry]
  * @property {{content?: string}|null} [text]
+ * @property {any} [bitmap]
  */
 
 /**
@@ -233,7 +234,7 @@ export { paintOrder };
  * @param {ViewerObject[]} objects
  * @param {number} [depth]
  * @returns {{id: number, name: string, kind: string, depth: number, group: boolean,
- *   box: Box|null, text: string|null, geometry: string|null}[]}
+ *   box: Box|null, text: string|null, geometry: string|null, bitmap: boolean}[]}
  */
 export function objectRows(objects, depth = 0) {
   /** @type {ReturnType<typeof objectRows>} */
@@ -249,6 +250,7 @@ export function objectRows(objects, depth = 0) {
       box: object.bbox ?? null,
       text: object.text?.content ?? null,
       geometry: object.geometry?.type ?? null,
+      bitmap: object.bitmap ? true : false,
     });
     if (children.length > 0) rows.push(...objectRows(children, depth + 1));
   }
@@ -263,7 +265,8 @@ export function objectRows(objects, depth = 0) {
  * content and (so "текст" finds text even when the content is empty) the kind.
  * Case and surrounding space are ignored; an empty query keeps everything.
  *
- * @param {ReturnType<typeof objectRows>[number]} row
+ * @param {{name: string, text: string|null, kind: string}} row only the fields
+ *   the filter reads, so any row-like object works
  * @param {string} query
  * @returns {boolean}
  */
