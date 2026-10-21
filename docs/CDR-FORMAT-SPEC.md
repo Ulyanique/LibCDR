@@ -427,7 +427,7 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `fild` | 8+ B | style resource: `u32 fillId`, then a **tag chain** (`u32 id, u32 length`) until `id == 1`, then `u16 fillType` and its body: solid = `01 0C 00 00 00` + colour block, fountain = a stop table (§7.1). Older records put a `2400` tag + GUID in front of the chain. An 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Verified |
 | `outl` | 237 / 293 B | style resource: same tag chain, then `u16 lineType, u16 caps, u16 join, i32 width, u16 stretch, [2], i32 angle, [46]`, colour block, `[16]`, dash table (§7.1) | Verified |
 | `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
-| `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124) | Likely |
+| `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124). In X7 the document carries a `LIST stlt` whose body is **not** chunk-structured: a sequence of object-style records — named styles (`CorelDefaultID_5008`, …), inheritance links (`childId, parentId`) and fill/outline references. Objects point into it with `loda` argument `0xc8`; the library checks membership there but does not decode the records yet | Likely |
 | `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes; a mixed string keeps ASCII one byte per character (see §8.4) | Verified |
 | `txtj` | var | `u32 header`, `u32 field` (81 on artistic text), UTF-16 code-unit table | Hypothesis |
 | `spnd` | immediate | text/style index | Hypothesis |
@@ -612,7 +612,8 @@ u32 total_size        // == payload length (Verified on 918 corpus blobs)
 u32 section_count     // N, number of sections
 u32 directory_offset  // 20 on every blob in the corpus
 u32 first_section     // offset of the first section body
-u32 type_code @ 16    // 1 = rectangle, 2 = ellipse, 3 = path, 4 = text
+u32 type_code @ 16    // 1 = rectangle, 2 = ellipse, 3 = path, 4 = text,
+                      // 5 = bitmap, 20 = polygon, 22 = guideline (Verified)
 u32 offsets[N + 1]    // section starts, the last entry == total_size
 …                     // unlisted block (style ids)
 section 0 … N-1       // the sections themselves
@@ -1040,6 +1041,7 @@ before §2.4/§2.5 they rendered as an empty page.
 | Effects / blends / lenses | unknown | not present in the corpus |
 | Fountain fill | verified | `fill.type` `"2"` = two-stop linear gradient (§8.2); read as `object.fillGradient`, written as `<linearGradient>` (CDR → SVG) and as the JSON block (SVG → CDR). Radial/conical fountains are not observed in the corpus and stay flat |
 | Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument, and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
+| Guides (`typeCode` 22) | verified | `tests2.cdr` (X7, 4 pages) has 40 objects with chunk type `0x16`, all on layers called `Guides`: hairlines `0.0004 × 45.72` mm at x = −105, −8, 91 and 191 mm, stroked `rgb(0,0,255)`, with an `outl` style reference and **no** geometry section. They are report-only: `kind: 'guide'`, counted in `diagnostics().guides`, never exported, and *not* counted as `unsupported` — a guide is understood, it just is not printed, which is what Corel's own thumbnail shows too |
 | Polygon objects (`typeCode` 20) | verified | `test.cdr` object 12 (the orange triangle) is chunk type `0x14`. `parsePolygon` reads the base point list at `0x1e` and `readPolygonTransform`'s `numAngles / nextPoint / rx / ry / cx / cy` at `0x2af8`, rotates the side `numAngles` times and lays the result into the object's local space; the exported triangle's ink box matches Corel's preview to within the 1 mm stroke width |
 | Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |

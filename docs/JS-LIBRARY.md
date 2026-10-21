@@ -123,13 +123,23 @@ tree, so the answer to "why is my page empty" is one click away in the UI.
 graph the viewer draws and reports `objects` / `drawable` / `unsupported`
 counts, a histogram of `loda` type codes, the objects that had to be salvaged
 from an unexpected place in the tree, and the chunk names that were never
-consumed — the shopping list for the next decoder. Master-page objects are
-counted separately, because Corel's guides and desktop are not content:
+consumed — the shopping list for the next decoder. It also reports how every
+appearance reference resolved (`styles.fill` / `styles.outline` /
+`styles.style`, each `{resolved, empty, unresolved, missing}`): an X7 object
+names a `fild`, an `outl` and an object style in the `stlt` table, and a
+reference that misses is an object we can draw but cannot paint. The `stlt`
+records themselves are not decoded yet, so a style reference counts as
+resolved when the id occurs in the table — the reference is accounted for,
+its effect is not. Guides are counted on their
+own line (`guides`): Corel keeps them as hairline objects of chunk type 22 on a
+`Guides` layer, they never print, and they must not inflate `unsupported`.
+Master-page objects are counted separately for the same reason:
 
 ```js
 const report = doc.diagnostics();
 // { pages: 1, layers: 5, objects: 6, drawable: 6, groups: 0,
-//   unsupported: 0, salvaged: 0, types: { '1': 3, '4': 1, '5': 1, '20': 1 },
+//   unsupported: 0, guides: 0, salvaged: 0,
+//   types: { '1': 3, '4': 1, '5': 1, '20': 1 },
 //   kinds: { shape: 4, bitmap: 1, text: 1 },
 //   master: { objects: 8, drawable: 0 },
 //   unknownChunks: [ { name: 'ftil', path: 'lgob/ftil', count: 14, size: 672 }, … ] }

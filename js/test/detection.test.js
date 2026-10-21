@@ -224,10 +224,12 @@ test('detection: the report says how every style reference resolved', () => {
   const report = open(name).diagnostics();
   assert.deepEqual(report.styles.fill, { resolved: 1, empty: 8, unresolved: 0, missing: [] });
   assert.deepEqual(report.styles.outline, { resolved: 9, empty: 0, unresolved: 0, missing: [] });
+  assert.deepEqual(report.styles.style, { resolved: 0, empty: 0, unresolved: 0, missing: [] });
   // A file whose objects carry their colour inline references no styles at all.
   assert.deepEqual(open('re02_rect.cdr').diagnostics().styles, {
     fill: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
     outline: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
+    style: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
   });
 });
 

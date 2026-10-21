@@ -405,6 +405,12 @@ async function loadCdr(file) {
     // in the viewer, and the count is what a bug report needs.
     ui.facts.append(fact('Без геометрии', String(unsupported), 'warn'));
   }
+  const guides = info.diagnostics?.guides ?? 0;
+  if (guides > 0) {
+    // Understood but not printed: saying so keeps them out of the "lost" tally
+    // without pretending they were drawn.
+    ui.facts.append(fact('Направляющие', String(guides)));
+  }
   const salvaged = info.diagnostics?.salvaged ?? 0;
   if (salvaged > 0) {
     ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
@@ -586,6 +592,7 @@ function diagnosticsBlock(doc) {
   row(
     'Объекты',
     `${report.objects} всего · ${report.drawable} с геометрией · ${report.unsupported} без неё` +
+      (report.guides > 0 ? ` · ${report.guides} направляющих (не печатаются)` : '') +
       (report.salvaged > 0 ? ` · ${report.salvaged} вне слоёв` : ''),
   );
   const kinds = Object.entries(report.kinds)

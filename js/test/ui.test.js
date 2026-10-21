@@ -445,7 +445,7 @@ test('ui: a file that draws nothing says so instead of showing a blank sheet', a
   const notice = byId(document, 'notice').textContent ?? '';
   assert.match(notice, /не найдено ни одного объекта/);
   assert.match(notice, /5 слоёв без содержимого/, 'the layers it did find are mentioned');
-  assert.match(notice, /чанки: flgs/, 'and so are the chunks nothing consumed');
+  assert.doesNotMatch(notice, /неразобранные чанки/, 'chunks that were decoded (flgs, spid) are not reported as lost');
   assert.equal(byId(document, 'objects').hidden, true, 'there is no object list to show');
   // The facts still describe the file, so it is clear it opened at all.
   assert.match(byId(document, 'facts').textContent ?? '', /Объекты\s*0/);

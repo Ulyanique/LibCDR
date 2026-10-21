@@ -62,9 +62,17 @@ import {
  * Raw `loda` chunk type codes (`CDRParser::readLoda` reads the fifth word).
  *
  * Only the kinds the library decodes are listed: a bitmap object carries code
- * 5, whose pixels come from `Bitmaps.dat` rather than from the blob, and a
- * polygon 20 (`0x14`), whose vertices are expanded from one side by
- * {@link parsePolygon}. Everything else arrives as `unknown` geometry.
+ * 5, whose pixels come from `Bitmaps.dat` rather than from the blob, a polygon
+ * 20 (`0x14`), whose vertices are expanded from one side by
+ * {@link parsePolygon}, and a guideline 22 (`0x16`). Everything else arrives as
+ * `unknown` geometry.
+ *
+ * A guide is a *drawing object* on Corel's part, not page furniture: `tests2.cdr`
+ * (X7) keeps forty vertical hairlines — one per page spread of four, at
+ * x = -105, -8, 91 and 191 mm, 45.72 mm tall, stroked `rgb(0,0,255)` — on a
+ * layer literally called `Guides`, each with the usual `outl` style reference
+ * and no geometry section. They are non-printing, so they are reported and not
+ * drawn.
  */
 export const LODA_TYPE = Object.freeze({
   RECTANGLE: 1,
@@ -73,6 +81,7 @@ export const LODA_TYPE = Object.freeze({
   TEXT: 4,
   BITMAP: 5,
   POLYGON: 20,
+  GUIDE: 22,
 });
 
 /** Object kinds inferred from `loda` type code. */
@@ -82,6 +91,7 @@ export const LODA_KIND = Object.freeze({
   PATH: 'path',
   TEXT: 'text',
   POLYGON: 'polygon',
+  GUIDE: 'guide',
   UNKNOWN: 'unknown',
 });
 
@@ -102,6 +112,8 @@ export function kindFromCode(code) {
       return LODA_KIND.TEXT;
     case 20:
       return LODA_KIND.POLYGON;
+    case 22:
+      return LODA_KIND.GUIDE;
     default:
       return LODA_KIND.UNKNOWN;
   }

@@ -141,6 +141,10 @@ export function documentToSvg(doc, options = {}) {
  * @param {Map<unknown, string>} rasters
  */
 function renderObject(object, options, out, defs, rasters) {
+  // A guideline is drawing furniture Corel never prints: `tests2.cdr` keeps
+  // forty blue hairlines in a `Guides` layer, and the stored thumbnail has none
+  // of them. Drawing them would be a difference from Corel, not a fidelity.
+  if (object.kind === 'guide') return;
   if (object.kind === 'group') {
     // A group's `trfd` repeats where its children already are: each child's own
     // matrix maps its local geometry straight onto the page, and the group box

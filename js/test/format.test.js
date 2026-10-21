@@ -25,6 +25,7 @@ import {
   decodeStlt,
   decodeTxsm,
   decodeLoda,
+  kindFromCode,
   decodeTxtj,
   decodeSpriteId,
   decodeFlags,
@@ -375,6 +376,51 @@ test('payload: loda geometry kinds across the corpus', () => {
       `${name}: expected an object of kind '${kind}'`,
     );
   }
+});
+
+test('payload: loda type 22 is a guide, not an unknown shape', () => {
+  // `tests2.cdr` keeps forty hairline objects — 0.0004 mm wide, 45.72 mm tall,
+  // stroked blue — on a layer called `Guides`, each with a loda header whose
+  // fifth word is 22 and no geometry section. Naming them `unknown` put forty
+  // "objects we cannot draw" into `diagnostics()` for a file that loses nothing.
+  assert.equal(kindFromCode(22), 'guide');
+  const bytes = new Uint8Array(40);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 40, true); // declared size
+  view.setUint32(4, 0, true); // argument count
+  view.setUint32(8, 20, true); // offset table
+  view.setUint32(12, 20, true); // type table
+  view.setUint32(16, 22, true); // chunk type
+  const loda = decodeLoda(bytes);
+  assert.equal(loda.typeCode, 22);
+  assert.equal(loda.objectKind, 'guide');
+  assert.equal(loda.geometry, null, 'a guide has no outline to draw');
+});
+
+test('payload: an object styleId is kept and checked against the stlt table', () => {
+  // Every X7 object names an object style (`loda` argument 0xc8 → `LIST stlt`
+  // record, e.g. `tests3.cdr` style 335638048). The reference used to vanish
+  // unless a fill or outline also resolved, so a rectangle painted only by its
+  // style looked like a rectangle with no appearance at all.
+  const doc = CdrDocument.open(read('re02_rect.cdr'));
+  const anyDoc = /** @type {any} */ (doc);
+  doc.resources.styleIds.add(424242);
+  const known = { fill: null, stroke: null, styleRefs: null };
+  anyDoc._applyStyleIds(known, {
+    inlineJson: null,
+    styleIds: { fillId: null, outlineId: null, styleId: 424242 },
+  });
+  assert.deepEqual(known.styleRefs, { styleId: 424242 });
+  const missing = { fill: null, stroke: null, styleRefs: null };
+  anyDoc._applyStyleIds(missing, {
+    inlineJson: null,
+    styleIds: { fillId: null, outlineId: null, styleId: 515151 },
+  });
+  assert.deepEqual(missing.styleRefs, { styleId: 515151 }, 'a missing style is still recorded');
+  const styles = doc.diagnostics().styles.style;
+  assert.equal(styles.resolved, 1);
+  assert.equal(styles.unresolved, 1);
+  assert.deepEqual(styles.missing, [515151]);
 });
 
 test('payload: loda inline appearance (fill / outline / font)', () => {

@@ -104,7 +104,7 @@ coarse thumbnails only: colorBarR5 68.8, colorBarR7BodyPart 46.1,
 | `targetMark.cdr` (`CDRB`, pre-ZIP) | 95.43 % | приводные метки |
 | `leftMark.cdr` | 93.28 % | наша линия рвётся на штрихи, у Corel — сплошная |
 | `colorBarR7BodyPart.cdr` | ~46.1 % | 384 объекта на месте, но плашек по 2 px в превью — счёт идёт по колонкам |
-| `tests2.cdr` | 98.57 % | 40 объектов не разобраны (`chunkType 0x16`) — видно в `diagnostics()` |
+| `tests2.cdr` | 98.57 % | 40 объектов `chunkType 0x16` — направляющие на слое `Guides`: `diagnostics().guides` = 40, `unsupported` = 0 |
 
 То есть инструмент сразу показывает, что осталось: не «файл не открылся», а
 конкретная страница, на которой чего-то не хватает.

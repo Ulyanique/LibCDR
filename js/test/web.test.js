@@ -71,7 +71,7 @@ test('web: describe() summarises a document for the UI', () => {
   assert.equal(info.diagnostics.salvaged, 0);
   assert.equal(info.diagnostics.objects, 1);
   assert.deepEqual(info.diagnostics.types, { 3: 1 });
-  assert.ok(info.diagnostics.unknownChunks.length > 0, 'the unused chunks are named');
+  assert.deepEqual(info.diagnostics.unknownChunks, [], 'every chunk in this file is decoded, so none are reported as lost');
 });
 
 test('web: describe() counts the objects it could not decode', () => {

@@ -950,7 +950,7 @@ export interface ObjectBox {
   height: number;
 }
 
-export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'unknown';
+export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'guide' | 'unknown';
 
 export declare class CdrObject {
   readonly id: number;
@@ -993,6 +993,7 @@ export declare class CdrLayer {
   readonly name: string | null;
   readonly objects: CdrObject[];
   readonly flags: number | null;
+  readonly spriteId: string | null;
   readonly unknown: unknown[];
   readonly objectCount: number;
   /** `false` for X7 documents, whose `usdn` contradicts the stored order. */
@@ -1036,10 +1037,16 @@ export interface DocumentDiagnostics {
   drawable: number;
   groups: number;
   unsupported: number;
+  guides: number;
   salvaged: number;
   types: Record<string, number>;
   kinds: Record<string, number>;
   master: { objects: number; drawable: number; chunks: number };
+  styles: {
+    fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
+    outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
+    style: { resolved: number; empty: number; unresolved: number; missing: number[] };
+  };
   unknownChunks: { name: string; path: string; count: number; size: number }[];
 }
 

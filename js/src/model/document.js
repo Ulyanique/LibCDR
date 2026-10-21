@@ -40,7 +40,12 @@ import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont } from '../payload/font.js';
 import { decodeFild } from '../payload/fild.js';
 import { decodeOutl } from '../payload/outl.js';
-import { decodeSpnd, decodeSpriteId, parseBitmapsHeader } from '../payload/misc.js';
+import {
+  decodeFillTransform,
+  decodeSpnd,
+  decodeSpriteId,
+  parseBitmapsHeader,
+} from '../payload/misc.js';
 import { decodeTxtj } from '../payload/misc.js';
 import { parseBitmaps } from '../bitmap/bitmaps.js';
 import {
@@ -49,11 +54,41 @@ import {
   ptToUnits,
   unitsToPt,
 } from '../payload/common.js';
+import { u32 } from '../binary/reader.js';
 import { pageSizeMm } from '../xml.js';
 import { documentToSvg } from '../export/svg.js';
 
 /** FourCCs consumed into typed object fields. */
-const OBJECT_CONSUMED = new Set(['bbox', 'obbx', 'trfd', 'loda', 'txsm', 'stlt', 'spnd', 'txtj', 'flgs', 'usdn', 'spid']);
+const OBJECT_CONSUMED = new Set([
+  'bbox',
+  'obbx',
+  'trfd',
+  'loda',
+  'ftil',
+  'txsm',
+  'stlt',
+  'spnd',
+  'txtj',
+  'flgs',
+  'usdn',
+  'spid',
+]);
+
+/**
+ * Chunks a layer owns and the model reads: `loda` carries the layer name,
+ * `flgs` its visibility/lock flags. Everything else under a layer that is not a
+ * drawable is still listed as not understood.
+ */
+const LAYER_CONSUMED = new Set(['flgs', 'loda', 'txsm', 'mcfg', 'spid']);
+
+/**
+ * Page furniture, read or deliberately not: `flgs` are the page flags, `spid`
+ * the spread's sprite id, `bbox`/`obbx` the paper box — which every X7 file
+ * stores as a degenerate 4-unit square and whose real size the model takes from
+ * `mcfg` / `metadata.xml` instead. Listing them as "not understood" on every
+ * page would bury the chunks that are a real gap.
+ */
+const PAGE_CONSUMED = new Set(['flgs', 'spid', 'bbox', 'obbx']);
 
 /**
  * @typedef {object} StyleResolution
@@ -98,7 +133,7 @@ export class CdrObject {
   constructor(init) {
     /** @type {number} */
     this.id = init.id;
-    /** @type {'shape'|'curve'|'text'|'group'|'bitmap'|'unknown'} */
+    /** @type {'shape'|'curve'|'text'|'group'|'bitmap'|'guide'|'unknown'} */
     this.kind = init.kind ?? 'unknown';
     /**
      * The object was found somewhere the format does not normally put a
@@ -127,6 +162,14 @@ export class CdrObject {
      *   stops?: {offset: number, color: object|null}[]}|null}
      */
     this.fillGradient = init.fillGradient ?? null;
+    /**
+     * `ftil`: the 2 × 3 matrix that places a pattern fill's tile inside the
+     * object. Identity in every corpus file (no pattern fills in the corpus),
+     * recorded so the chunk is decoded rather than merely noted.
+     *
+     * @type {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number, identity: boolean}|null}
+     */
+    this.fillTile = init.fillTile ?? null;
     /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
     this.stroke = init.stroke ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
@@ -271,6 +314,8 @@ export class CdrLayer {
     this.name = init.name ?? null;
     /** @type {number|null} */
     this.flags = init.flags ?? null;
+    /** @type {string|null} `spid` guid */
+    this.spriteId = init.spriteId ?? null;
     /** @type {CdrObject[]} */
     this.objects = init.objects ?? [];
     /** @type {object[]} */
@@ -286,6 +331,7 @@ export class CdrLayer {
       id: this.id,
       name: this.name,
       flags: this.flags,
+      spriteId: this.spriteId,
       objectCount: this.objectCount,
       objects: this.objects.map((o) => o.toJSON()),
     };
@@ -363,7 +409,8 @@ export class CdrDocument {
     this.masterPage = null;
     /**
      * @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null,
-     *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>}}
+     *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>,
+     *   styleIds: Set<number>}}
      */
     this.resources = {
       fonts: [],
@@ -372,6 +419,8 @@ export class CdrDocument {
       bitmaps: null,
       fillStylesById: new Map(),
       outlineStylesById: new Map(),
+      /** ids named by any record inside the `LIST stlt` object-style table */
+      styleIds: new Set(),
     };
     /** @type {object|null} */
     this.rootRiff = null;
@@ -405,9 +454,13 @@ export class CdrDocument {
      * only the style table says what it looks like. A reference that misses is
      * an object we can draw but cannot paint, which is exactly the kind of loss
      * `diagnostics()` exists to make visible.
-     * @type {{fill: StyleResolution, outline: StyleResolution}}
+     * @type {{fill: StyleResolution, outline: StyleResolution, style: StyleResolution}}
      */
-    this._styles = { fill: newStyleResolution(), outline: newStyleResolution() };
+    this._styles = {
+      fill: newStyleResolution(),
+      outline: newStyleResolution(),
+      style: newStyleResolution(),
+    };
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
     this._bitmaps = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
@@ -509,14 +562,15 @@ export class CdrDocument {
    * place in the tree, and a histogram of the chunk names we never consumed —
    * which is the shopping list for the next decoder.
    *
-   * The master page is reported separately: its objects are guides and the
-   * desktop, not drawing content, and counting them as "unsupported" would
-   * make every file look broken.
+   * Guides (`kind: 'guide'`, chunk type 22) and the master page are reported
+   * separately: they are drawing furniture Corel never prints, and counting
+   * them as "unsupported" would make every file look broken.
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
-   *   kinds: Record<string, number>, master: {objects: number, drawable: number, chunks: number},
-   *   styles: {fill: StyleSummary, outline: StyleSummary},
+   *   kinds: Record<string, number>, guides: number,
+   *   master: {objects: number, drawable: number, chunks: number},
+   *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
    *
    * `styles` counts how every `fillId` / `outlineId` reference resolved:
@@ -532,6 +586,7 @@ export class CdrDocument {
       drawable: 0,
       groups: 0,
       unsupported: 0,
+      guides: 0,
       salvaged: 0,
       types: {},
       kinds: {},
@@ -539,6 +594,7 @@ export class CdrDocument {
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
+        style: summarizeStyles(this._styles.style),
       },
       unknownChunks: [],
     };
@@ -570,9 +626,16 @@ export class CdrDocument {
       if (object.kind === 'group') report.groups += 1;
       if (object.salvaged) report.salvaged += 1;
       const hasShape = Boolean(object.geometry || object.bitmap || object.text);
+      // A guide is understood, just not drawing content: it is a non-printing
+      // rule, so counting it as "unsupported" would hide forty objects that are
+      // in fact decoded (`tests2.cdr`), and drawing it would invent blue lines
+      // the preview does not have.
+      if (object.kind === 'guide') report.guides += 1;
       // A group has no shape of its own: it is as decodable as its children.
       if (hasShape) report.drawable += 1;
-      else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.unsupported += 1;
+      else if (object.kind === 'guide') {
+        /* counted above */
+      } else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.unsupported += 1;
       const type = object.loda?.typeCode;
       const key = Number.isInteger(type) ? String(type) : 'none';
       report.types[key] = (report.types[key] ?? 0) + 1;
@@ -1064,7 +1127,7 @@ export class CdrDocument {
       } else if (page) {
         page.stream = streamName;
         page.layers = layers;
-        page.unknown = this._collectUnknown(pageChunk, payloadFor, refFor, new Set());
+        page.unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
       } else {
         this.pages.push(
           new CdrPage({
@@ -1286,6 +1349,23 @@ export class CdrDocument {
 
   /** @private */
   _collectResources(riff, payloadFor) {
+    // The X7 object-style table (`LIST stlt`) is not chunk-structured: its body
+    // is a sequence of style records (named styles such as
+    // `CorelDefaultID_5008`, inheritance links and fill/outline references).
+    // We do not decode those records yet, but an object's `styleId` can at
+    // least be checked against the table instead of being dropped: collect
+    // every aligned word so membership can be tested while objects are lowered.
+    for (const chunk of riff.root.walk()) {
+      if (!chunk.isList || chunk.form !== 'stlt') continue;
+      const bytes = riff.bytes;
+      if (!bytes) continue;
+      const start = chunk.dataOffset ?? 0;
+      const end = Math.min(bytes.length, start + Math.max(0, (chunk.size ?? 0) - 8));
+      for (let at = start; at + 4 <= end; at += 4) {
+        const id = u32(bytes, at);
+        if (id) this.resources.styleIds.add(id);
+      }
+    }
     for (const chunk of riff.root.walk()) {
       if (chunk.kind !== 'leaf') continue;
       const payload = payloadFor(chunk);
@@ -1361,13 +1441,26 @@ export class CdrDocument {
         const lowered = this._lowerObject(node, helpers, visited);
         if (lowered) objects.push(lowered);
       }
+      let spriteId = null;
+      const spidChunk = layr.children.find((c) => !c.isList && c.name === 'spid');
+      if (spidChunk) {
+        const payload = helpers.payloadFor(spidChunk);
+        if (payload && payload.length >= 16) {
+          try {
+            spriteId = decodeSpriteId(payload).guid;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
       layers.push(
         new CdrLayer({
           id: layers.length + 1,
           name,
           flags,
+          spriteId,
           objects,
-          unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, new Set()),
+          unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, LAYER_CONSUMED),
         }),
       );
     };
@@ -1613,6 +1706,32 @@ export class CdrDocument {
       };
     }
 
+    // Fill *tile* transform: where a pattern fill repeats inside the object.
+    // All 1293 decoded corpus chunks are the identity and no file in the corpus
+    // has a pattern fill (every `fild` is solid, fountain or none), so the value
+    // is recorded rather than used — but it is no longer "not understood".
+    const ftilChunk = ownChunks.find((c) => c.name === 'ftil');
+    if (ftilChunk) {
+      const payload = helpers.payloadFor(ftilChunk);
+      if (payload) {
+        try {
+          const transform = decodeFillTransform(payload);
+          object.fillTile = {
+            ...transform,
+            identity:
+              transform.xx === 1 &&
+              transform.yy === 1 &&
+              transform.xy === 0 &&
+              transform.yx === 0 &&
+              transform.tx === 0 &&
+              transform.ty === 0,
+          };
+        } catch {
+          /* an inline stub rather than a matrix: leave it unread */
+        }
+      }
+    }
+
     object.flags = this._immediateValue(node, 'flgs');
     object.usdn = this._immediateValue(node, 'usdn');
     const spidChunk = ownChunks.find((c) => c.name === 'spid');
@@ -1825,11 +1944,16 @@ export class CdrDocument {
         [LODA_KIND.PATH]: 'Path',
         [LODA_KIND.POLYGON]: 'Polygon',
         [LODA_KIND.TEXT]: 'Text',
+        [LODA_KIND.GUIDE]: 'Guide',
       };
       object.name = /** @type {Record<string, string>} */ (kindName)[loda.objectKind] ?? null;
     }
     if (object.kind !== 'text' && !object.children.length) {
       if (loda.objectKind === LODA_KIND.TEXT) object.kind = 'text';
+      // A guide is a hairline object Corel keeps on a `Guides` layer and never
+      // prints; calling it a shape would put forty blue rules of zero width
+      // into the export and into the "understood" count.
+      else if (loda.objectKind === LODA_KIND.GUIDE) object.kind = 'guide';
       else if (loda.objectKind !== LODA_KIND.UNKNOWN) object.kind = 'shape';
     }
 
@@ -1949,6 +2073,18 @@ export class CdrDocument {
     if (loda.inlineJson) return;
     const ids = loda.styleIds;
     if (!ids) return;
+    if (ids.styleId) {
+      // The object-style reference used to be dropped unless a fill or outline
+      // also resolved. Keep it, and say whether the document's `stlt` table
+      // actually defines it: a style we cannot decode yet is still a reference
+      // we can account for, and a missing one is a real loss.
+      object.styleRefs = { ...object.styleRefs, styleId: ids.styleId };
+      noteStyle(
+        this._styles.style,
+        ids.styleId,
+        this.resources.styleIds.has(ids.styleId) ? 'resolved' : 'unresolved',
+      );
+    }
     if (object.fill == null && ids.fillId) {
       const style = this.resources.fillStylesById.get(ids.fillId);
       if (style?.color || style?.gradient) {

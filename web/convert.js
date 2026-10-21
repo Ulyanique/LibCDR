@@ -37,8 +37,8 @@ export function openDocument(input) {
  *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
- *   diagnostics: {unsupported: number, salvaged: number, objects: number,
- *     types: Record<string, number>,
+ *   diagnostics: {unsupported: number, guides: number, salvaged: number,
+ *     objects: number, types: Record<string, number>,
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]},
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
@@ -74,6 +74,7 @@ export function describe(doc) {
         const report = doc.diagnostics();
         return {
           unsupported: report.unsupported,
+          guides: report.guides,
           salvaged: report.salvaged,
           objects: report.objects,
           types: report.types,
@@ -82,7 +83,7 @@ export function describe(doc) {
           unknownChunks: report.unknownChunks.slice(0, 8),
         };
       } catch {
-        return { unsupported: 0, salvaged: 0, objects: 0, types: {}, unknownChunks: [] };
+        return { unsupported: 0, guides: 0, salvaged: 0, objects: 0, types: {}, unknownChunks: [] };
       }
     })(),
     pageSizeMm: summary.pageSizeMm,
