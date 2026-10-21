@@ -24,6 +24,7 @@ node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
 | SVG preview export, JSON document graph, ASCII tree | ✅ |
 | Embedded raster extraction (`Bitmaps.dat` → RGB / PPM / PNG) | ✅ 24-bit BGR records |
 | Edit transforms (translate / rotate / scale), fill, outline colour/width | ✅ in place |
+| Tolerant detection: no `layr`, extra list levels, `obj` in `obj`, stray drawables | ✅ salvaged into «Unplaced objects» |
 | Byte-identical round-trip of unmodified files | ✅ 51/51 corpus samples |
 | Add/remove objects, change text, repack streams | ❌ needs structural re-encoder (see [limits](../docs/JS-LIBRARY.md#5-editing-limits)) |
 
@@ -38,6 +39,12 @@ const doc = CdrDocument.open(readFileSync('drawing.cdr'));
 console.log(doc.summary());
 // { layout: 'modern', riffForm: 'CDRT', coreVersion: 2600, product: '2026',
 //   pages: 1, layers: 5, objects: 1, pageSizeMm: { width: 210, height: 297 }, … }
+
+// What decoded, and what did not (the answer to "why is my page empty")
+doc.diagnostics();
+// { objects: 6, drawable: 6, unsupported: 0, types: { '1': 3, '4': 1, '5': 1, '20': 1 },
+//   kinds: { shape: 4, bitmap: 1, text: 1 }, master: { objects: 8, drawable: 0, chunks: 17 },
+//   unknownChunks: [ { name: 'ftil', path: 'lgob/ftil', count: 6, size: 288 }, … ] }
 
 // Render a preview
 writeFileSync('preview.svg', doc.toSVG());
