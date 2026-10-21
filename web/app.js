@@ -87,6 +87,7 @@ const ui = {
   pagePrev: /** @type {HTMLButtonElement} */ ($('page-prev')),
   pageNext: /** @type {HTMLButtonElement} */ ($('page-next')),
   pageLabel: $('page-label'),
+  corelView: /** @type {HTMLButtonElement} */ ($('view-corel')),
   selectionClear: /** @type {HTMLButtonElement} */ ($('selection-clear')),
   selection: $('selection'),
   objects: $('objects'),
@@ -149,6 +150,9 @@ const viewer = {
   objects: new Map(),
   /** object URL of the page currently on the stage */
   pageUrl: /** @type {string|null} */ (null),
+  /** data URL of CorelDRAW's own thumbnail for the page, once measured */
+  corelUrl: /** @type {string|null} */ (null),
+  showingCorel: false,
 };
 
 /** @type {Map<string, Uint8Array>} */
@@ -302,7 +306,12 @@ function clearResult() {
   viewer.objects = new Map();
   viewer.selection = null;
   viewer.pageUrl = null;
+  viewer.corelUrl = null;
+  viewer.showingCorel = false;
   viewer.page = 1;
+  ui.corelView.disabled = true;
+  ui.corelView.setAttribute('aria-pressed', 'false');
+  ui.corelView.textContent = 'Эскиз Corel';
   viewer.drag = null;
   ui.pageEl.hidden = true;
   ui.image.removeAttribute('src');
@@ -668,6 +677,7 @@ function renderObjects() {
       selectObject(row.id);
       if (row.box) centreOn(row.box);
     });
+    button.addEventListener('dblclick', () => frameObject(row.id));
     button.addEventListener('mouseenter', () => hoverObject(row.id));
     button.addEventListener('focus', () => hoverObject(row.id));
     button.addEventListener('mouseleave', () => hoverObject(null));
@@ -676,6 +686,20 @@ function renderObjects() {
     ui.objectList.append(item);
   }
   ui.objects.hidden = false;
+}
+
+/**
+ * Zoom until one object fills the stage, the way double-clicking the page
+ * zooms at a point: the row list becomes a way to inspect details.
+ *
+ * @param {number} id
+ */
+function frameObject(id) {
+  const object = viewer.objects.get(id);
+  const size = stageSize();
+  if (!object?.bbox || !size.width || !size.height) return;
+  selectObject(id);
+  applyView(boxView(object.bbox, viewer.size, size, 32));
 }
 
 /**
@@ -794,6 +818,11 @@ function selectPage(page) {
   const { width, height } = state.info?.pageSizeMm ?? { width: 0, height: 0 };
   showPageImage(svgUrl, `Страница ${page}`, { width, height }, 1);
   ui.caption.textContent = `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
+  viewer.corelUrl = null;
+  viewer.showingCorel = false;
+  ui.corelView.disabled = true;
+  ui.corelView.setAttribute('aria-pressed', 'false');
+  ui.corelView.textContent = 'Эскиз Corel';
   ui.pageLabel.textContent = `${page} / ${Math.max(1, state.pages.length)}`;
   ui.pagePrev.disabled = page <= 1;
   ui.pageNext.disabled = page >= state.pages.length;
@@ -831,6 +860,9 @@ async function measureFidelity(page, svgUrl, token) {
   const previewUrl = pngDataUrl(preview.bytes);
   const size = await imageSize(previewUrl);
   if (!size || size.width === 0 || size.height === 0) return;
+  // Corel's own render of the page, one click away from ours.
+  viewer.corelUrl = previewUrl;
+  ui.corelView.disabled = false;
   const scored = await score(svgUrl, previewUrl, size.width, size.height, token);
   if (!scored) return;
   showScore(scored, svgUrl, 'превью Corel');
@@ -1606,6 +1638,32 @@ ui.zoomActual.addEventListener('click', () => actualSize());
 
 ui.selectionClear.addEventListener('click', () => selectObject(null));
 
+/**
+ * Swap between our render and the thumbnail CorelDRAW stored in the file.
+ *
+ * The thumbnail is the ground truth for "what should this look like", so being
+ * able to blink between the two is more useful than any single percentage.
+ *
+ * @param {boolean} show
+ */
+function showCorel(show) {
+  if (show && !viewer.corelUrl) return;
+  const fidelity = state.fidelity;
+  if (fidelity?.showingDiff) {
+    fidelity.showingDiff = false;
+    ui.diffToggle.textContent = 'Показать различия';
+    ui.diffToggle.setAttribute('aria-pressed', 'false');
+  }
+  viewer.showingCorel = show;
+  const url = show ? viewer.corelUrl : viewer.pageUrl;
+  if (url) ui.image.src = url;
+  ui.corelView.setAttribute('aria-pressed', String(show));
+  ui.corelView.textContent = show ? 'Наш рендер' : 'Эскиз Corel';
+  ui.image.alt = show ? 'Эскиз CorelDRAW' : `Страница ${viewer.page}`;
+}
+
+ui.corelView.addEventListener('click', () => showCorel(!viewer.showingCorel));
+
 ui.pagePrev.addEventListener('click', () => {
   if (state.page > 1) selectPage(state.page - 1);
 });
@@ -1731,6 +1789,9 @@ ui.diffToggle.addEventListener('click', () => {
   const image = ui.image;
   if (!fidelity || !image) return;
   fidelity.showingDiff = !fidelity.showingDiff;
+  viewer.showingCorel = false;
+  ui.corelView.setAttribute('aria-pressed', 'false');
+  ui.corelView.textContent = 'Эскиз Corel';
   image.src = fidelity.showingDiff ? fidelity.diffUrl : fidelity.svgUrl;
   image.alt = fidelity.showingDiff
     ? 'Различия с превью CorelDRAW'

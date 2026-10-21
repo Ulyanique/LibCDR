@@ -245,6 +245,19 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   assert.ok(badges.length > 0, 'objects carry their own score');
   assert.ok(badges.some((badge) => !badge.hidden && /100 %/.test(badge.textContent ?? '')));
 
+  // Corel's own thumbnail is one click away, so the render can be blinked
+  // against the file's idea of the page.
+  const corel = /** @type {HTMLButtonElement} */ (byId(document, 'view-corel'));
+  assert.equal(corel.disabled, false, 'the toggle lights up once the page is measured');
+  corel.click();
+  assert.equal(corel.textContent, 'Наш рендер');
+  assert.equal(corel.getAttribute('aria-pressed'), 'true');
+  assert.match(byId(document, 'viewer-image').getAttribute('src') ?? '', /^data:image\/png/);
+  corel.click();
+  assert.equal(corel.textContent, 'Эскиз Corel');
+  assert.equal(corel.getAttribute('aria-pressed'), 'false');
+  assert.match(byId(document, 'viewer-image').getAttribute('src') ?? '', /^blob:/);
+
   // The facts panel knows about the press and the embedded plate.
   const facts = byId(document, 'facts').textContent ?? '';
   assert.match(facts, /SWOP|ISO Coated/);
@@ -311,6 +324,18 @@ test('ui: a click on the stage selects the object under the cursor', async () =>
   assert.match(selection.textContent ?? '', /Объект \d+/);
   assert.match(overlay.style.left, /%$/);
   assert.match(overlay.style.width, /%$/);
+
+  // Double-clicking a row frames that object instead of just centring it.
+  const zoomBefore = Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10);
+  const rows = [...document.querySelectorAll('.object-row')];
+  /** @type {HTMLElement} */ (rows[0]).dispatchEvent(
+    new window.MouseEvent('dblclick', { bubbles: true }),
+  );
+  assert.ok(
+    Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10) > zoomBefore,
+    'double-click on a row zooms into the object',
+  );
+  assert.equal(overlay.hidden, false, 'and keeps its highlight');
 
   byId(document, 'selection-clear').click();
   assert.equal(overlay.hidden, true);
