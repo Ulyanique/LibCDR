@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CdrDocument,
+  CdrObject,
   encodeBbox,
   leafNode,
   listNode,
@@ -228,4 +229,81 @@ test('detection: the report says how every style reference resolved', () => {
     fill: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
     outline: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
   });
+});
+
+test('detection: a path of the right size but the wrong origin is fitted onto the box', () => {
+  // X7 writes a shape's outline in the drawing's local frame and puts it on the
+  // page through `bbox`, leaving `trfd` identity — `gameboard.cdr` had twelve
+  // such contours, and every one of them used to be dropped. Same size, wrong
+  // place is not a bad parse, so the outline is shifted onto the box.
+  const doc = /** @type {any} */ (open('re02_rect.cdr'));
+  const object = new CdrObject({
+    id: 1,
+    kind: 'shape',
+    bbox: { x: 10, y: 20, width: 1, height: 0.5 },
+    transform: {
+      matrix: { xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 },
+      rotationDeg: 0,
+      scaleX: 1,
+      scaleY: 1,
+      txMm: 0,
+      tyMm: 0,
+    },
+  });
+  // Local contour at the origin, 10 000 × 5 000 units = 1 × 0.5 mm.
+  const commands = [
+    { op: 'move', x: 0, y: 0 },
+    { op: 'line', x: 10_000, y: 0 },
+    { op: 'line', x: 10_000, y: 5_000 },
+    { op: 'line', x: 0, y: 5_000 },
+  ];
+  const points = commands.map(({ x, y }) => ({ x, y }));
+  assert.equal(doc._fitLoosePath(object, [{ kind: 'path', commands, points }], 1, 1), true);
+  assert.deepEqual(object.geometry.fittedOrigin, { x: 100_000, y: 200_000 });
+  assert.deepEqual(object.geometry.commands[0], { op: 'move', x: 100_000, y: 200_000 });
+
+  // A contour of the wrong size is still rejected: guessing would bury a bad
+  // parse behind a plausible-looking shape.
+  const other = new CdrObject({ id: 2, kind: 'shape', bbox: { x: 0, y: 0, width: 1, height: 1 }, transform: object.transform });
+  assert.equal(doc._fitLoosePath(other, [{ kind: 'path', commands, points }], 1, 1), false);
+  assert.equal(other.geometry, null);
+});
+
+test('detection: a curve is measured by its pixels, not by its control hull', () => {
+  // Control points stand outside the curve, so a hull-based measurement makes a
+  // rounded shape look 6–10 % too big and the fit above refuses it
+  // (`snake_design.cdr`). This leaf is 1 × 0.75 mm as drawn, but its control
+  // points span 1 × 1 mm.
+  const doc = /** @type {any} */ (open('re02_rect.cdr'));
+  const object = new CdrObject({
+    id: 1,
+    kind: 'shape',
+    bbox: { x: 0, y: -3750, width: 1, height: 0.75 },
+    transform: {
+      matrix: { xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 },
+      rotationDeg: 0,
+      scaleX: 1,
+      scaleY: 1,
+      txMm: 0,
+      tyMm: 0,
+    },
+  });
+  const geometry = {
+    kind: 'path',
+    commands: [
+      { op: 'move', x: 0, y: 0 },
+      { op: 'cubic', c1x: 0, c1y: 5000, c2x: 10_000, c2y: 5000, x: 10_000, y: 0 },
+      { op: 'cubic', c1x: 10_000, c1y: -5000, c2x: 0, c2y: -5000, x: 0, y: 0 },
+    ],
+    points: [
+      { x: 0, y: 0 },
+      { x: 0, y: 5000 },
+      { x: 10_000, y: 5000 },
+      { x: 10_000, y: 0 },
+      { x: 10_000, y: -5000 },
+      { x: 0, y: -5000 },
+    ],
+  };
+  assert.equal(doc._fitLoosePath(object, [geometry], 1, 1), true);
+  assert.equal(object.geometry.pointCount, 6, 'the whole contour is kept');
 });

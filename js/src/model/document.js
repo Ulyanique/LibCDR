@@ -178,6 +178,11 @@ export class CdrObject {
    */
   localOutline() {
     const geometry = this.geometry;
+    // The vertices of the section that was **accepted**, not necessarily the
+    // first one the payload offered: an X7 object can name several candidate
+    // sections, and measuring the rejected one is how a good contour used to be
+    // thrown away.
+    if (geometry?.type === 'path' && geometry.localPoints) return geometry.localPoints;
     if (geometry?.type === 'path' && this.loda?.geometry?.points) {
       return this.loda.geometry.points.map((p) => ({ x: p.x, y: p.y }));
     }
@@ -1680,6 +1685,7 @@ export class CdrDocument {
         closed: geometry.closed,
         hasBezier: geometry.hasBezier,
         pointCount: geometry.points?.length ?? 0,
+        localPoints: geometry.points?.map((point) => ({ x: point.x, y: point.y })) ?? null,
       };
     } else if (geometry.kind === 'rectangle') {
       // The section stores the local **corner opposite the origin**, and both
@@ -1732,6 +1738,70 @@ export class CdrDocument {
    * @param {CdrObject} object
    * @returns {boolean}
    */
+  /**
+   * Move a path whose contour has the right size but the wrong origin onto the
+   * object's `bbox`.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {(object|null)[]} candidates decoded `loda` geometries, best first
+   * @param {number} scaleX
+   * @param {number} scaleY
+   * @returns {boolean} whether a contour was accepted
+   */
+  _fitLoosePath(object, candidates, scaleX, scaleY) {
+    const matrix = object.transform?.matrix;
+    if (!matrix || !object.bbox) return false;
+    const det = matrix.xx * matrix.yy - matrix.xy * matrix.yx;
+    if (Math.abs(det) < 1e-12) return false;
+    const wantWidth = object.bbox.width * UNITS_PER_MM;
+    const wantHeight = object.bbox.height * UNITS_PER_MM;
+    for (const geometry of candidates) {
+      if (geometry?.kind !== 'path' || !geometry.commands?.length) continue;
+      this._setGeometry(object, geometry, scaleX, scaleY);
+      const aabb = object.geometry ? curveExtents(geometry.commands ?? [], matrix) : null;
+      if (!aabb) {
+        object.geometry = null;
+        continue;
+      }
+      const width = Math.abs(aabb.x2 - aabb.x1);
+      const height = Math.abs(aabb.y2 - aabb.y1);
+      const tolerance = Math.max(3, 0.02 * Math.hypot(wantWidth, wantHeight));
+      if (Math.abs(width - wantWidth) > tolerance || Math.abs(height - wantHeight) > tolerance) {
+        object.geometry = null;
+        continue;
+      }
+      // The shift is computed on the page and pulled back through the matrix,
+      // so a rotated object works too (its `bbox` is the extents of the turned
+      // outline, which is exactly what the sampled curve measures).
+      const shiftX = object.bbox.x * UNITS_PER_MM - aabb.x1;
+      const shiftY = object.bbox.y * UNITS_PER_MM - aabb.y1;
+      const dx = (matrix.yy * shiftX - matrix.xy * shiftY) / det;
+      const dy = (matrix.xx * shiftY - matrix.yx * shiftX) / det;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+        object.geometry = null;
+        continue;
+      }
+      const shift = (point) => ({
+        ...point,
+        x: point.x + dx,
+        y: point.y + dy,
+        ...(Number.isFinite(point.c1x) ? { c1x: point.c1x + dx, c1y: point.c1y + dy } : {}),
+        ...(Number.isFinite(point.c2x) ? { c2x: point.c2x + dx, c2y: point.c2y + dy } : {}),
+      });
+      object.geometry = {
+        ...object.geometry,
+        commands: object.geometry.commands.map(shift),
+        localPoints: object.geometry.localPoints
+          ? object.geometry.localPoints.map((point) => ({ x: point.x + dx, y: point.y + dy }))
+          : null,
+        fittedOrigin: { x: dx, y: dy },
+      };
+      return true;
+    }
+    return false;
+  }
+
   _geometryFitsBox(object) {
     const matrix = object.transform?.matrix;
     if (!matrix || !object.bbox) return true;
@@ -1775,6 +1845,12 @@ export class CdrDocument {
       if (object.geometry && this._geometryFitsBox(object)) break;
       object.geometry = null;
     }
+    // A path that matches the object's box **in size but not in place** is not
+    // a bad parse: X7 writes the outline in the drawing's local frame and puts
+    // the object on the page through `bbox`, while `trfd` stays identity
+    // (`gameboard.cdr` has twelve such outlines). Shifting the contour onto the
+    // box recovers the shape; refusing it leaves a hole in the page.
+    if (!object.geometry) this._fitLoosePath(object, [loda.geometry, ...(loda.geometryAlternates ?? [])], scaleX, scaleY);
 
     // A rectangle or ellipse whose size section did not parse still has a box
     // and a type code: say what it is, so consumers (the viewer's labels, the
@@ -2058,6 +2134,56 @@ function pickLayerName(payload) {
  * @param {object} geometry
  * @returns {object|null}
  */
+/**
+ * Extent of a path's **rendered** outline, in page units.
+ *
+ * The raw vertex list includes Bézier control points, which sit outside the
+ * curve: on `snake_design.cdr` the control hull of a rounded shape measures
+ * 6–10 % wider than Corel's own `bbox`. Sampling each cubic — instead of
+ * taking the hull — is what lets a contour be compared with the box the file
+ * stores for it.
+ *
+ * @param {{op: string, x?: number, y?: number, c1x?: number, c1y?: number,
+ *   c2x?: number, c2y?: number}[]} commands
+ * @param {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number}} matrix
+ * @param {number} [steps] samples per cubic segment
+ * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
+ */
+function curveExtents(commands, matrix, steps = 12) {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  /** @param {number} x @param {number} y */
+  const add = (x, y) => {
+    const px = matrix.xx * x + matrix.xy * y + matrix.tx;
+    const py = matrix.yx * x + matrix.yy * y + matrix.ty;
+    if (px < x1) x1 = px;
+    if (py < y1) y1 = py;
+    if (px > x2) x2 = px;
+    if (py > y2) y2 = py;
+  };
+  let last = { x: 0, y: 0 };
+  for (const command of commands) {
+    if (command.op === 'move' || command.op === 'line') {
+      add(command.x, command.y);
+      last = { x: command.x, y: command.y };
+    } else if (command.op === 'cubic') {
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const u = 1 - t;
+        add(
+          u * u * u * last.x + 3 * u * u * t * command.c1x + 3 * u * t * t * command.c2x + t * t * t * command.x,
+          u * u * u * last.y + 3 * u * u * t * command.c1y + 3 * u * t * t * command.c2y + t * t * t * command.y,
+        );
+      }
+      last = { x: command.x, y: command.y };
+    }
+  }
+  if (!Number.isFinite(x1)) return null;
+  return { x1, y1, x2, y2 };
+}
+
 function summarizeGeometry(geometry) {
   if (!geometry) return null;
   if (geometry.type === 'path') {
