@@ -38,7 +38,7 @@
 
 import { BinaryError } from '../errors.js';
 import { i32, u16, u32 } from '../binary/reader.js';
-import { COLOR_BLOCK_SIZE, colorModelName, decodeColorBlock } from './common.js';
+import { COLOR_BLOCK_SIZE, COLOR_MODEL, cmyk, colorModelName, decodeColorBlock } from './common.js';
 
 /**
  * @typedef {import('./common.js').CmykColor|{space: 'rgb', r: number, g: number, b: number}} Color
@@ -225,6 +225,70 @@ function decodeLegacySolid(bytes) {
 }
 
 /**
+ * Solid fill of the raw-RIFF generations (Corel 12 and earlier, `CDRC`).
+ *
+ * Those records carry no 1300 header and no `01 0C` colour block; the colour
+ * sits positionally behind the id:
+ *
+ * ```text
+ * 0x00 u32 fill_id
+ * 0x04 u32 fill_type   // 1 = solid
+ * 0x08 u16 colour model (see COLOR_MODEL)
+ * 0x0A u16 reserved
+ * 0x0C 4×u16 channels, in the model's own scale (CMYK100: 0..100)
+ * ```
+ *
+ * Verified on `lion.CDR` (v12): the record every mane shape points at reads
+ * model 2, channels (0, 0, 0, 100) — the K100 black Corel's preview shows.
+ * Channel order follows the colour-block convention (RGB stores blue
+ * first). A channel outside its model's scale means this is not the layout
+ * we think it is, so the record is refused rather than misread.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{fillType: number, color: Color|null}|null}
+ */
+function decodeRawRiffSolid(bytes) {
+  if (bytes.length < 20) return null;
+  const fillType = u32(bytes, 4);
+  if (fillType !== 1) return null;
+  const model = u16(bytes, 8);
+  const channels = [u16(bytes, 12), u16(bytes, 14), u16(bytes, 16), u16(bytes, 18)];
+  switch (model) {
+    case COLOR_MODEL.CMYK100:
+    case COLOR_MODEL.CMYK100_X2:
+    case COLOR_MODEL.CMYK100_X15: {
+      // Percent channels, plain (0..100) or fixed-point (0..25600 = %×256);
+      // `lion.CDR`'s black is stored as K = 25600. One channel above 100
+      // marks the whole record fixed-point.
+      const scale = channels.some((value) => value > 100) ? 25600 : 100;
+      if (channels.some((value) => value > scale)) return null;
+      const [c, m, y, k] = channels.map((value) => (value * 255) / scale);
+      return { fillType, color: cmyk(c, m, y, k) };
+    }
+    case COLOR_MODEL.CMYK255:
+    case COLOR_MODEL.CMYK255_X11: {
+      if (channels.some((value) => value > 255)) return null;
+      return { fillType, color: cmyk(channels[0], channels[1], channels[2], channels[3]) };
+    }
+    case COLOR_MODEL.CMY: {
+      if (channels.some((value) => value > 255)) return null;
+      return { fillType, color: cmyk(channels[0], channels[1], channels[2], 0) };
+    }
+    case COLOR_MODEL.RGB: {
+      if (channels.some((value) => value > 255)) return null;
+      return { fillType, color: { space: 'rgb', r: channels[2], g: channels[1], b: channels[0] } };
+    }
+    case COLOR_MODEL.GRAY: {
+      if (channels[0] > 255) return null;
+      const grey = channels[0];
+      return { fillType, color: { space: 'rgb', r: grey, g: grey, b: grey } };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
  * Offset of the colour block inside an X5+ solid record.
  *
  * The block sits behind its `01 0C 00 00 00` marker, and the marker is not
@@ -340,6 +404,18 @@ export function decodeFild(bytes) {
   const legacy = decodeLegacySolid(bytes);
   if (legacy) {
     return { fillId, typeTag: legacy.fillType, guid: null, color: legacy.color, isEmpty: false };
+  }
+  const rawRiff = decodeRawRiffSolid(bytes);
+  if (rawRiff) {
+    return {
+      fillId,
+      typeTag,
+      guid: null,
+      color: rawRiff.color,
+      isEmpty: false,
+      fillType: rawRiff.fillType,
+      model: colorModelName(u16(bytes, 8)),
+    };
   }
   if (bytes.length <= 48) {
     return { fillId, typeTag, guid, color: null, isEmpty: true };

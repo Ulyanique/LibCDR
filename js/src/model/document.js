@@ -2117,6 +2117,48 @@ export class CdrDocument {
       };
     }
     this._applyStyleIds(object, loda);
+    this._twoPointRectangle(object);
+  }
+
+  /**
+   * Corel's pre-2019 writer stores some filled rectangles as a **two-point
+   * path**: the node list holds just the opposite corners, and Corel paints
+   * the rectangle between them. `Mahal.cdr` (2017) is built from 88 such
+   * shapes — minaret strips 2.7 × 88 mm whose previews are solid at every
+   * height, which neither the open segment (a stroke) nor its closed
+   * triangle (half the strip at the base, nothing at the top) can explain.
+   * An unfilled two-point path stays a line: without a fill the rectangle
+   * reading would invent a box outline Corel never draws.
+   *
+   * @private
+   * @param {CdrObject} object
+   */
+  _twoPointRectangle(object) {
+    const geometry = object.geometry;
+    if (!geometry || geometry.type !== 'path' || geometry.closed) return;
+    if (!object.fill && !object.fillGradient) return;
+    const points = geometry.localPoints;
+    if (!points || points.length !== 2) return;
+    const x0 = Math.min(points[0].x, points[1].x) / UNITS_PER_MM;
+    const x1 = Math.max(points[0].x, points[1].x) / UNITS_PER_MM;
+    const y0 = Math.min(points[0].y, points[1].y) / UNITS_PER_MM;
+    const y1 = Math.max(points[0].y, points[1].y) / UNITS_PER_MM;
+    if (x1 - x0 < 1e-9 || y1 - y0 < 1e-9) return;
+    const scaleX = object.transform ? Math.abs(object.transform.scaleX ?? 1) : 1;
+    const scaleY = object.transform ? Math.abs(object.transform.scaleY ?? 1) : 1;
+    object.geometry = {
+      type: 'rectangle',
+      width: (x1 - x0) * scaleX,
+      height: (y1 - y0) * scaleY,
+      localX: x0,
+      localY: y0,
+      localWidth: x1 - x0,
+      localHeight: y1 - y0,
+      cornerRadius: null,
+      sectionScale: { x: 1, y: 1 },
+      synthesized: true,
+      fromTwoPointPath: true,
+    };
   }
 
   /**
@@ -2145,12 +2187,23 @@ export class CdrDocument {
    * @param {object} loda decoded `loda` (`styleIds` from `readLodaStyleIds`)
    */
   _applyStyleIds(object, loda) {
-    // Payloads that embed the appearance JSON (modern files) already carry the
-    // colour, and a half-decoded payload must not borrow a style by accident —
-    // only the X7/X8-era layout has nothing but the style ids.
-    if (loda.inlineJson) return;
+    // Modern payloads embed an appearance JSON, but it is not always
+    // complete: genuine pre-2019 files (e.g. CorelDRAW 2017) point at the
+    // `fild`/`outl` tables by id *and* carry a JSON block, and either side
+    // can hold the colour the other lacks. The id references are explicit
+    // in the same `loda`, so resolving them is never a guess; the guards
+    // below only fill gaps and never override an inline value.
     const ids = loda.styleIds;
     if (!ids) return;
+    // An aspect the inline JSON describes is authoritative even when it
+    // describes *nothing* (`"width":"0"` = no outline, a colour slot with
+    // no fill type = no fill): the table record behind the id is the
+    // document default the object started from, and borrowing it back
+    // would repaint what the author removed. Only aspects the JSON does
+    // not mention at all may fall back to the tables.
+    const json = loda.inlineJson;
+    const jsonFill = !!json && typeof json.fill === 'object' && json.fill !== null;
+    const jsonOutline = !!json && typeof json.outline === 'object' && json.outline !== null;
     if (ids.styleId) {
       // The object-style reference used to be dropped unless a fill or outline
       // also resolved. Keep it, and say whether the document's `stlt` table
@@ -2163,11 +2216,11 @@ export class CdrDocument {
         this.resources.styleIds.has(ids.styleId) ? 'resolved' : 'unresolved',
       );
     }
-    if (object.fill == null && ids.fillId) {
+    if (!jsonFill && object.fill == null && ids.fillId) {
       const outcome = this._applyFillRef(object, ids.fillId, 'fillId');
       noteStyle(this._styles.fill, ids.fillId, outcome);
     }
-    if (!object.stroke && ids.outlineId) {
+    if (!jsonOutline && !object.stroke && ids.outlineId) {
       const outcome = this._applyOutlineRef(object, ids.outlineId, 'outlineId');
       noteStyle(this._styles.outline, ids.outlineId, outcome);
     }
@@ -2177,10 +2230,10 @@ export class CdrDocument {
     // used to invent a default stroke and could not tell “styled” from “lost”.
     const style = ids.styleId ? this.resources.objectStylesById.get(ids.styleId) : undefined;
     if (style) {
-      if (object.fill == null && !ids.fillId && style.fillId) {
+      if (!jsonFill && object.fill == null && !ids.fillId && style.fillId) {
         this._applyFillRef(object, style.fillId, 'styleFillId');
       }
-      if (!object.stroke && !ids.outlineId && style.outlineId) {
+      if (!jsonOutline && !object.stroke && !ids.outlineId && style.outlineId) {
         this._applyOutlineRef(object, style.outlineId, 'styleOutlineId');
       }
     }

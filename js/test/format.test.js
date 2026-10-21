@@ -27,6 +27,7 @@ import {
   iccCmykTransform,
   decodeTxsm,
   decodeLoda,
+  extractFill,
   kindFromCode,
   decodeTxtj,
   decodeSpriteId,
@@ -228,6 +229,22 @@ test('units: points convert to raw outline units', () => {
   assert.equal(Math.round(4.0 * UNITS_PER_POINT), 14111);
   assert.equal(Math.round(12 * UNITS_PER_POINT), 42333);
   assert.equal(Math.round(36 * UNITS_PER_POINT), 127000);
+});
+
+test('payload: legacy inline fill (`type: 0`, pre-2019 writer) is a solid', () => {
+  // Genuine CorelDRAW 2017 JSON: `"type":"0"` plus a `CMYK,USER` colour
+  // with the all-zero GUID is a real K100 fill (`Mahal.cdr`). The current
+  // writer's `"type":"0"` slot colour (`CMYK255,USER`, real GUID) is not.
+  const legacy = Buffer.from(
+    '{"fill":{"type":"0","primaryColor":"CMYK,USER,0,0,0,100,100,00000000-0000-0000-0000-000000000000"}}',
+    'utf8',
+  );
+  assert.deepEqual(extractFill(new Uint8Array(legacy)), { space: 'cmyk', c: 0, m: 0, y: 0, k: 255 });
+  const modern = Buffer.from(
+    '{"fill":{"type":"0","primaryColor":"CMYK255,USER,0,0,0,255,100,cccd19cb-4675-4a5e-8bda-d0bbbaab8af0"}}',
+    'utf8',
+  );
+  assert.equal(extractFill(new Uint8Array(modern)), null);
 });
 
 test('payload: bbox decodes to millimetres', () => {

@@ -176,6 +176,30 @@ test('legacy: outl uses the positional pre-X5 layout', () => {
   assert.deepEqual(decoded.color, { space: 'cmyk', c: 255, m: 255, y: 0, k: 0 });
 });
 
+test('legacy: fild raw-RIFF record (v12) carries a positional colour', () => {
+  // Layout measured on `lion.CDR`: u32 id, u32 fill type (1 = solid),
+  // u16 colour model, u16 reserved, 4×u16 channels. CMYK percent channels
+  // may be fixed-point (%×256): K = 25600 is the black every mane shape
+  // points at.
+  const bytes = new Uint8Array(36);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 149340456, true);
+  view.setUint32(4, 1, true);
+  view.setUint16(8, 2, true); // CMYK100 (0..100 family)
+  view.setUint16(10, 5, true);
+  view.setUint16(18, 25600, true); // K = 100 %
+  const decoded = decodeFild(bytes);
+  assert.equal(decoded.fillId, 149340456);
+  assert.equal(decoded.isEmpty, false);
+  assert.deepEqual(decoded.color, { space: 'cmyk', c: 0, m: 0, y: 0, k: 255 });
+
+  // Plain percent scale stays plain, and an out-of-scale channel refuses.
+  view.setUint16(18, 50, true);
+  assert.deepEqual(decodeFild(bytes).color, { space: 'cmyk', c: 0, m: 0, y: 0, k: 128 });
+  view.setUint16(18, 30000, true);
+  assert.equal(decodeFild(bytes).color, null);
+});
+
 test('legacy: fild short record means “no fill”', () => {
   const bytes = new Uint8Array(8);
   new DataView(bytes.buffer).setUint32(0, 1, true);

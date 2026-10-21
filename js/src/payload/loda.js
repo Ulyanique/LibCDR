@@ -297,12 +297,23 @@ export function extractInlineJson(bytes) {
 /**
  * Solid fill from the inline JSON.
  *
- * Verified rule (corpus): a fill is *applied* only when `fill.type` is present
- * (`"type":"1"` = solid). Objects without a `type` key (`re02`, `re21`, `re22`)
- * are unfilled even though `primaryColor`/`secondaryColor` still carry the
- * default colour slots. When a fill is applied, the colour model may be
- * `CMYK,USER` (channels 0..100), `CMYK100,USER` / `CMYK255,USER` (0..255) or
+ * Verified rule (corpus): a fill is *applied* only when `fill.type` is present.
+ * Objects without a `type` key (`re02`, `re21`, `re22`) are unfilled even
+ * though `primaryColor`/`secondaryColor` still carry the default colour
+ * slots. When a fill is applied, the colour model may be `CMYK,USER`
+ * (channels 0..100), `CMYK100,USER` / `CMYK255,USER` (0..255) or
  * `RGB255,USER`; all are normalised to 0..255 CMYK.
+ *
+ * Two writer generations number the fill types differently. The current
+ * writer (Corel 2019+, also when saving older formats) writes
+ * `1` = solid, `0` = none, `2` = fountain. The genuine pre-2019 writer
+ * (e.g. a real CorelDRAW 2017 file) writes `0` = solid *with* a
+ * `primaryColor` in the legacy `CMYK,USER` model, and its colour slots use
+ * the all-zero GUID. The legacy form is recognised by that model string:
+ * `"type":"0"` counts as solid only when `primaryColor` starts with
+ * `CMYK,USER,`. Verified against `Mahal.cdr` (2017, 146 shapes filled
+ * K100) versus `re15_outline_thick.cdr` (2026, `type:"0"` with a
+ * `CMYK255,USER` slot colour, rendered unfilled by Corel).
  *
  * @param {Uint8Array} bytes
  * @returns {import('./common.js').CmykColor|null}
@@ -312,9 +323,14 @@ export function extractFill(bytes) {
   const fill = inline?.json?.fill;
   if (!fill || typeof fill !== 'object') return null;
   const type = fill.type === undefined ? null : Number.parseInt(fill.type, 10);
-  if (type !== 1) return null;
   const primary = fill.primaryColor;
   if (typeof primary !== 'string') return null;
+  const legacySolid =
+    type === 0 &&
+    primary.startsWith('CMYK,USER,') &&
+    primary.endsWith('00000000-0000-0000-0000-000000000000');
+  const solid = type === 1 || legacySolid;
+  if (!solid) return null;
   const color = parseColorString(primary);
   return color && color.space === 'cmyk' ? color : null;
 }
