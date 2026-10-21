@@ -42,6 +42,7 @@ import {
   buildVectorCdr,
 } from './svg-to-cdr.js';
 import {
+  compareColumns,
   comparePixels,
   contentCrop,
   diffOverlay,
@@ -1184,7 +1185,7 @@ async function measureFidelity(page, svgUrl, token, pageMm) {
   // Corel's own render of the page, one click away from ours.
   viewer.corelUrl = previewUrl;
   ui.corelView.disabled = false;
-  const scored = await score(svgUrl, previewUrl, size.width, size.height, token);
+  const scored = await score(svgUrl, previewUrl, size.width, size.height, token, pageMm);
   if (!scored) return;
   showScore(scored, svgUrl, 'превью Corel', pageMm);
 }
@@ -1233,28 +1234,42 @@ async function measureRoundTrip(rebuiltUrl, pageMm) {
     diffUrl = '';
   }
   if (token !== state.fidelityToken) return;
-  showScore({ stats, diffUrl }, rebuiltUrl, 'исходным SVG');
+  showScore(
+    { stats: { ...stats, coarse: false, height: plan.reference.height }, diffUrl },
+    rebuiltUrl,
+    'исходным SVG',
+  );
 }
 
 /**
  * Rasterise both sides at one size and score them.
+ *
+ * Two shapes need care. A page much wider than it is tall — a 726 × 8 mm strip
+ * of colour bars — is stored as a 256 × 2 thumbnail, so each bar is two pixels
+ * wide and per-pixel comparison measures the resampler: those pages are scored
+ * column by column, and `stats.coarse` says the preview was thinner than the
+ * drawing even for that. And our SVG must be letterboxed by the page's own
+ * proportions: its pixel size is a rounded number of pixels, and at thumbnail
+ * scale that rounding squeezes the drawing horizontally.
  *
  * @param {string} oursUrl
  * @param {string} referenceUrl
  * @param {number} width
  * @param {number} height
  * @param {number} token guards against a page switch during the work
- * @returns {Promise<{stats: ReturnType<typeof comparePixels>, diffUrl: string,
+ * @param {{width: number, height: number}|null} [pageMm]
+ * @returns {Promise<{stats: ReturnType<typeof compareColumns>, diffUrl: string,
  *   actual: Uint8ClampedArray, expected: Uint8ClampedArray, width: number}|null>}
  */
-async function score(oursUrl, referenceUrl, width, height, token) {
+async function score(oursUrl, referenceUrl, width, height, token, pageMm = null) {
+  const aspect = pageMm?.width && pageMm?.height ? pageMm.width / pageMm.height : 0;
   /** @type {ImageData|null} */
   let ours = null;
   /** @type {ImageData|null} */
   let theirs = null;
   try {
     [ours, theirs] = await Promise.all([
-      rasterize(oursUrl, width, height),
+      rasterize(oursUrl, width, height, undefined, { aspect }),
       rasterize(referenceUrl, width, height),
     ]);
   } catch {
@@ -1262,7 +1277,10 @@ async function score(oursUrl, referenceUrl, width, height, token) {
   }
   if (!ours || !theirs || token !== state.fidelityToken) return null;
 
-  const stats = comparePixels(ours.data, theirs.data);
+  const thin = height <= 4 && width / Math.max(1, height) >= 6;
+  const stats = thin
+    ? compareColumns(ours.data, theirs.data, width)
+    : { ...comparePixels(ours.data, theirs.data), coarse: false, height };
   /** @type {string} */
   let diffUrl = '';
   try {
@@ -1308,7 +1326,7 @@ function scoreObjects(actual, expected, width, page) {
 }
 
 /**
- * @param {{stats: ReturnType<typeof comparePixels>, diffUrl: string,
+ * @param {{stats: ReturnType<typeof compareColumns>, diffUrl: string,
  *   actual?: Uint8ClampedArray, expected?: Uint8ClampedArray, width?: number}} scored
  * @param {string} svgUrl what the toggle should restore
  * @param {string} reference what we compared against, for the label
@@ -1318,7 +1336,16 @@ function showScore(scored, svgUrl, reference, pageMm = null) {
   ui.fidelity.textContent = check.label;
   ui.fidelity.dataset.tone = check.tone;
   ui.tools.hidden = false;
-  if (scored.actual && scored.expected && state.doc && pageMm) {
+  // A page whose thumbnail has two rows cannot be judged bar by bar: saying so
+  // is better than printing a number that is really about resampling.
+  const coarse = Boolean(scored.stats.coarse);
+  if (coarse) {
+    ui.fidelity.textContent =
+      `тонкая страница: превью ${scored.width}×${scored.stats.height} px ` +
+      'слишком мелкое для попиксельной оценки — бары сверены по колонкам';
+    ui.fidelity.dataset.tone = 'warn';
+  }
+  if (!coarse && scored.actual && scored.expected && state.doc && pageMm) {
     scoreObjects(scored.actual, scored.expected, scored.width, pageMm);
   }
   if (!scored.diffUrl) {
@@ -1383,9 +1410,13 @@ async function imageSize(url) {
  * @param {{sx: number, sy: number, sw: number, sh: number,
  *   canvas: {width: number, height: number}}} [crop] take a rectangle out of the
  *   image (in the canvas size given by `canvas`) and scale it to `width`×`height`
+ * @param {{aspect?: number}} [options] `aspect` letterboxes the image inside the
+ *   canvas by the *page's* proportions instead of stretching it: an SVG's own
+ *   pixel size is a rounded number of pixels, so at thumbnail scale that
+ *   rounding is a visible horizontal squeeze.
  * @returns {Promise<ImageData|null>}
  */
-async function rasterize(url, width, height, crop) {
+async function rasterize(url, width, height, crop, options = {}) {
   const image = await loadImage(url);
   if (!image) return null;
   const canvas = document.createElement('canvas');
@@ -1418,7 +1449,14 @@ async function rasterize(url, width, height, crop) {
       return null;
     }
   }
-  context.drawImage(image, 0, 0, width, height);
+  const aspect = options.aspect ?? 0;
+  if (aspect > 0) {
+    const scale = Math.min(width / aspect, height);
+    const drawWidth = scale * aspect;
+    context.drawImage(image, (width - drawWidth) / 2, (height - scale) / 2, drawWidth, scale);
+  } else {
+    context.drawImage(image, 0, 0, width, height);
+  }
   try {
     return context.getImageData(0, 0, width, height);
   } catch {

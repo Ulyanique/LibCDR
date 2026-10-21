@@ -143,6 +143,104 @@ export function comparePixels(actual, expected, options = {}) {
 }
 
 /**
+ * Mean colour of every column of an RGBA buffer.
+ *
+ * A print colour bar is a 726 × 8 mm strip whose thumbnail Corel stores as
+ * 256 × 2 px: a colour bar is two pixels wide, and per-pixel comparison there
+ * measures where the resampler put the edges, not whether the bars are right.
+ * Averaging each column over its (one or two) rows keeps the horizontal
+ * ordering — the part that carries the information — and throws away the
+ * vertical anti-aliasing that does not.
+ *
+ * @param {Uint8ClampedArray|Uint8Array} rgba
+ * @param {number} width
+ * @returns {number[]} flat `r, g, b` per column, left to right
+ */
+export function columnMeans(rgba, width) {
+  if (width <= 0 || rgba.length % (4 * width) !== 0) {
+    throw new Error('columnMeans needs an RGBA buffer that is a whole number of columns');
+  }
+  const height = rgba.length / 4 / width;
+  const out = new Array(width * 3).fill(0);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      const at = row + x * 4;
+      out[x * 3] += rgba[at];
+      out[x * 3 + 1] += rgba[at + 1];
+      out[x * 3 + 2] += rgba[at + 2];
+    }
+  }
+  for (let at = 0; at < out.length; at += 1) out[at] = Math.round(out[at] / height);
+  return out;
+}
+
+/**
+ * Column-by-column score for a page whose thumbnail is thinner than the drawing.
+ *
+ * Returns the same shape as `comparePixels` so callers can swap one for the
+ * other, plus `coarse`: a preview with two or fewer rows cannot resolve a bar
+ * strip, and the number is then a regression signal rather than fidelity.
+ *
+ * @param {Uint8ClampedArray|Uint8Array} actual our rendering
+ * @param {Uint8ClampedArray|Uint8Array} expected Corel's preview, same size
+ * @param {number} width
+ * @param {{tolerance?: number}} [options]
+ * @returns {{totalPixels: number, differingPixels: number, matchPct: number,
+ *   meanError: number, maxError: number, p99Error: number, tolerance: number,
+ *   coarse: boolean, height: number}}
+ */
+export function compareColumns(actual, expected, width, options = {}) {
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  if (actual.length !== expected.length) {
+    throw new Error('compareColumns needs two RGBA buffers of the same size');
+  }
+  const height = actual.length / 4 / width;
+  const ours = columnMeans(actual, width);
+  const theirs = columnMeans(expected, width);
+  let sum = 0;
+  let worst = 0;
+  let differing = 0;
+  /** @type {Uint8Array} histogram of the per-column error */
+  const histogram = new Uint8Array(256);
+  for (let at = 0; at < ours.length; at += 3) {
+    // A column matches when all three channels are close: the same bar, or the
+    // same piece of white padding.
+    let error = 0;
+    for (let channel = 0; channel < 3; channel += 1) {
+      const delta = Math.abs(ours[at + channel] - theirs[at + channel]);
+      if (delta > error) error = delta;
+    }
+    sum += error;
+    histogram[error] += 1;
+    if (error > worst) worst = error;
+    if (error > tolerance) differing += 1;
+  }
+  let p99Error = 0;
+  if (width > 0) {
+    let seen = 0;
+    for (let value = 0; value < histogram.length; value += 1) {
+      seen += histogram[value];
+      if (seen >= width * 0.99) {
+        p99Error = value;
+        break;
+      }
+    }
+  }
+  return {
+    totalPixels: width,
+    differingPixels: differing,
+    matchPct: width === 0 ? 100 : ((width - differing) / width) * 100,
+    meanError: width === 0 ? 0 : sum / width,
+    maxError: worst,
+    p99Error,
+    tolerance,
+    coarse: height <= 2,
+    height,
+  };
+}
+
+/**
  * Score one object's region of a whole-page comparison.
  *
  * The page is rasterised at thumbnail size, so a box in page millimetres maps

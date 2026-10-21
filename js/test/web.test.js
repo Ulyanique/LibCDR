@@ -34,6 +34,8 @@ import {
 } from '../../web/svg-to-cdr.js';
 import { parsePathData, parseSvg, parseTransform } from '../../web/svg-parse.js';
 import {
+  columnMeans,
+  compareColumns,
   comparePixels,
   contentCrop,
   diffOverlay,
@@ -812,6 +814,42 @@ test('web: comparePixels() keeps small colour shifts inside the tolerance', () =
 
 test('web: comparePixels() rejects buffers of different sizes', () => {
   assert.throws(() => comparePixels(new Uint8ClampedArray(8), new Uint8ClampedArray(4)));
+});
+
+test('web: columnMeans() averages each column over the rows', () => {
+  // Two rows: a red column shading 200 → 100, a blue one shading 100 → 200.
+  const rgba = new Uint8ClampedArray([
+    200, 0, 0, 255, 0, 0, 100, 255,
+    100, 0, 0, 255, 0, 0, 200, 255,
+  ]);
+  assert.deepEqual(columnMeans(rgba, 2), [150, 0, 0, 0, 0, 150]);
+  assert.throws(() => columnMeans(new Uint8ClampedArray(8), 3));
+});
+
+test('web: compareColumns() scores a two-pixel-tall strip column by column', () => {
+  // A 726 × 8 mm strip whose thumbnail is four columns wide and two rows tall:
+  // per-pixel comparison would count both rows, and both rows say the same.
+  const ours = new Uint8ClampedArray(4 * 2 * 4);
+  const theirs = new Uint8ClampedArray(4 * 2 * 4);
+  const paint = (buffer, column, rgb) => {
+    for (let y = 0; y < 2; y += 1) buffer.set([...rgb, 255], (y * 4 + column) * 4);
+  };
+  paint(ours, 0, [0, 0, 0]);
+  paint(ours, 1, [255, 0, 0]);
+  paint(ours, 2, [255, 255, 255]);
+  paint(ours, 3, [0, 0, 255]);
+  paint(theirs, 0, [0, 0, 0]);
+  paint(theirs, 1, [255, 0, 0]);
+  paint(theirs, 2, [255, 255, 255]);
+  paint(theirs, 3, [0, 0, 200]);
+  const stats = compareColumns(ours, theirs, 4);
+  assert.equal(stats.totalPixels, 4, 'one sample per column, not per pixel');
+  assert.equal(stats.differingPixels, 1, 'only the blue column is 55 levels out');
+  assert.equal(stats.matchPct, 75);
+  assert.equal(stats.maxError, 55);
+  assert.equal(stats.coarse, true, 'two rows cannot resolve a bar strip');
+  assert.equal(stats.height, 2);
+  assert.throws(() => compareColumns(new Uint8ClampedArray(8), new Uint8ClampedArray(4), 2));
 });
 
 test('web: diffOverlay() paints matches white and misses red', () => {

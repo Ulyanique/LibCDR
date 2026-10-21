@@ -19,6 +19,8 @@ const WHITE = [255, 255, 255];
  * @property {number} index 1-based
  * @property {string|null} preview name of Corel's preview, or null
  * @property {'page'|'ink'|'columns'|null} mode how the two renders were lined up
+ * @property {{dx: number, error: number}|null} alignment best sub-pixel shift for a column comparison
+ * @property {boolean} coarse the preview has too few rows to resolve the drawing
  * @property {number|null} matchPct
  * @property {number|null} meanError
  * @property {number} inkPixels pixels that are not page background in our render
@@ -62,6 +64,8 @@ async function inspect(base64, options = {}) {
       meanError: null,
       inkPixels: 0,
       previewInkPixels: 0,
+      alignment: null,
+      coarse: false,
       width: 0,
       height: 0,
       error: null,
@@ -104,10 +108,14 @@ async function inspect(base64, options = {}) {
       report.width = targetWidth;
       report.height = targetHeight;
 
+      // The thumbnail of a thin strip is mostly white padding: Corel fits the
+      // page into the bitmap keeping its aspect, so a 726 × 8 mm page on a
+      // 256 × 2 bitmap is drawn 181.5 px wide, centred.
+      const pageAspect = pageHeight > 0 ? pageWidth / pageHeight : 0;
       const reference = place(previewImage, targetWidth, targetHeight);
       const rendered = inkMode
         ? place(cropToInk(ours), targetWidth, targetHeight)
-        : place(ours, targetWidth, targetHeight);
+        : place(ours, targetWidth, targetHeight, 0, pageAspect);
       report.inkPixels = countInk(ours);
 
       // A print colour bar is a 726 × 8 mm strip whose thumbnail is 256 × 2:
@@ -118,25 +126,21 @@ async function inspect(base64, options = {}) {
         previewImage.imageData.width / previewImage.imageData.height >= 6;
       let stats;
       if (thin) {
-        const oursProfile = columnProfile(inkMode ? cropToInk(ours) : ours, targetWidth);
-        const previewProfile = columnProfile(previewImage, targetWidth);
-        let sum = 0;
-        let worst = 0;
-        let differing = 0;
-        for (let at = 0; at < oursProfile.length; at += 1) {
-          const error = Math.abs(oursProfile[at] - previewProfile[at]);
-          sum += error;
-          if (error > worst) worst = error;
-          if (error > (options.tolerance ?? 24)) differing += 1;
-        }
-        stats = {
-          matchPct: 100 - (sum / oursProfile.length / 255) * 100,
-          meanError: sum / oursProfile.length,
-          maxError: worst,
-          differingPixels: differing,
-          totalPixels: oursProfile.length / 3,
-        };
+        // Both sides go through `place`, so the white padding Corel leaves
+        // around a thin page is compared against the same padding on ours
+        // instead of against the drawing itself.
+        stats = fidelity.compareColumns(
+          rendered.imageData.data,
+          reference.imageData.data,
+          targetWidth,
+          { tolerance: options.tolerance },
+        );
         report.mode = 'columns';
+        // A 726 × 8 mm strip lands on a 256 × 2 thumbnail: each colour bar is
+        // ~2 px wide there, so a half-pixel of quantisation is worth more than
+        // any real error. The number is still computed — it tracks regressions
+        // — but the report marks it as too coarse to read as fidelity.
+        report.coarse = stats.coarse;
       } else {
         stats = fidelity.comparePixels(
           rendered.imageData.data,
@@ -146,13 +150,40 @@ async function inspect(base64, options = {}) {
       }
       report.matchPct = stats.matchPct;
       report.meanError = stats.meanError;
+      // A thumbnail of an older, smaller drawing is reported, not corrected:
+      // the number still says what the two images have in common.
+      // Thin strips are the hard case: a 726 × 8 mm page becomes a 256 × 2
+      // thumbnail, so each colour bar is ~2 px wide and a half-pixel of phase
+      // error swamps the score. Report the best alignment so a low number can
+      // be told apart from a page that really is drawn wrong.
+      if (report.mode === 'columns') {
+        try {
+          let best = { dx: 0, error: report.meanError };
+          for (let dx = -3; dx <= 3.0001; dx += 0.25) {
+            if (dx === 0) continue;
+            const shifted = inkMode
+              ? place(cropToInk(ours), targetWidth, targetHeight, dx)
+              : place(ours, targetWidth, targetHeight, dx, pageAspect);
+            const moved = fidelity.compareColumns(
+              shifted.imageData.data,
+              reference.imageData.data,
+              targetWidth,
+              { tolerance: options.tolerance },
+            );
+            if (moved.meanError < best.error) best = { dx, error: moved.meanError };
+          }
+          report.alignment = best;
+        } catch {
+          report.alignment = null;
+        }
+      }
 
       // The sheet is a courtesy for the eye: a page that could not be drawn
       // must not turn into an unscored page because of it.
       try {
         const diff =
           report.mode === 'columns'
-            ? columnDiff(inkMode ? cropToInk(ours) : ours, previewImage, targetWidth)
+            ? columnDiff(rendered, reference)
             : {
                 data: fidelity.diffOverlay(rendered.imageData.data, reference.imageData.data),
                 width: targetWidth,
@@ -315,7 +346,7 @@ function cropToInk(render) {
  * @param {number} height
  * @returns {{imageData: ImageData, canvas: HTMLCanvasElement}}
  */
-function place(render, width, height) {
+function place(render, width, height, dx = 0, aspect = 0) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -325,78 +356,45 @@ function place(render, width, height) {
   context.fillRect(0, 0, width, height);
   const sw = render.imageData.width;
   const sh = render.imageData.height;
-  const scale = Math.min(width / sw, height / sh);
-  const dw = Math.max(1, sw * scale);
-  const dh = Math.max(1, sh * scale);
-  context.drawImage(render.canvas, (width - dw) / 2, (height - dh) / 2, dw, dh);
+  // Letterbox by the *page's* aspect when the caller knows it: the raster's own
+  // height is a rounded number of pixels (a 726 × 8 mm page at 1600 px wide is
+  // 17.63 rows, so 18), and a 0.6 % aspect error spread over ninety colour bars
+  // is worth more than any real error.
+  const scale = aspect > 0 ? Math.min(width / aspect, height) : Math.min(width / sw, height / sh);
+  const dw = Math.max(1, aspect > 0 ? scale * aspect : sw * scale);
+  const dh = Math.max(1, aspect > 0 ? scale : sh * scale);
+  context.drawImage(render.canvas, (width - dw) / 2 + dx, (height - dh) / 2, dw, dh);
   return { imageData: context.getImageData(0, 0, width, height), canvas };
-}
-
-/**
- * Mean RGB of every column, sampled over the full height of a render.
- *
- * Averaging over the height is what makes a two-pixel-tall colour-bar thumbnail
- * meaningful: each column carries one bar, and the bar's colour is the column
- * mean, not any single pixel of the downscale.
- *
- * @param {{imageData: ImageData}} render
- * @param {number} columns
- * @returns {Float32Array} `columns * 3` values
- */
-function columnProfile(render, columns) {
-  const { width, height, data } = render.imageData;
-  const out = new Float32Array(columns * 3);
-  for (let column = 0; column < columns; column += 1) {
-    const x0 = Math.floor((column * width) / columns);
-    const x1 = Math.max(x0 + 1, Math.floor(((column + 1) * width) / columns));
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    let count = 0;
-    for (let y = 0; y < height; y += 1) {
-      for (let x = x0; x < x1 && x < width; x += 1) {
-        const at = (y * width + x) * 4;
-        r += data[at];
-        g += data[at + 1];
-        b += data[at + 2];
-        count += 1;
-      }
-    }
-    out[column * 3] = count ? r / count : 255;
-    out[column * 3 + 1] = count ? g / count : 255;
-    out[column * 3 + 2] = count ? b / count : 255;
-  }
-  return out;
 }
 
 /**
  * Difference map for a column comparison: a short strip with each column
  * painted red in proportion to its error.
  *
- * @param {{imageData: ImageData}} ours
- * @param {{imageData: ImageData}} preview
- * @param {number} columns
+ * @param {{imageData: ImageData}} ours placed at the preview's size
+ * @param {{imageData: ImageData}} preview same size
  * @returns {{data: Uint8ClampedArray, width: number, height: number}}
  */
-function columnDiff(ours, preview, columns) {
-  const a = columnProfile(ours, columns);
-  const b = columnProfile(preview, columns);
+function columnDiff(ours, preview) {
+  const width = ours.imageData.width;
+  const a = fidelity.columnMeans(ours.imageData.data, width);
+  const b = fidelity.columnMeans(preview.imageData.data, width);
   const height = 24;
-  const data = new Uint8ClampedArray(columns * height * 4);
-  for (let column = 0; column < columns; column += 1) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let column = 0; column < width; column += 1) {
     let error = 0;
     for (let channel = 0; channel < 3; channel += 1) {
       error = Math.max(error, Math.abs(a[column * 3 + channel] - b[column * 3 + channel]));
     }
     for (let y = 0; y < height; y += 1) {
-      const at = (y * columns + column) * 4;
+      const at = (y * width + column) * 4;
       data[at] = 255;
       data[at + 1] = Math.round(230 * (1 - error / 255));
       data[at + 2] = Math.round(230 * (1 - error / 255));
       data[at + 3] = 255;
     }
   }
-  return { data, width: columns, height };
+  return { data, width, height };
 }
 
 /**

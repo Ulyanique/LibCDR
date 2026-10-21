@@ -238,10 +238,18 @@ function formatRow(file, report) {
     errors: report.pages.filter((/** @type {any} */ page) => page.error).length,
     previews: [...previews].join('+') || '—',
     scored: scored.length,
+    // Pages whose thumbnail shows an older, smaller drawing: scored, but the
+    // number is about the file's edit history, so it stays out of the mean.
+    coarse: report.pages.filter((/** @type {any} */ page) => page.coarse).length,
+    aligned: report.pages
+      .map((/** @type {any} */ page) => page.alignment)
+      .filter((/** @type {any} */ a) => a && Math.abs(a.dx) >= 0.5),
     mean,
     cells: report.pages
       .map((/** @type {any} */ page) =>
-        page.matchPct === null ? (page.error ? 'ERR' : '—') : page.matchPct.toFixed(1),
+        page.matchPct === null
+          ? (page.error ? 'ERR' : '—')
+          : `${page.coarse ? '~' : ''}${page.matchPct.toFixed(1)}`,
       )
       .join(' '),
   };
@@ -261,6 +269,11 @@ function formatLine(row, width) {
     `draw ${String(row.drawable).padStart(4)}`,
     `unsup ${String(row.unsupported).padStart(3)}`,
     `blank ${String(row.blank).padStart(2)}`,
+    row.aligned.length > 0
+      ? `align ${row.aligned
+          .map((/** @type {any} */ a) => `${a.dx > 0 ? '+' : ''}${a.dx}:${a.error.toFixed(0)}`)
+          .join(',')}`.padEnd(11)
+      : '           ',
     `mean ${mean}`,
     cells,
   ].join('  ');
@@ -334,15 +347,33 @@ async function main() {
   for (const row of results) process.stdout.write(`${formatLine(row, nameWidth)}\n`);
 
   const scoredRows = results.filter((row) => row.mean !== null);
+  /** @type {any[]} pages scored against a thumbnail too small to resolve them */
+  const coarse = results.flatMap((row) =>
+    row.pageReports.filter((/** @type {any} */ page) => page.coarse),
+  );
   if (scoredRows.length > 0) {
-    const mean = scoredRows.reduce((sum, row) => sum + row.mean, 0) / scoredRows.length;
-    const worst = scoredRows.reduce((low, row) => (row.mean < low.mean ? row : low), scoredRows[0]);
+    // Coarse pages are listed with a `~` and kept out of the headline: their
+    // preview is thinner than the drawing's own features.
+    const fine = scoredRows.filter((row) => row.coarse === 0);
+    const basis = fine.length > 0 ? fine : scoredRows;
+    const mean = basis.reduce((sum, row) => sum + row.mean, 0) / basis.length;
+    const worst = basis.reduce((low, row) => (row.mean < low.mean ? row : low), basis[0]);
     process.stdout.write(
-      `\n${scoredRows.length} of ${results.length} file(s) scored against a Corel preview:` +
+      `\n${basis.length} of ${results.length} file(s) scored against a Corel preview:` +
         ` mean ${mean.toFixed(2)} %, worst ${worst.file} ${worst.mean.toFixed(2)} %\n` +
         `${results.filter((row) => row.blank > 0).length} file(s) with a blank page,` +
-        ` ${results.length - scoredRows.length} without any preview to compare against\n`,
+        ` ${results.length - scoredRows.length} without any preview to compare against` +
+        `${coarse.length > 0 ? `, ${coarse.length} page(s) marked ~ (thumbnail thinner than the drawing)` : ''}\n`,
     );
+    const rest = scoredRows.filter((row) => row.coarse > 0);
+    if (rest.length > 0) {
+      // Still printed: these are the files a regression would show up in first.
+      process.stdout.write(
+        `  coarse thumbnails only: ${rest
+          .map((row) => `${row.file.replace(/\.cdr$/, '')} ${row.mean.toFixed(1)}`)
+          .join(', ')}\n`,
+      );
+    }
   }
 
   if (jsonPath) {
