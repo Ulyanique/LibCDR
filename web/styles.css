@@ -446,14 +446,21 @@ figcaption { margin-top: 9px; font-size: 12px; color: var(--muted); }
 }
 .object-list li + li { border-top: 1px solid var(--line); }
 .object-row {
-  display: flex; width: 100%; gap: 12px; align-items: baseline; justify-content: space-between;
+  display: flex; width: 100%; gap: 8px; align-items: baseline; justify-content: space-between;
   padding: 7px 12px 7px calc(12px + var(--depth, 0) * 14px);
   border: 0; background: none; cursor: pointer;
   font: 400 13px/1.4 var(--sans); color: var(--ink); text-align: left;
 }
 .object-row:hover { background: var(--surface-2); }
 .object-row.is-selected { background: var(--accent-soft); }
-.object-name { font-weight: 500; }
+.object-swatch {
+  flex: none; width: 11px; height: 11px; border-radius: 3px;
+  border: 1px solid var(--line-strong); align-self: center;
+}
+.object-swatch.is-empty {
+  border-style: dashed; background: transparent;
+}
+.object-name { font-weight: 500; min-width: 0; }
 .object-meta { color: var(--muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
 .object-score {
   min-width: 38px; text-align: right;

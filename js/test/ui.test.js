@@ -235,6 +235,15 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
     'the text object is listed by its content',
   );
   assert.equal(byId(document, 'objects').hidden, false);
+  // Each row shows the object's ink as a swatch, so the list reads like a
+  // layer panel: a colour for a fill, a dashed box for an outline only.
+  const swatches = [...document.querySelectorAll('.object-swatch')];
+  assert.equal(swatches.length, 6);
+  const filled = swatches.filter((swatch) => !swatch.classList.contains('is-empty'));
+  assert.ok(filled.length > 0, 'some objects carry a fill');
+  const painted = filled.map((swatch) => swatch.style.background || swatch.style.backgroundImage);
+  assert.ok(painted.some((value) => /rgb|#/.test(value)), 'a filled swatch is painted');
+
   // Six objects scroll by hand; the filter only appears on a long list.
   assert.equal(byId(document, 'object-filter').hidden, true);
 

@@ -674,6 +674,7 @@ function renderObjects() {
   ui.objectFilter.value = '';
   ui.objectFilter.placeholder = 'Найти по имени или тексту';
   viewer.rowItems = [];
+  const targets = inkTargetsFor(state.doc?.metadata?.colorProfile);
   for (const row of rows) {
     const item = document.createElement('li');
     const button = document.createElement('button');
@@ -681,6 +682,20 @@ function renderObjects() {
     button.className = 'object-row';
     button.dataset.id = String(row.id);
     button.style.setProperty('--depth', String(row.depth));
+    // A dot of the object's own ink turns the list into a layer swatch column.
+    const swatch = document.createElement('span');
+    swatch.className = 'object-swatch';
+    const ink = rowInk(viewer.objects.get(row.id), targets);
+    if (ink?.to) {
+      swatch.style.backgroundImage = `linear-gradient(90deg, ${ink.css}, ${ink.to})`;
+      swatch.title = `${ink.label} → ${ink.toLabel}`;
+    } else if (ink) {
+      swatch.style.background = ink.css;
+      swatch.title = ink.label;
+    } else {
+      swatch.classList.add('is-empty');
+      swatch.title = 'без заливки';
+    }
     const name = document.createElement('span');
     name.className = 'object-name';
     name.textContent = `${row.group ? '▾ ' : ''}${row.name}`;
@@ -696,7 +711,7 @@ function renderObjects() {
     const score = document.createElement('span');
     score.className = 'object-score';
     score.hidden = true;
-    button.append(name, meta, score);
+    button.append(swatch, name, meta, score);
     button.addEventListener('click', () => {
       selectObject(row.id);
       if (row.box) centreOn(row.box);
@@ -846,6 +861,25 @@ function showInk(object) {
     note.textContent = 'без заливки';
     ui.selectionInk.prepend(note);
   }
+}
+
+/**
+ * The ink for one row: a solid colour, or both ends of a fountain.
+ *
+ * @param {any} object
+ * @param {ReturnType<typeof inkTargetsFor>|undefined} targets
+ * @returns {{css: string, label: string, to?: string, toLabel?: string}|null}
+ */
+function rowInk(object, targets) {
+  if (!object) return null;
+  const gradient = object.fillGradient;
+  if (gradient?.from && gradient.to) {
+    const from = previewInk(gradient.from, targets);
+    const to = previewInk(gradient.to, targets);
+    if (!from || !to) return null;
+    return { css: from.css, label: from.label, to: to.css, toLabel: to.label };
+  }
+  return object.fill ? previewInk(object.fill, targets) : null;
 }
 
 /**
