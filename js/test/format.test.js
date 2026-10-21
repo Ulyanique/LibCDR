@@ -396,6 +396,21 @@ test('payload: txsm ASCII and UTF-16LE stories', () => {
   assert.equal(text.text.content, 'Макет CMYK A4');
 });
 
+test('payload: txsm story survives zero padding behind the terminator', () => {
+  // Modern writers pad the blob behind the story's NUL terminator, and a
+  // digit-only story ("24/7" in a 2026 poster) has no letter for the loose
+  // string scan to latch onto — only the exact trailing frame finds it.
+  const payload = new Uint8Array(49);
+  const view = new DataView(payload.buffer);
+  view.setUint32(24, 1, true); // character-description confirmation for the walk
+  view.setUint32(32, 4, true); // numChars
+  view.setUint32(36, 4, true); // story length
+  payload.set([0x32, 0x34, 0x2f, 0x37], 40); // "24/7", then terminator + 4 pad bytes
+  const decoded = decodeTxsm(payload);
+  assert.equal(decoded.text, '24/7');
+  assert.equal(decoded.strings[0].encoding, 'ascii');
+});
+
 test('payload: loda geometry kinds across the corpus', () => {
   const cases = [
     ['re02_rect.cdr', 'path'],

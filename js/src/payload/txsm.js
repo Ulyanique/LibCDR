@@ -67,7 +67,11 @@ export function decodeTxsm(bytes) {
  * @returns {TxsmString|null}
  */
 function extractTrailingStory(bytes) {
-  const end = bytes[bytes.length - 1] === 0 ? bytes.length - 1 : bytes.length;
+  // The story is followed by a NUL terminator and, in modern writers, zero
+  // padding behind it (a 2026 poster pads with four extra zero bytes) — the
+  // frame must land on the last non-zero byte, not on the first pad byte.
+  let end = bytes.length;
+  while (end > 0 && bytes[end - 1] === 0) end -= 1;
   for (let offset = Math.max(0, end - 4096); offset + 4 <= end; offset += 1) {
     const length = u32(bytes, offset);
     if (!length || length > 4096 || offset + 4 + length !== end) continue;

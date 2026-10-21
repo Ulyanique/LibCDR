@@ -875,6 +875,13 @@ first even offset where a printable-ASCII tail of at least four bytes starts and
 contains a space, decodes the head as UTF-16LE and the tail as Latin-1, and
 labels the result `encoding: 'mixed'`.
 
+Behind the story's NUL terminator, modern writers pad the blob with extra
+zero bytes (a 2026 poster uses four), so the trailing frame must be matched
+against the last **non-zero** byte of the payload. That matters beyond
+tidiness: the loose fallback scan requires a letter, so a digit-only story
+(`"24/7"` in that poster) is recoverable *only* through the exact frame —
+without it the object renders as an empty white box with no warning.
+
 ### 8.5 Layer names
 
 Layer names are UTF-16LE strings at the end of the layer's `loda` payload,
