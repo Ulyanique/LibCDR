@@ -392,6 +392,14 @@ main { padding: 0 24px; }
   pointer-events: none;
 }
 
+/* Hovering a row in the list previews the object without selecting it. */
+.viewer-overlay.is-hover {
+  border-width: 1px;
+  border-style: dashed;
+  background: none;
+  opacity: 0.75;
+}
+
 .viewer-hint {
   margin: 0; padding: 7px 10px;
   border-top: 1px solid var(--line);
@@ -424,7 +432,15 @@ figcaption { margin-top: 9px; font-size: 12px; color: var(--muted); }
 .object-row:hover { background: var(--surface-2); }
 .object-row.is-selected { background: var(--accent-soft); }
 .object-name { font-weight: 500; }
-.object-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.object-meta { color: var(--muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
+.object-score {
+  min-width: 38px; text-align: right;
+  font: 500 11.5px/1 var(--mono);
+  color: var(--ok);
+  font-variant-numeric: tabular-nums;
+}
+.object-score[data-tone='warn'] { color: var(--warn); }
+.object-score[data-tone='off'] { color: var(--err); }
 
 .preview-foot {
   display: flex; align-items: baseline; justify-content: space-between;

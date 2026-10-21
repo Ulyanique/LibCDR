@@ -115,6 +115,61 @@ export function comparePixels(actual, expected, options = {}) {
 }
 
 /**
+ * Score one object's region of a whole-page comparison.
+ *
+ * The page is rasterised at thumbnail size, so a box in page millimetres maps
+ * to a handful of pixels: `(x + width/2) / width * pixels` horizontally and the
+ * same with Y flipped vertically (the model is Y-up, the raster is Y-down).
+ * Edges are **rounded** rather than widened to whole pixels: at 181 px a 1 mm
+ * object is 0.86 px, and floor/ceil would silently double it. Rects are clamped
+ * to the page, and a box that lands on no pixel at all is reported as `null`
+ * rather than as a perfect match — a 0.2 mm outline is honestly unmeasurable
+ * at this size.
+ *
+ * @param {Uint8ClampedArray} actual RGBA, whole page
+ * @param {Uint8ClampedArray} expected RGBA, same size
+ * @param {number} width raster width in pixels
+ * @param {{x: number, y: number, width: number, height: number}} box mm, Y-up
+ * @param {{width: number, height: number}} pageMm
+ * @param {{tolerance?: number}} [options]
+ * @returns {{pixels: number, differingPixels: number, matchPct: number,
+ *   meanError: number}|null}
+ */
+export function regionStats(actual, expected, width, box, pageMm, options = {}) {
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  if (actual.length !== expected.length || actual.length % 4 !== 0) {
+    throw new Error('regionStats needs two RGBA buffers of the same size');
+  }
+  const height = actual.length / 4 / width;
+  const x0 = Math.min(width, Math.max(0, Math.round((box.x / pageMm.width + 0.5) * width)));
+  const x1 = Math.min(width, Math.max(0, Math.round(((box.x + box.width) / pageMm.width + 0.5) * width)));
+  const y0 = Math.min(height, Math.max(0, Math.round((0.5 - (box.y + box.height) / pageMm.height) * height)));
+  const y1 = Math.min(height, Math.max(0, Math.round((0.5 - box.y / pageMm.height) * height)));
+  let pixels = 0;
+  let differingPixels = 0;
+  let sum = 0;
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const at = (y * width + x) * 4;
+      const dr = Math.abs(actual[at] - expected[at]);
+      const dg = Math.abs(actual[at + 1] - expected[at + 1]);
+      const db = Math.abs(actual[at + 2] - expected[at + 2]);
+      const error = dr > dg ? (dr > db ? dr : db) : dg > db ? dg : db;
+      pixels += 1;
+      sum += error;
+      if (error > tolerance) differingPixels += 1;
+    }
+  }
+  if (pixels === 0) return null;
+  return {
+    pixels,
+    differingPixels,
+    matchPct: ((pixels - differingPixels) / pixels) * 100,
+    meanError: sum / pixels,
+  };
+}
+
+/**
  * A picture of where the two renders disagree, for the "различия" toggle.
  *
  * Matching pixels come out white, differing ones red — the deeper the red, the

@@ -299,7 +299,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 424 tests, ~31 s
+npm test              # 425 tests, ~26 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -319,7 +319,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/build.test.js` | 23 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
 | `test/viewer.test.js` | 13 | the page viewer's maths: fitting, zoom around the cursor, limits, panning and clamping, stage → millimetre mapping, box percentages, paint order, hit-testing (including `test.cdr`'s real overlapping objects) |
 | `test/ui.test.js` | 4 | the actual page under jsdom: dropping a `.cdr` draws the page at a fitting scale, the object list, zoom buttons (in/out/1:1/fit), page navigation, click-to-select with the highlight box, and SVG → CDR through the page |
-| `test/web.test.js` | 49 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/web.test.js` | 50 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 
@@ -409,9 +409,13 @@ no build step and no duplicated parser.
   the cursor, drag to pan, `1:1` at 96 dpi, fit, page navigation and keyboard
   shortcuts. `web/viewer.js` holds the DOM-free maths; the object list comes
   from the model (`objectRows`) in paint order, a row click highlights the
-  shape through a percentage-positioned overlay, and a click on the page picks
-  the topmost object under the cursor (`hitTest`). JSON export and
-  per-page/all-page downloads stay where they were.
+  shape through a percentage-positioned overlay, hovering a row outlines it in
+  dashed form, and a click on the page picks the topmost object under the
+  cursor (`hitTest`). Once the page has been scored against Corel's thumbnail,
+  `regionStats()` scores each object's own box, so the list shows which shape
+  is off (the plate's raster: ~95 %, its text: ~30 % on a font-less machine)
+  instead of one number for the whole page. JSON export and per-page/all-page
+  downloads stay where they were.
 * **SVG → CDR has two paths.** The default is the vector writer from §14:
   `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
   into `ShapeSpec`s (rotation as an angle, curves and arcs flattened to segments,

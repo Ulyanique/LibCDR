@@ -46,6 +46,7 @@ import {
   diffOverlay,
   pngDataUrl,
   previewPng,
+  regionStats,
   verdict,
 } from './fidelity.js';
 
@@ -75,6 +76,7 @@ const ui = {
   pageEl: $('viewer-page'),
   image: /** @type {HTMLImageElement} */ ($('viewer-image')),
   overlay: $('viewer-overlay'),
+  hover: $('viewer-hover'),
   hint: $('viewer-hint'),
   zoomLabel: $('zoom-label'),
   zoomIn: /** @type {HTMLButtonElement} */ ($('zoom-in')),
@@ -305,6 +307,7 @@ function clearResult() {
   ui.pageEl.hidden = true;
   ui.image.removeAttribute('src');
   ui.overlay.hidden = true;
+  ui.hover.hidden = true;
   ui.toolbar.hidden = true;
   ui.hint.hidden = true;
   ui.selection.hidden = true;
@@ -621,6 +624,7 @@ function renderObjects() {
   viewer.objects = new Map();
   viewer.selection = null;
   ui.overlay.hidden = true;
+  ui.hover.hidden = true;
   ui.selection.hidden = true;
   ui.selectionClear.hidden = true;
   ui.objectList.replaceChildren();
@@ -656,11 +660,18 @@ function renderObjects() {
     } else {
       meta.textContent = row.kind;
     }
-    button.append(name, meta);
+    const score = document.createElement('span');
+    score.className = 'object-score';
+    score.hidden = true;
+    button.append(name, meta, score);
     button.addEventListener('click', () => {
       selectObject(row.id);
       if (row.box) centreOn(row.box);
     });
+    button.addEventListener('mouseenter', () => hoverObject(row.id));
+    button.addEventListener('focus', () => hoverObject(row.id));
+    button.addEventListener('mouseleave', () => hoverObject(null));
+    button.addEventListener('blur', () => hoverObject(null));
     item.append(button);
     ui.objectList.append(item);
   }
@@ -724,6 +735,25 @@ function drawSelection() {
   ui.overlay.style.top = `${percent.top}%`;
   ui.overlay.style.width = `${percent.width}%`;
   ui.overlay.style.height = `${percent.height}%`;
+}
+
+/**
+ * Dashed outline around an object while its row is hovered.
+ *
+ * @param {number|null} id
+ */
+function hoverObject(id) {
+  const object = id === null ? null : viewer.objects.get(id);
+  if (!object?.bbox) {
+    ui.hover.hidden = true;
+    return;
+  }
+  const percent = boxPercent(object.bbox, viewer.size);
+  ui.hover.hidden = false;
+  ui.hover.style.left = `${percent.left}%`;
+  ui.hover.style.top = `${percent.top}%`;
+  ui.hover.style.width = `${percent.width}%`;
+  ui.hover.style.height = `${percent.height}%`;
 }
 
 /**
@@ -861,7 +891,8 @@ async function measureRoundTrip(rebuiltUrl, pageMm) {
  * @param {number} width
  * @param {number} height
  * @param {number} token guards against a page switch during the work
- * @returns {Promise<{stats: ReturnType<typeof comparePixels>, diffUrl: string}|null>}
+ * @returns {Promise<{stats: ReturnType<typeof comparePixels>, diffUrl: string,
+ *   actual: Uint8ClampedArray, expected: Uint8ClampedArray, width: number}|null>}
  */
 async function score(oursUrl, referenceUrl, width, height, token) {
   /** @type {ImageData|null} */
@@ -887,11 +918,45 @@ async function score(oursUrl, referenceUrl, width, height, token) {
     diffUrl = '';
   }
   if (token !== state.fidelityToken) return null;
-  return { stats, diffUrl };
+  // The buffers are kept so each object can be scored on its own region; they
+  // are a thumbnail (≈180 KB each) and released by the caller.
+  return { stats, diffUrl, actual: ours.data, expected: theirs.data, width };
 }
 
 /**
- * @param {{stats: ReturnType<typeof comparePixels>, diffUrl: string}} scored
+ * Put a match percentage on every row of the object list.
+ *
+ * The whole page was scored already; the same two buffers answer the narrower
+ * question "how does *this* object look against Corel?", which is what tells a
+ * reader that the text is off while the rectangle is exact.
+ *
+ * @param {Uint8ClampedArray} actual our render, whole thumbnail
+ * @param {Uint8ClampedArray} expected Corel's thumbnail, same size
+ * @param {number} width thumbnail width in pixels
+ */
+function scoreObjects(actual, expected, width) {
+  const page = state.info?.pageSizeMm;
+  if (!page) return;
+  for (const button of ui.objectList.querySelectorAll('.object-row')) {
+    if (!(button instanceof HTMLElement)) continue;
+    const object = viewer.objects.get(Number(button.dataset.id));
+    const badge = button.querySelector('.object-score');
+    if (!object?.bbox || !(badge instanceof HTMLElement)) continue;
+    const stats = regionStats(actual, expected, width, object.bbox, page);
+    if (!stats) continue;
+    badge.hidden = false;
+    badge.textContent = `${stats.matchPct.toFixed(0)} %`;
+    badge.dataset.tone = stats.matchPct >= 99 ? 'ok' : stats.matchPct >= 90 ? 'warn' : 'off';
+    badge.title =
+      `совпадение с превью Corel ${stats.matchPct.toFixed(1)} % · ` +
+      `${stats.differingPixels} из ${stats.pixels} px · ` +
+      `среднее отклонение ${stats.meanError.toFixed(1)}/255`;
+  }
+}
+
+/**
+ * @param {{stats: ReturnType<typeof comparePixels>, diffUrl: string,
+ *   actual?: Uint8ClampedArray, expected?: Uint8ClampedArray, width?: number}} scored
  * @param {string} svgUrl what the toggle should restore
  * @param {string} reference what we compared against, for the label
  */
@@ -900,6 +965,9 @@ function showScore(scored, svgUrl, reference) {
   ui.fidelity.textContent = check.label;
   ui.fidelity.dataset.tone = check.tone;
   ui.tools.hidden = false;
+  if (scored.actual && scored.expected && state.doc) {
+    scoreObjects(scored.actual, scored.expected, scored.width);
+  }
   if (!scored.diffUrl) {
     state.fidelity = null;
     return;
@@ -1590,6 +1658,15 @@ ui.stage.addEventListener('pointerup', (event) => {
   ui.stage.classList.remove('is-panning');
   if (!drag) return;
   if (drag.moved <= 3) handleStageClick(event);
+});
+
+// Double-click zooms in at the point, the usual viewer gesture; with Shift it
+// zooms out.
+ui.stage.addEventListener('dblclick', (event) => {
+  if (ui.pageEl.hidden) return;
+  event.preventDefault();
+  const rect = ui.stage.getBoundingClientRect();
+  zoomBy(event.shiftKey ? 1 / 1.6 : 1.6, { x: event.clientX - rect.left, y: event.clientY - rect.top });
 });
 
 ui.stage.addEventListener('pointercancel', () => {

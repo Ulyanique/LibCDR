@@ -109,6 +109,53 @@ async function boot() {
   // jsdom has no object URLs; the viewer only ever stores and revokes them.
   window.URL.createObjectURL = () => 'blob:libcdr-test';
   window.URL.revokeObjectURL = () => {};
+  /**
+   * jsdom has neither images nor canvas. The fidelity pass only needs "an image
+   * of a known size" and "a 2D context that returns pixels", so both are faked
+   * with the thumbnail's real size and a white surface — every pixel then
+   * matches, which is exactly what this test wants to observe.
+   */
+  class FakeImage {
+    constructor() {
+      this.naturalWidth = 181;
+      this.naturalHeight = 256;
+      this.width = 181;
+      this.height = 256;
+      this._src = '';
+      /** @type {Record<string, Function[]>} */
+      this._listeners = {};
+    }
+    addEventListener(type, handler) {
+      (this._listeners[type] ??= []).push(handler);
+    }
+    get src() {
+      return this._src;
+    }
+    set src(value) {
+      this._src = value;
+      setTimeout(() => {
+        for (const handler of this._listeners.load ?? []) handler();
+      }, 0);
+    }
+  }
+  window.Image = /** @type {any} */ (FakeImage);
+  globalThis.Image = /** @type {any} */ (FakeImage);
+  window.HTMLCanvasElement.prototype.getContext = /** @type {any} */ (function getContext() {
+    return {
+      fillStyle: '#ffffff',
+      imageSmoothingQuality: 'high',
+      fillRect() {},
+      drawImage() {},
+      putImageData() {},
+      getImageData: (x, y, width, height) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(width * height * 4).fill(255),
+      }),
+    };
+  });
+  window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,';
+
   const stage = /** @type {HTMLElement} */ (window.document.getElementById('viewer-stage'));
   stage.getBoundingClientRect = () => ({
     x: 0,
@@ -188,6 +235,15 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
     'the text object is listed by its content',
   );
   assert.equal(byId(document, 'objects').hidden, false);
+
+  // The page was scored against Corel's thumbnail and each row got its own
+  // number — the white-on-white stub above must read as a perfect match.
+  await until(() => /совпадение/.test(byId(document, 'fidelity').textContent ?? ''), 'the fidelity score');
+  assert.equal(byId(document, 'preview-tools').hidden, false);
+  assert.equal(byId(document, 'fidelity').dataset.tone, 'ok');
+  const badges = [...document.querySelectorAll('.object-score')];
+  assert.ok(badges.length > 0, 'objects carry their own score');
+  assert.ok(badges.some((badge) => !badge.hidden && /100 %/.test(badge.textContent ?? '')));
 
   // The facts panel knows about the press and the embedded plate.
   const facts = byId(document, 'facts').textContent ?? '';

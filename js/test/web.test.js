@@ -39,6 +39,7 @@ import {
   diffOverlay,
   pngDataUrl,
   previewPng,
+  regionStats,
   verdict,
 } from '../../web/fidelity.js';
 
@@ -866,4 +867,43 @@ test('web: contentCrop() letterboxes a tall drawing', () => {
   // 0.5 aspect is taller than the margins allow, so height is the limit.
   assert.ok(Math.abs(plan.crop.sh / perMm - 267) < 0.5);
   assert.ok(Math.abs(plan.crop.sw / perMm - 267 * 0.5) < 0.5);
+});
+
+test('web: regionStats() scores one object out of a whole page', () => {
+  // A 10 × 10 page for a 10 × 10 mm sheet: one pixel is one millimetre.
+  const width = 10;
+  const height = 10;
+  const white = new Uint8ClampedArray(width * height * 4).fill(255);
+  const actual = new Uint8ClampedArray(white);
+  const expected = new Uint8ClampedArray(white);
+  // A 3 × 3 px black square at x 1…3, y 2…4, only in our render.
+  for (let y = 2; y < 5; y += 1) {
+    for (let x = 1; x < 4; x += 1) {
+      const at = (y * width + x) * 4;
+      actual[at] = 0;
+      actual[at + 1] = 0;
+      actual[at + 2] = 0;
+    }
+  }
+  const pageMm = { width: 10, height: 10 };
+  // The model is Y-up, so rows 2…4 are y 0…3 mm; columns 1…3 are x −4…−1 mm.
+  const box = { x: -4, y: 0, width: 3, height: 3 };
+  const stats = regionStats(actual, expected, width, box, pageMm);
+  assert.equal(stats.pixels, 9);
+  assert.equal(stats.differingPixels, 9);
+  assert.equal(stats.matchPct, 0);
+  assert.equal(stats.meanError, 255);
+
+  // Nothing there: an exact match, not an empty region.
+  const clean = regionStats(actual, expected, width, { x: 1, y: -4, width: 4, height: 3 }, pageMm);
+  assert.equal(clean.matchPct, 100);
+  assert.ok(clean.pixels > 0);
+
+  // A box that clamps away entirely reports null instead of 100 %.
+  assert.equal(regionStats(actual, expected, width, { x: -100, y: -100, width: 1, height: 1 }, pageMm), null);
+  // ...and a box that runs off the page is clamped, not an error.
+  const clamped = regionStats(actual, expected, width, { x: -50, y: -50, width: 100, height: 100 }, pageMm);
+  assert.equal(clamped.pixels, width * height);
+  // Buffers of different sizes are a programming error.
+  assert.throws(() => regionStats(actual, expected.subarray(4), width, box, pageMm), /same size/);
 });
