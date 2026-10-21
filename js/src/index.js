@@ -265,5 +265,5 @@ export { decodeBmp, bmpToPng } from './bitmap/bmp.js';
 export { base64Encode } from './bitmap/base64.js';
 
 // Exporters
-export { documentToSvg } from './export/svg.js';
+export { documentToSvg, fontStack } from './export/svg.js';
 export { documentToJson, objectTree } from './export/json.js';

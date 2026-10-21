@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, cmykToCss, documentToSvg } from '../src/index.js';
+import { CdrDocument, cmykToCss, documentToSvg, fontStack } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -120,6 +120,30 @@ test('svg: text is counter-flipped and carries font-size in points', () => {
   assert.ok(Math.abs(Number(size[1]) - 12 * 0.352778) < 0.001, `font-size=${size[1]}`);
   assert.match(svg, /transform="scale\(1 -1\)"/);
   assert.match(text[1], /Hello/);
+});
+
+test('svg: text carries a metric-compatible font stack and real line breaks', () => {
+  // The corpus names Arial only; a machine without it must land on a face that
+  // keeps the line lengths rather than on the browser's serif default.
+  assert.equal(
+    fontStack('Arial'),
+    "'Arial', 'Helvetica Neue', 'Helvetica', 'Liberation Sans', 'DejaVu Sans', sans-serif",
+  );
+  assert.match(fontStack('Times New Roman'), /^'Times New Roman', 'Times', .*serif$/);
+  assert.match(fontStack('Courier New'), /monospace$/);
+  assert.match(fontStack('Verdana'), /'DejaVu Sans'/);
+  // Unknown faces keep their name and get a guess at the generic family.
+  assert.equal(fontStack('Some Script'), "'Some Script', sans-serif");
+  assert.match(fontStack('Book Antiqua'), /serif$/);
+  assert.match(fontStack('Book Antiqua'), /^'Book Antiqua', 'Palatino Linotype'/);
+  assert.equal(fontStack(null), fontStack('Arial'));
+  // A generic needs no quotes.
+  assert.match(fontStack('sans-serif'), /^sans-serif/);
+
+  const svg = open('re19_text_hello_only').toSVG();
+  assert.match(svg, /font-family="(&apos;|&#39;|')Arial/);
+  assert.match(svg, /&apos;DejaVu Sans&apos;|'DejaVu Sans'/);
+  assertBalanced(svg);
 });
 
 test('svg: multi-page export and page selection', () => {

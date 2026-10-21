@@ -1041,6 +1041,12 @@ export declare class CdrDocument {
 // ──────────────────────────────────────────────────────────────────────────────
 
 export declare function documentToSvg(doc: CdrDocument, options?: SvgOptions): string;
+
+/**
+ * The document's font family followed by metric-compatible faces, as a CSS
+ * `font-family` list (e.g. `'Arial', 'Helvetica Neue', …, sans-serif`).
+ */
+export declare function fontStack(family?: string | null): string;
 export declare function documentToJson(
   doc: CdrDocument,
   options?: { pretty?: boolean },

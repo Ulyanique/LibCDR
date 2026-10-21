@@ -199,7 +199,7 @@ web/
 ## Проверки
 
 ```bash
-cd js && npm test              # 425 тестов, включая js/test/web.test.js и js/test/ui.test.js
+cd js && npm test              # 426 тестов, включая js/test/web.test.js и js/test/ui.test.js
 cd js && ./node_modules/.bin/tsc -p ../web/jsconfig.json   # 0 ошибок
 ```
 

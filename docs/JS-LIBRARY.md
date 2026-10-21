@@ -216,6 +216,12 @@ projection of the object's local box onto the stored angle; radial fountains are
 not decoded yet. Raster objects become `<image>` with a box-filtered PNG
 thumbnail inline, so the preview is self-contained.
 
+Text keeps the document's family, but appends metric-compatible faces
+(`fontStack('Arial')` → `'Arial', 'Helvetica Neue', 'Helvetica', 'Liberation
+Sans', 'DejaVu Sans', sans-serif`): a machine without the named font used to
+land on the browser's serif default and change every line length. Newlines in a
+CDR text block become `<tspan>`s, one per line.
+
 ---
 
 ## 5. Editing limits
@@ -299,7 +305,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 425 tests, ~26 s
+npm test              # 426 tests, ~26 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -311,7 +317,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/format.test.js` | 27 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
 | `test/model.test.js` | 16 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
-| `test/svg.test.js` | 14 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
+| `test/svg.test.js` | 15 | envelope, coordinate flip, primitives, rotation, text (metric-compatible font stack, real line breaks), multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
 | `test/bitmap.test.js` | 16 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
 | `test/corpus.test.js` | 9 | all 51 samples open, versions consistent, **byte-identical round-trip**, bitmap docs, differential invariants |
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |

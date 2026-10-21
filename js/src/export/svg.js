@@ -223,6 +223,71 @@ function renderObject(object, options, out, defs, rasters) {
 }
 
 /**
+ * Fonts that keep a document's line lengths when the named face is missing.
+ *
+ * CorelDRAW stores one family name. A machine without it lands on the browser
+ * default — usually a serif — and every line changes width, so the page stops
+ * matching the file for reasons that have nothing to do with the converter
+ * (`test.cdr`'s text block is the largest single difference in the corpus).
+ * These pairs are metric-compatible: Liberation Sans for Arial/Helvetica,
+ * Liberation Serif for Times, Carlito for Calibri, and so on, with the CJK
+ * and system faces last.
+ */
+const FONT_FALLBACKS = new Map([
+  ['arial', ['Helvetica Neue', 'Helvetica', 'Liberation Sans', 'DejaVu Sans', 'sans-serif']],
+  ['arial narrow', ['Arial', 'Liberation Sans Narrow', 'DejaVu Sans Condensed', 'sans-serif']],
+  ['helvetica', ['Arial', 'Liberation Sans', 'DejaVu Sans', 'sans-serif']],
+  ['helvetica neue', ['Arial', 'Liberation Sans', 'DejaVu Sans', 'sans-serif']],
+  ['times new roman', ['Times', 'Liberation Serif', 'DejaVu Serif', 'serif']],
+  ['times', ['Times New Roman', 'Liberation Serif', 'DejaVu Serif', 'serif']],
+  ['courier new', ['Courier', 'Liberation Mono', 'DejaVu Sans Mono', 'monospace']],
+  ['courier', ['Courier New', 'Liberation Mono', 'DejaVu Sans Mono', 'monospace']],
+  ['verdana', ['DejaVu Sans', 'Geneva', 'Liberation Sans', 'sans-serif']],
+  ['tahoma', ['Geneva', 'DejaVu Sans', 'Liberation Sans', 'sans-serif']],
+  ['trebuchet ms', ['DejaVu Sans', 'Liberation Sans', 'sans-serif']],
+  ['georgia', ['Liberation Serif', 'DejaVu Serif', 'serif']],
+  ['book antiqua', ['Palatino Linotype', 'URW Palladio L', 'Liberation Serif', 'serif']],
+  ['palatino linotype', ['Book Antiqua', 'URW Palladio L', 'Liberation Serif', 'serif']],
+  ['calibri', ['Carlito', 'Liberation Sans', 'DejaVu Sans', 'sans-serif']],
+  ['cambria', ['Caladea', 'Liberation Serif', 'DejaVu Serif', 'serif']],
+  ['lucida console', ['DejaVu Sans Mono', 'Liberation Mono', 'monospace']],
+]);
+
+const GENERIC_FAMILIES =
+  /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|emoji|math)$/i;
+
+/** One CSS font name: generics stay bare, anything else is quoted. */
+function cssFontName(name) {
+  if (GENERIC_FAMILIES.test(name)) return name;
+  return `'${name.replace(/'/g, '')}'`;
+}
+
+/**
+ * The document's family plus faces that keep its metrics, as a CSS list.
+ *
+ * @param {string|null|undefined} family
+ * @returns {string}
+ */
+export function fontStack(family) {
+  const name = (family ?? '').trim() || 'Arial';
+  const known = FONT_FALLBACKS.get(name.toLowerCase());
+  const generic = /mono|courier|console/i.test(name)
+    ? 'monospace'
+    : /serif|times|georgia|garamond|roman|antiqua|palatino|baskerville/i.test(name)
+      ? 'serif'
+      : 'sans-serif';
+  const stack = [name, ...(known ?? [generic])];
+  const seen = new Set();
+  const kept = stack.filter((entry) => {
+    const key = entry.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return kept.map(cssFontName).join(', ');
+}
+
+/**
  * @param {import('../model/document.js').CdrObject} object
  * @param {SvgOptions} options
  * @param {string[]} out
@@ -231,10 +296,20 @@ function renderText(object, options, out) {
   const text = object.text;
   const fill = object.fill ? colorToCss(object.fill, options.inkTargets) : '#000000';
   const sizeMm = text.fontSizePt ? (text.fontSizePt * 25.4) / 72 : (12 * 25.4) / 72;
-  const family = text.fontFamily ?? 'Arial';
+  const family = fontStack(text.fontFamily);
+  // A CDR text block stores newlines as-is; SVG needs a tspan per line, and
+  // 1.2em is the leading a text engine would use without an explicit one.
+  const lines = String(text.content ?? '').split(/\r\n|\r|\n/);
+  const body = lines
+    .map((line, index) =>
+      index === 0
+        ? escapeXml(line)
+        : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
+    )
+    .join('');
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
   out.push(
-    `          <text x="0" y="0" fill="${fill}" font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}" xml:space="preserve" transform="scale(1 -1)">${escapeXml(text.content)}</text>`,
+    `          <text x="0" y="0" fill="${fill}" font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}" xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
 }
