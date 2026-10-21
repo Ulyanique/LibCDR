@@ -115,7 +115,7 @@ const state = {
   info: null,
   /** @type {string[]} */
   objectUrls: [],
-  /** @type {{page: number, svg: string, sizeMm: {width: number, height: number}}[]} */
+  /** @type {{page: number, svg: string|null, sizeMm: {width: number, height: number}}[]} */
   pages: [],
   /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
   sourceSvgUrl: null,
@@ -371,9 +371,11 @@ async function loadCdr(file) {
   state.doc = doc;
   state.info = info;
   state.fileName = file.name;
+  // Pages are exported on first use: a ten-page document with rasters would
+  // otherwise pay for all ten SVGs before the first one is on screen.
   state.pages = doc.pages.map((page) => ({
     page: page.index,
-    svg: pageSvg(doc, page.index),
+    svg: null,
     sizeMm: { width: page.size?.width ?? 0, height: page.size?.height ?? 0 },
   }));
   state.page = state.pages[0]?.page ?? 1;
@@ -432,7 +434,7 @@ async function loadCdr(file) {
     const current = state.pages.find((entry) => entry.page === state.page);
     if (!current) return;
     const suffix = state.pages.length > 1 ? `-page${current.page}` : '';
-    download(new Blob([current.svg], { type: 'image/svg+xml' }), `${base}${suffix}.svg`);
+    download(new Blob([svgForPage(current)], { type: 'image/svg+xml' }), `${base}${suffix}.svg`);
   });
   ui.actions.append(primary);
 
@@ -441,7 +443,7 @@ async function loadCdr(file) {
     all.addEventListener('click', () => {
       for (const entry of state.pages) {
         download(
-          new Blob([entry.svg], { type: 'image/svg+xml' }),
+          new Blob([svgForPage(entry)], { type: 'image/svg+xml' }),
           `${base}-page${entry.page}.svg`,
         );
       }
@@ -919,6 +921,37 @@ function handleStageClick(event) {
 }
 
 /**
+ * The SVG for one page, exported on first use and cached afterwards.
+ *
+ * @param {{page: number, svg: string|null}} entry
+ * @returns {string}
+ */
+function svgForPage(entry) {
+  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page);
+  return entry.svg;
+}
+
+/**
+ * Export the next page while the machine is idle, so paging feels instant.
+ *
+ * @param {number} page
+ */
+function warmNextPage(page) {
+  const index = state.pages.findIndex((entry) => entry.page === page);
+  const next = state.pages[index + 1];
+  if (!next || next.svg !== null) return;
+  const run = () => {
+    try {
+      svgForPage(next);
+    } catch {
+      /* a page that fails to export simply fails again when it is opened */
+    }
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
+  else setTimeout(run, 400);
+}
+
+/**
  * @param {number} page
  */
 function selectPage(page) {
@@ -936,7 +969,7 @@ function selectPage(page) {
   if (viewer.pageUrl && viewer.pageUrl !== state.fidelity?.svgUrl) {
     URL.revokeObjectURL(viewer.pageUrl);
   }
-  const svgUrl = svgImageUrl(entry.svg);
+  const svgUrl = svgImageUrl(svgForPage(entry));
   viewer.pageUrl = svgUrl;
   // Use this page's own millimetres, not the document's first page.
   const { width, height } = entry.sizeMm ?? state.info?.pageSizeMm ?? { width: 0, height: 0 };
@@ -958,6 +991,7 @@ function selectPage(page) {
   ui.fidelity.textContent = '';
   state.fidelity = null;
   const token = (state.fidelityToken += 1);
+  warmNextPage(page);
   void measureFidelity(page, svgUrl, token, { width, height }).catch(() => {
     /* the score is a bonus: never let it break the preview */
   });
@@ -1747,6 +1781,14 @@ ui.drop.addEventListener('drop', (event) => {
 
 window.addEventListener('dragover', (event) => event.preventDefault());
 window.addEventListener('drop', (event) => event.preventDefault());
+
+// Ctrl/Cmd+O opens the picker, the way every document app does. The page has
+// no other use for the shortcut and the file never leaves the machine.
+window.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'o') return;
+  event.preventDefault();
+  ui.file.click();
+});
 
 ui.reset.addEventListener('click', () => {
   clearResult();

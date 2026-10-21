@@ -430,7 +430,10 @@ no build step and no duplicated parser.
   `regionStats()` scores each object's own box, so the list shows which shape
   is off (the plate's raster: ~95 %, its text: ~30 % on a font-less machine)
   instead of one number for the whole page. JSON export and per-page/all-page
-  downloads stay where they were. Each page uses its own `page.size`, and the
+  downloads stay where they were. Each page is exported on first show and
+  cached (`svgForPage`), with the next one warmed while idle, so a many-page
+  document does not pay for every page before drawing the first. Each page uses
+  its own `page.size`, and the
   raster strip prints through the document's press with `bitmapThumbnail`
   (ink-space averaging: one CMYK look-up per output pixel, ~50 ms instead of
   ~1.5 s for `test.cdr`'s 2097 × 1107 plate).
