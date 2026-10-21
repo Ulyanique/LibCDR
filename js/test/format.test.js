@@ -541,6 +541,27 @@ test('payload: the object-style table resolves a style to its fill and outline r
   assert.equal(decodeObjectStyleTable(new Uint8Array(4)).size, 0, 'garbage decodes to nothing');
 });
 
+test('payload: the compact (Corel 12) object-style table resolves child styles', () => {
+  // `lion.CDR` packs the head tables: fill records are 12-byte
+  // `[recordId, 0, fillId]` triplets, not the X7-era 60-byte records. Its
+  // 28 object styles are child records pointing into those two tables;
+  // with the X7 stride assumed, every one of them failed validation and
+  // the objects lost the outline their style carries.
+  const size = 12 + 12 + 4 + 12 + 32;
+  const buf = new Uint8Array(size);
+  const view = new DataView(buf.buffer);
+  const set = (at, v) => view.setUint32(at, v, true);
+  buf.set([0x73, 0x74, 0x6c, 0x74], 0); // 'stlt'
+  set(8, 1); // countA
+  set(12, 7001); set(20, 8001); // compact A record: id → fillId
+  set(24, 1); // countB
+  set(28, 7002); set(36, 8002); // B record: id → outlineId
+  // Child style: [1, childId, parentId, 0, 0, 0, fillRecord, outlineRecord]
+  set(40, 1); set(44, 9001); set(48, 0); set(64, 7001); set(68, 7002);
+  const styles = decodeObjectStyleTable(buf);
+  assert.deepEqual(styles.get(9001), { name: null, fillId: 8001, outlineId: 8002 });
+});
+
 test('color: an embedded ICC profile turns CMYK into the sRGB Corel previews with', () => {
   // Verified on real data: `tests3.cdr` embeds Coated FOGRA39 and its stored
   // thumbnail shows (0, 152, 71) for a full cyan+yellow patch; evaluating

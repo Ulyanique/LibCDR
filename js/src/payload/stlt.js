@@ -76,6 +76,15 @@ export function patchStltFontSize(bytes, raw) {
  * unpainted by skipping them; they are accounted for by `styleIds`
  * membership in `diagnostics()` but not decoded here.
  *
+ * The Corel 12 writer (`lion.CDR`) stores the head tables compactly: the
+ * fill records are the same `[recordId, 0, fillId]` triplets at 12 bytes
+ * instead of 60 (its two records map onto the file's empty and black
+ * `fild`s, and its child styles then validate). The header does not say
+ * which stride a file uses, so both are parsed and the parse that
+ * validates into more styles wins. Its tail records are byte-packed
+ * rather than word-aligned, so a decoded style also counts as defined
+ * for `diagnostics()` even when the brute-force id word set misses it.
+ *
  * Confidence: **Likely** (layout verified on three files; every record id
  * referenced by a style was found in its table, and every object style id
  * used by the corpus resolves).
@@ -85,27 +94,64 @@ export function patchStltFontSize(bytes, raw) {
  */
 export function decodeObjectStyleTable(bytes) {
   /** @type {Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>} */
-  const styles = new Map();
-  if (bytes.length < 12) return styles;
-  if (bytes[0] !== 0x73 || bytes[1] !== 0x74 || bytes[2] !== 0x6c || bytes[3] !== 0x74) return styles;
+  const empty = new Map();
+  if (bytes.length < 12) return empty;
+  if (bytes[0] !== 0x73 || bytes[1] !== 0x74 || bytes[2] !== 0x6c || bytes[3] !== 0x74) return empty;
   const countA = u32(bytes, 8);
-  const aEnd = 12 + countA * 60;
-  if (countA > 100000 || aEnd + 4 > bytes.length) return styles;
+  // Two writers lay the record tables out differently: X7-era files pad
+  // every fill record to 60 bytes, while the Corel 12 writer (`lion.CDR`)
+  // stores the same `[recordId, 0, fillId]` triplets packed at 12 bytes.
+  // Neither header says which, so parse both and keep whichever validates
+  // into more styles — the named/child scans below only accept records
+  // whose ids exist in the tables, which makes a wrong stride nearly
+  // sterile rather than wrong.
+  const wide = parseStyleTables(bytes, countA, 60);
+  const compact = parseStyleTables(bytes, countA, 12);
+  const wideStyles = wide ? scanStyleTail(bytes, wide) : empty;
+  const compactStyles = compact ? scanStyleTail(bytes, compact) : empty;
+  return compactStyles.size > wideStyles.size ? compactStyles : wideStyles;
+}
+
+/**
+ * The two record tables at the head of the style table.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} countA
+ * @param {number} strideA byte size of one fill record (60 or 12)
+ * @returns {{fillByRecord: Map<number, number>, outlineByRecord: Map<number, number>, bEnd: number}|null}
+ */
+function parseStyleTables(bytes, countA, strideA) {
+  const aEnd = 12 + countA * strideA;
+  if (countA > 100000 || aEnd + 4 > bytes.length) return null;
   /** @type {Map<number, number>} */
   const fillByRecord = new Map();
   for (let r = 0; r < countA; r += 1) {
-    const at = 12 + r * 60;
+    const at = 12 + r * strideA;
     fillByRecord.set(u32(bytes, at), u32(bytes, at + 8));
   }
   const countB = u32(bytes, aEnd);
   const bEnd = aEnd + 4 + countB * 12;
-  if (countB > 100000 || bEnd > bytes.length) return styles;
+  if (countB > 100000 || bEnd > bytes.length) return null;
   /** @type {Map<number, number>} */
   const outlineByRecord = new Map();
   for (let r = 0; r < countB; r += 1) {
     const at = aEnd + 4 + r * 12;
     outlineByRecord.set(u32(bytes, at), u32(bytes, at + 8));
   }
+  return { fillByRecord, outlineByRecord, bEnd };
+}
+
+/**
+ * Named and child styles behind the record tables.
+ *
+ * @param {Uint8Array} bytes
+ * @param {{fillByRecord: Map<number, number>, outlineByRecord: Map<number, number>, bEnd: number}} tables
+ * @returns {Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>}
+ */
+function scanStyleTail(bytes, tables) {
+  const { fillByRecord, outlineByRecord, bEnd } = tables;
+  /** @type {Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>} */
+  const styles = new Map();
   const fillOf = (/** @type {number} */ record) =>
     record && fillByRecord.has(record) ? fillByRecord.get(record) ?? null : null;
   const outlineOf = (/** @type {number} */ record) =>

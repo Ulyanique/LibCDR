@@ -2321,7 +2321,9 @@ export class CdrDocument {
       noteStyle(
         this._styles.style,
         ids.styleId,
-        this.resources.styleIds.has(ids.styleId) ? 'resolved' : 'unresolved',
+        this.resources.objectStylesById.has(ids.styleId) || this.resources.styleIds.has(ids.styleId)
+          ? 'resolved'
+          : 'unresolved',
       );
     }
     if (!jsonFill && object.fill == null && ids.fillId) {
