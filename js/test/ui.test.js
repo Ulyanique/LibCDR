@@ -235,6 +235,8 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
     'the text object is listed by its content',
   );
   assert.equal(byId(document, 'objects').hidden, false);
+  // Six objects scroll by hand; the filter only appears on a long list.
+  assert.equal(byId(document, 'object-filter').hidden, true);
 
   // The page was scored against Corel's thumbnail and each row got its own
   // number — the white-on-white stub above must read as a perfect match.

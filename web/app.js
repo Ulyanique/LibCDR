@@ -25,6 +25,7 @@ import {
   clampView,
   fitView,
   hitTest,
+  matchesRow,
   objectRows,
   panView,
   percentForScale,
@@ -91,6 +92,7 @@ const ui = {
   selectionClear: /** @type {HTMLButtonElement} */ ($('selection-clear')),
   selection: $('selection'),
   selectionInk: $('selection-ink'),
+  objectFilter: /** @type {HTMLInputElement} */ ($('object-filter')),
   objects: $('objects'),
   objectList: $('object-list'),
   caption: $('preview-caption'),
@@ -153,6 +155,9 @@ const viewer = {
   pageUrl: /** @type {string|null} */ (null),
   /** data URL of CorelDRAW's own thumbnail for the page, once measured */
   corelUrl: /** @type {string|null} */ (null),
+  /** object-list rows paired with their <li>, so the filter can hide them */
+  rowItems:
+    /** @type {Array<{item: HTMLLIElement, row: ReturnType<typeof objectRows>[number]}>} */ ([]),
   showingCorel: false,
 };
 
@@ -632,6 +637,7 @@ const KIND_LABEL = {
 /** Rebuild the object list for the page on the stage. */
 function renderObjects() {
   viewer.objects = new Map();
+  viewer.rowItems = [];
   viewer.selection = null;
   ui.overlay.hidden = true;
   ui.hover.hidden = true;
@@ -653,6 +659,11 @@ function renderObjects() {
     for (const object of root.walk()) viewer.objects.set(object.id, object);
   }
   const rows = objectRows(roots);
+  // A filter only earns its space once the list is long enough to scroll.
+  ui.objectFilter.hidden = rows.length <= 8;
+  ui.objectFilter.value = '';
+  ui.objectFilter.placeholder = 'Найти по имени или тексту';
+  viewer.rowItems = [];
   for (const row of rows) {
     const item = document.createElement('li');
     const button = document.createElement('button');
@@ -687,8 +698,25 @@ function renderObjects() {
     button.addEventListener('blur', () => hoverObject(null));
     item.append(button);
     ui.objectList.append(item);
+    viewer.rowItems.push({ item, row });
   }
   ui.objects.hidden = false;
+}
+
+/**
+ * Hide the rows that do not match, and say how many survived.
+ *
+ * @param {string} query
+ */
+function filterObjects(query) {
+  let shown = 0;
+  for (const { item, row } of viewer.rowItems) {
+    const match = matchesRow(row, query);
+    item.hidden = !match;
+    if (match) shown += 1;
+  }
+  ui.objectFilter.placeholder =
+    query.trim() === '' ? 'Найти по имени или тексту' : `${shown} из ${viewer.rowItems.length}`;
 }
 
 /**
@@ -1750,6 +1778,8 @@ function showCorel(show) {
 }
 
 ui.corelView.addEventListener('click', () => showCorel(!viewer.showingCorel));
+
+ui.objectFilter.addEventListener('input', () => filterObjects(ui.objectFilter.value));
 
 ui.pagePrev.addEventListener('click', () => {
   if (state.page > 1) selectPage(state.page - 1);

@@ -16,6 +16,7 @@ import {
   clampView,
   fitView,
   hitTest,
+  matchesRow,
   objectRows,
   paintOrder,
   panView,
@@ -169,6 +170,29 @@ test('viewer: the object list is top-first and nests groups', () => {
   assert.equal(rows[0].group, true);
   assert.equal(rows[1].group, false);
   assert.equal(rows[1].geometry, 'rect');
+});
+
+test('viewer: the object filter looks at name, text and kind', () => {
+  const row = {
+    id: 14,
+    name: 'Макет',
+    kind: 'unknown',
+    depth: 0,
+    group: false,
+    box: null,
+    text: 'Макет CMYK A4',
+    geometry: 'path',
+  };
+  assert.equal(matchesRow(row, ''), true, 'an empty query keeps everything');
+  assert.equal(matchesRow(row, '   '), true);
+  assert.equal(matchesRow(row, 'макет'), true, 'case is ignored');
+  assert.equal(matchesRow(row, 'CMYK'), true);
+  assert.equal(matchesRow(row, 'a4'), true);
+  assert.equal(matchesRow(row, 'unknown'), true, 'the kind is searchable too');
+  assert.equal(matchesRow(row, 'эллипс'), false);
+  // A shape with no name and no text can still be found by its kind.
+  assert.equal(matchesRow({ ...row, name: '', text: null, kind: 'shape' }, 'shape'), true);
+  assert.equal(matchesRow({ ...row, name: '', text: null }, 'null'), false);
 });
 
 test('viewer: clicking picks the topmost object, and children before groups', () => {

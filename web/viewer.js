@@ -256,6 +256,26 @@ export function objectRows(objects, depth = 0) {
 }
 
 /**
+ * Does a row survive the object-list filter?
+ *
+ * People look for two things in a drawing: a name they know, and a word they
+ * can see on the page. So the query is matched against the name, the text
+ * content and (so "текст" finds text even when the content is empty) the kind.
+ * Case and surrounding space are ignored; an empty query keeps everything.
+ *
+ * @param {ReturnType<typeof objectRows>[number]} row
+ * @param {string} query
+ * @returns {boolean}
+ */
+export function matchesRow(row, query) {
+  const needle = query.trim().toLowerCase();
+  if (needle === '') return true;
+  return [row.name, row.text, row.kind]
+    .filter((value) => typeof value === 'string')
+    .some((value) => value.toLowerCase().includes(needle));
+}
+
+/**
  * The topmost object whose box contains a point, or `null`.
  *
  * Groups are searched first (a group's box contains its children's), then the
