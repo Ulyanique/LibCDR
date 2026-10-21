@@ -434,6 +434,12 @@ async function loadCdr(file) {
     // content so it is seen, and this fact says why the frame is not the page.
     ui.facts.append(fact('Вне листа', String(outsidePage), 'warn'));
   }
+  const patternFills = info.diagnostics?.patternFills ?? 0;
+  if (patternFills > 0) {
+    // The records exist (pattern / bitmap fills) but are not painted yet:
+    // name the loss instead of letting the shapes look merely unfilled.
+    ui.facts.append(fact('Паттерны не рисуем', String(patternFills), 'warn'));
+  }
   if (info.bitmaps.length > 0) {
     ui.facts.append(
       fact('Растры', `${info.bitmaps.length} · ${info.bitmaps[0].width}×${info.bitmaps[0].height}`),

@@ -840,8 +840,11 @@ Each argument starts at its offset and begins with a `u32` type tag:
 
 The opacity argument is the only place a translucent fill could be stored — it
 is **not** part of the inline JSON (`"transparency": {}` is empty in every
-corpus blob). The converter therefore flattens SVG alpha over the white page
-instead of inventing an argument whose first 10–14 bytes are undocumented.
+corpus blob). It is decoded into `object.opacity` (trying the 14-byte layout
+first; a per-mille value above 1000 cannot exist, which disambiguates the two
+skips without knowing the document version) and exported as `fill-opacity`.
+No corpus file carries the argument yet, so the layout rests on upstream's
+`readOpacity` plus synthetic-payload tests (see `tools/oracle`).
 
 ### 8.4 Story strings (`txsm`) — mixed byte widths
 
@@ -1046,7 +1049,10 @@ before §2.4/§2.5 they rendered as an empty page.
 | Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument, and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
 | Guides (`typeCode` 22) | verified | `tests2.cdr` (X7, 4 pages) has 40 objects with chunk type `0x16`, all on layers called `Guides`: hairlines `0.0004 × 45.72` mm at x = −105, −8, 91 and 191 mm, stroked `rgb(0,0,255)`, with an `outl` style reference and **no** geometry section. They are report-only: `kind: 'guide'`, counted in `diagnostics().guides`, never exported, and *not* counted as `unsupported` — a guide is understood, it just is not printed, which is what Corel's own thumbnail shows too |
 | Polygon objects (`typeCode` 20) | verified | `test.cdr` object 12 (the orange triangle) is chunk type `0x14`. `parsePolygon` reads the base point list at `0x1e` and `readPolygonTransform`'s `numAngles / nextPoint / rx / ry / cx / cy` at `0x2af8`, rotates the side `numAngles` times and lays the result into the object's local space; the exported triangle's ink box matches Corel's preview to within the 1 mm stroke width |
-| Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
+| Fill opacity argument | likely | `0x1f40`: `u16 / 1000` behind 14 bytes (≥ 1300) or 10 bytes (older), per libcdr's `readOpacity`; decoded to `object.opacity`, exported as `fill-opacity`; no corpus file carries it yet |
+| Pattern / bitmap fills (`fild` types 7, 9, 10) | unknown | layout per libcdr's `readFild` (pattern id, tile size, two colours; tiles live in `patt`/`bmpf`); records are counted as `styles.fill.unsupported`, not painted |
+| `loda` kinds 6 / 37 / 38 | likely | paragraph text, `readPath`, spline (upstream names); mapped to `text`/`path` kinds, geometry via the generic node reader |
+| Coordinates before v600; Waldo container | unknown | upstream uses 16-bit coordinates for versions < 600 and a pre-RIFF Wald/Waldo container for Corel 1–2; our generation table starts at 10, so such files are out of scope and reported, not misread silently |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
 | `dashDotSpec` / `dotLength` | unknown | dashed outlines exist as keys in every style payload (`"0"` in the corpus); the pattern grammar is undocumented, so dashes are reported, not written |
 | Object JSON vs style JSON | likely | object payloads hold `color`/`width`, style payloads the full property set; whether CorelDRAW reads both is untested |
@@ -1083,7 +1089,7 @@ implementations. Useful sources, in the order they help:
 
 | Source | What it is good for | What it is not |
 |--------|---------------------|----------------|
-| [`LibreOffice/libcdr`](https://github.com/LibreOffice/libcdr) (`src/lib/CDRParser.cpp`, `CDRContentCollector.cpp`) | the authoritative *reader*: section order, `readLoda` argument table, `outl` cap/join/dash fields, opacity argument, rectangle/ellipse layouts per version | no writer, no payload catalogue, no sample corpus (its `src/test/` only has unit-test C++) |
+| [`LibreOffice/libcdr`](https://github.com/LibreOffice/libcdr) (`src/lib/CDRParser.cpp`, `CDRContentCollector.cpp`) | the authoritative *reader*: section order, `readLoda` argument table, `outl` cap/join/dash fields, opacity argument, rectangle/ellipse layouts per version. Also run as a comparison oracle (`tools/oracle`) — knowledge reimplemented, no upstream code in this repository (it is MPL-2.0; this library is MIT/Apache) | no writer, no payload catalogue, no sample corpus (its `src/test/` only has unit-test C++) |
 | [`kaitai-io/coreldraw_cdr.ksy`](https://github.com/kaitai-io/coreldraw_cdr.ksy) | a declarative second opinion on the same structures; handy for field order and for the `trfd` matrix (`type == 0x08` at `offs + 8` from X5 on) | derived from libcdr, so it repeats its blind spots |
 | [`photopea/CDR-specification`](https://github.com/photopea/CDR-specification) | the clearest text on the **container**: RIFF, `vrsn`, `DISP`, `LIST cmpr` (two zlib parts + `CPng` header), `LIST stlt` | stops at the chunk level — `loda` is literally an empty section there, so it adds nothing about geometry or appearance |
 | [uniconvertor `cdr_explorer/chunks.py`](https://sourceforge.net/p/uniconvertor/code/HEAD/tree/formats/CDR/) | chunk-name glossary (`contnr`, `rotate`, `gradient`, arg tags) | CDR 4-era, incomplete |

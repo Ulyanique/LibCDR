@@ -96,20 +96,23 @@ const PAGE_CONSUMED = new Set(['flgs', 'spid', 'bbox', 'obbx']);
  * @property {number} resolved references that produced a colour / a width
  * @property {number} empty references that landed on an explicit "none"
  * @property {number} unresolved references with no record behind them
+ * @property {number} unsupported records that exist but carry an appearance
+ *   this library does not decode yet (pattern / bitmap fills): a real loss,
+ *   reported separately so it is not mistaken for "no fill"
  * @property {Set<number>} missing the ids that went missing (first 8 kept)
  */
 
-/** @typedef {{resolved: number, empty: number, unresolved: number, missing: number[]}} StyleSummary */
+/** @typedef {{resolved: number, empty: number, unresolved: number, unsupported: number, missing: number[]}} StyleSummary */
 
 /** @returns {StyleResolution} */
 function newStyleResolution() {
-  return { resolved: 0, empty: 0, unresolved: 0, missing: new Set() };
+  return { resolved: 0, empty: 0, unresolved: 0, unsupported: 0, missing: new Set() };
 }
 
 /**
  * @param {StyleResolution} resolution
  * @param {number} id
- * @param {'resolved'|'empty'|'unresolved'} outcome
+ * @param {'resolved'|'empty'|'unresolved'|'unsupported'} outcome
  */
 function noteStyle(resolution, id, outcome) {
   resolution[outcome] += 1;
@@ -118,13 +121,14 @@ function noteStyle(resolution, id, outcome) {
 
 /**
  * @param {StyleResolution} resolution
- * @returns {{resolved: number, empty: number, unresolved: number, missing: number[]}}
+ * @returns {StyleSummary}
  */
 function summarizeStyles(resolution) {
   return {
     resolved: resolution.resolved,
     empty: resolution.empty,
     unresolved: resolution.unresolved,
+    unsupported: resolution.unsupported,
     missing: [...resolution.missing],
   };
 }
@@ -173,6 +177,8 @@ export class CdrObject {
     this.fillTile = init.fillTile ?? null;
     /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
     this.stroke = init.stroke ?? null;
+    /** @type {number|null} fill opacity 0..1 from the `0x1f40` `loda` argument */
+    this.opacity = init.opacity ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
     this.text = init.text ?? null;
     /** @type {CdrObject[]} */
@@ -2198,6 +2204,7 @@ export class CdrDocument {
       if (object.kind === 'unknown') object.kind = 'bitmap';
     }
     if (loda.fill) object.fill = loda.fill;
+    if (typeof loda.opacity === 'number') object.opacity = loda.opacity;
     if (loda.fountain) {
       // Keep a solid colour as well: consumers that cannot draw a gradient
       // still show the object instead of dropping it.
@@ -2345,7 +2352,7 @@ export class CdrDocument {
    * @param {CdrObject} object
    * @param {number} fillId
    * @param {'fillId'|'styleFillId'} refKey provenance recorded in `styleRefs`
-   * @returns {'resolved'|'empty'|'unresolved'}
+   * @returns {'resolved'|'empty'|'unresolved'|'unsupported'}
    */
   _applyFillRef(object, fillId, refKey) {
     const style = this.resources.fillStylesById.get(fillId);
@@ -2367,9 +2374,13 @@ export class CdrDocument {
       object.styleRefs = { ...object.styleRefs, [refKey]: fillId };
       return 'resolved';
     }
-    // A record that exists but declares "no fill": not a loss.
     if (style) {
       object.styleRefs = { ...object.styleRefs, [refKey]: fillId };
+      // A record that carries a fill we do not decode yet (pattern type 7,
+      // bitmap types 9/10 — see `readFild` upstream) is not "no fill": the
+      // object loses its appearance, and the count must say so.
+      if (style.fillType) return 'unsupported';
+      // A record that exists but declares "no fill": not a loss.
       return 'empty';
     }
     return 'unresolved';

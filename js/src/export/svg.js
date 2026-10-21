@@ -209,11 +209,15 @@ function renderObject(object, options, out, defs, rasters) {
 
   const geometry = object.geometry;
   const flatFill = object.fill ? colorToCss(object.fill, options.inkTargets, options.cmykTransform) : 'none';
+  // Fill opacity (`0x1f40` argument): only the fill fades; the outline stays
+  // at full strength, as upstream's `collectFillOpacity` has it.
+  const opacityAttr =
+    typeof object.opacity === 'number' && object.opacity < 1 ? ` fill-opacity="${fmt(object.opacity, 3)}"` : '';
   if (geometry?.type === 'path' && geometry.commands?.length) {
     const d = pathData(geometry.commands, geometry.closed);
     const fill = gradientFill(object, defs, pathBox(geometry), options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
-      `        <path${id} d="${d}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
+      `        <path${id} d="${d}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -231,7 +235,7 @@ function renderObject(object, options, out, defs, rasters) {
     const fill =
       gradientFill(object, defs, { x, y, width: w, height: h }, options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
-      `        <rect${id} x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
+      `        <rect${id} x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -246,7 +250,7 @@ function renderObject(object, options, out, defs, rasters) {
     const fill =
       gradientFill(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
-      `        <ellipse${id} cx="${fmt(x + rx, 4)}" cy="${fmt(y + ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
+      `        <ellipse${id} cx="${fmt(x + rx, 4)}" cy="${fmt(y + ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }

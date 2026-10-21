@@ -47,7 +47,7 @@
  */
 
 import { BinaryError, EditError } from '../errors.js';
-import { f64, i32, u32, lastIndexOfBytes, indexOfBytes } from '../binary/reader.js';
+import { f64, i32, u16, u32, lastIndexOfBytes, indexOfBytes } from '../binary/reader.js';
 import {
   UNITS_PER_MM,
   cmyk,
@@ -80,8 +80,11 @@ export const LODA_TYPE = Object.freeze({
   PATH: 3,
   TEXT: 4,
   BITMAP: 5,
+  PARAGRAPH: 6,
   POLYGON: 20,
   GUIDE: 22,
+  PATH_ALT: 37,
+  SPLINE: 38,
 });
 
 /** Object kinds inferred from `loda` type code. */
@@ -107,8 +110,14 @@ export function kindFromCode(code) {
     case 2:
       return LODA_KIND.ELLIPSE;
     case 3:
+    // 37 (`readPath` upstream) and 38 (spline) carry the same node-list
+    // geometry as 3; naming them paths keeps such objects out of the
+    // "unknown" tally even where their outline needs the generic reader.
+    case 37:
+    case 38:
       return LODA_KIND.PATH;
     case 4:
+    case 6: // paragraph text (artistic text is 4)
       return LODA_KIND.TEXT;
     case 20:
       return LODA_KIND.POLYGON;
@@ -359,6 +368,30 @@ export function extractFountain(bytes) {
   const to = typeof fill.secondaryColor === 'string' ? parseColorString(fill.secondaryColor) : null;
   if (!from || from.space !== 'cmyk' || !to || to.space !== 'cmyk') return null;
   return { angle, from, to };
+}
+
+/**
+ * Fill opacity from the `0x1f40` argument (`readOpacity` upstream).
+ *
+ * Versions ≥ 1300 keep the value behind 14 bytes, older records behind 10;
+ * either way it is a `u16` in per-mille (1000 = opaque). The decoder does
+ * not know the document version, so both positions are tried and the first
+ * plausible value wins — opacity above 1000 ‰ cannot exist, which keeps a
+ * wrong offset from being believed.
+ *
+ * @param {Uint8Array} bytes
+ * @param {Map<number, number>} offsets `loda` argument offsets by type
+ * @returns {number|null} 0..1, or `null` when the argument is absent
+ */
+function extractOpacity(bytes, offsets) {
+  const at = offsets.get(0x1f40);
+  if (at === undefined) return null;
+  for (const skip of [14, 10]) {
+    if (at + skip + 2 > bytes.length) continue;
+    const value = u16(bytes, at + skip);
+    if (value <= 1000) return value / 1000;
+  }
+  return null;
 }
 
 /**
@@ -1071,6 +1104,7 @@ export function decodeLoda(bytes) {
     styleIds: readLodaStyleIds(bytes),
     fill: extractFill(bytes),
     fountain: extractFountain(bytes),
+    opacity: extractOpacity(bytes, args.offsets),
     fillDescriptor: extractFillDescriptor(bytes),
     outline: extractOutline(bytes),
     fontFamily: extractFontFamily(bytes),

@@ -247,6 +247,30 @@ test('payload: legacy inline fill (`type: 0`, pre-2019 writer) is a solid', () =
   assert.equal(extractFill(new Uint8Array(modern)), null);
 });
 
+test('payload: loda opacity argument (0x1f40) reads per-mille alpha', () => {
+  // Minimal argument table: one argument of type 0x1f40 at offset 40, with
+  // the value behind 14 bytes (the >= 1300 layout `readOpacity` documents).
+  const bytes = new Uint8Array(96);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 96, true);
+  view.setUint32(4, 1, true); // one argument
+  view.setUint32(8, 20, true); // offsets table
+  view.setUint32(12, 24, true); // types table
+  view.setUint32(16, 3, true); // chunk type: path
+  view.setUint32(20, 40, true); // argument at 40
+  view.setUint32(24, 0x1f40, true);
+  view.setUint16(40 + 14, 500, true); // 500 per mille = 50 %
+  assert.equal(decodeLoda(bytes).opacity, 0.5);
+  view.setUint16(40 + 14, 1000, true);
+  assert.equal(decodeLoda(bytes).opacity, 1);
+});
+
+test('payload: loda kinds include paragraph text and the alt path types', () => {
+  assert.equal(kindFromCode(6), 'text');
+  assert.equal(kindFromCode(37), 'path');
+  assert.equal(kindFromCode(38), 'path');
+});
+
 test('payload: bbox decodes to millimetres', () => {
   const archive = CdrArchive.open(read('re02_rect.cdr'));
   // page1.dat carries a page-level box and the object box; the object box is

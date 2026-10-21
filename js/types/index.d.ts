@@ -968,6 +968,8 @@ export declare class CdrObject {
   fill: CmykColor | RgbColor | null;
   /** Two-stop fountain fill (`fill.type == "2"`), rendered as a linear gradient. */
   fillGradient: FountainFill | null;
+  /** Fill opacity 0..1 from the `0x1f40` `loda` argument, or `null`. */
+  opacity: number | null;
   /** Raster an object of `loda` type code 5 paints. */
   bitmap: CdrBitmap | null;
   stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null } | null;

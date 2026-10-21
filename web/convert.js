@@ -38,7 +38,8 @@ export function openDocument(input) {
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
  *   diagnostics: {unsupported: number, guides: number, salvaged: number,
- *     outsidePage: number, objects: number, types: Record<string, number>,
+ *     outsidePage: number, patternFills: number,
+ *     objects: number, types: Record<string, number>,
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]},
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
@@ -77,6 +78,7 @@ export function describe(doc) {
           guides: report.guides,
           salvaged: report.salvaged,
           outsidePage: report.outsidePage ?? 0,
+          patternFills: report.styles?.fill?.unsupported ?? 0,
           objects: report.objects,
           types: report.types,
           // A file that draws nothing should name what it does contain: the
@@ -84,7 +86,7 @@ export function describe(doc) {
           unknownChunks: report.unknownChunks.slice(0, 8),
         };
       } catch {
-        return { unsupported: 0, guides: 0, salvaged: 0, outsidePage: 0, objects: 0, types: {}, unknownChunks: [] };
+        return { unsupported: 0, guides: 0, salvaged: 0, outsidePage: 0, patternFills: 0, objects: 0, types: {}, unknownChunks: [] };
       }
     })(),
     pageSizeMm: summary.pageSizeMm,
