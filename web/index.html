@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LibCDR — конвертер CDR ⇄ SVG</title>
-<meta name="description" content="Открывайте файлы CorelDRAW прямо в браузере: просмотр, конвертация в SVG и обратно. Без загрузки на сервер, без зависимостей.">
+<title>LibCDR — просмотр CDR в браузере и конвертер CDR ⇄ SVG</title>
+<meta name="description" content="Откройте .cdr прямо в браузере: страница рисуется сразу, с масштабом, панорамой и списком объектов. Конвертация в SVG и обратно — там же. Без загрузки на сервер, без зависимостей.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Cpath d='M11 21V11h10M11 16h7' stroke='white' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/web/styles.css">
 </head>
 <body>
-<a class="skip" href="#converter">Перейти к конвертеру</a>
+<a class="skip" href="#converter">Перейти к просмотру</a>
 
 <header class="nav">
   <a class="brand" href="#top" aria-label="LibCDR, на главную">
@@ -21,7 +21,7 @@
     <span>LibCDR<span class="brand-suffix">.js</span></span>
   </a>
   <nav class="nav-links" aria-label="Разделы">
-    <a href="#converter">Конвертер</a>
+    <a href="#converter">Просмотр</a>
     <a href="#library">Библиотека</a>
     <a href="#format">Формат</a>
   </nav>
@@ -33,26 +33,27 @@
 <main>
   <section class="hero" id="top">
     <p class="eyebrow">CorelDRAW · ZCF · RIFF · SVG</p>
-    <h1>Открыть CDR<br><span class="dim">и сохранить в SVG</span></h1>
+    <h1>Открыть CDR<br><span class="dim">прямо в браузере</span></h1>
     <p class="lede">
-      Онлайн-конвертер на чистом JavaScript. Файл разбирается в браузере:
-      ZIP, RIFF-дерево и объектные блоки <code>loda</code> читаются локально,
-      ничего не загружается на сервер.
+      Перетащите файл CorelDRAW — и страница нарисуется здесь же: масштаб,
+      панорама, список объектов, сверка с эскизом Corel. Файл разбирается
+      локально (ZIP, RIFF-дерево, блоки <code>loda</code>), на сервер не уходит
+      ни байта; при необходимости — выгрузка в SVG и обратно.
     </p>
     <div class="hero-stats" aria-label="Показатели">
       <span><strong>51</strong> файл в корпусе</span>
-      <span><strong>405</strong> тестов</span>
+      <span><strong>424</strong> теста</span>
       <span><strong>0</strong> зависимостей</span>
       <span><strong>100%</strong> локально</span>
     </div>
   </section>
 
   <section class="converter" id="converter" aria-labelledby="converter-title">
-    <h2 id="converter-title" class="sr-only">Конвертер</h2>
+    <h2 id="converter-title" class="sr-only">Просмотр и конвертер</h2>
     <div class="panel">
       <div class="tabs" role="tablist" aria-label="Направление конвертации">
         <button class="tab is-active" role="tab" aria-selected="true" data-mode="cdr" id="tab-cdr">
-          CDR <span aria-hidden="true">→</span> SVG
+          Смотреть <span aria-hidden="true">CDR</span>
         </button>
         <button class="tab" role="tab" aria-selected="false" data-mode="svg" id="tab-svg">
           SVG <span aria-hidden="true">→</span> CDR
@@ -96,15 +97,51 @@
         </div>
 
         <figure class="preview-shell">
-          <div class="preview" id="preview" role="img" aria-label="Предпросмотр документа"></div>
+          <div class="viewer" id="viewer">
+            <div class="viewer-toolbar" id="viewer-toolbar" hidden>
+              <div class="viewer-group" role="group" aria-label="Масштаб">
+                <button class="viewer-btn" type="button" id="zoom-out" aria-label="Уменьшить" title="Уменьшить (−)">−</button>
+                <span class="viewer-readout" id="zoom-label" aria-live="polite">100 %</span>
+                <button class="viewer-btn" type="button" id="zoom-in" aria-label="Увеличить" title="Увеличить (+)">+</button>
+                <button class="viewer-btn" type="button" id="zoom-fit" title="Вписать страницу (F)">Вписать</button>
+                <button class="viewer-btn" type="button" id="zoom-actual" title="Масштаб 1:1, 96 dpi (0)">1:1</button>
+              </div>
+              <div class="viewer-group" id="viewer-pages" role="group" aria-label="Страницы" hidden>
+                <button class="viewer-btn" type="button" id="page-prev" aria-label="Предыдущая страница">‹</button>
+                <span class="viewer-readout" id="page-label" aria-live="polite">1 / 1</span>
+                <button class="viewer-btn" type="button" id="page-next" aria-label="Следующая страница">›</button>
+              </div>
+              <div class="viewer-group">
+                <button class="viewer-btn" type="button" id="selection-clear" aria-pressed="false" hidden>Снять выбор</button>
+              </div>
+            </div>
+            <div class="viewer-stage" id="viewer-stage" tabindex="0" role="application"
+                 aria-label="Страница документа: колесо — масштаб, перетаскивание — панорама, клик — выбор объекта">
+              <div class="viewer-page" id="viewer-page" hidden>
+                <img class="viewer-image" id="viewer-image" alt="" draggable="false">
+                <div class="viewer-overlay" id="viewer-overlay" aria-hidden="true" hidden></div>
+              </div>
+            </div>
+            <p class="viewer-hint" id="viewer-hint">
+              Колесо — масштаб · перетаскивание — панорама · клик по фигуре — выбор
+            </p>
+          </div>
           <div class="preview-foot">
-            <figcaption id="preview-caption">Предпросмотр</figcaption>
+            <figcaption>
+              <span id="preview-caption">Предпросмотр</span>
+              <span class="selection" id="selection" hidden></span>
+            </figcaption>
             <div class="preview-tools" id="preview-tools" hidden>
               <span class="fidelity" id="fidelity" data-tone="ok"></span>
               <button class="link" type="button" id="diff-toggle" aria-pressed="false">Показать различия</button>
             </div>
           </div>
         </figure>
+
+        <div class="objects" id="objects" hidden>
+          <h4>Объекты страницы <span class="dim">· сверху — нарисованные последними</span></h4>
+          <ol class="object-list" id="object-list"></ol>
+        </div>
 
         <div class="rasters" id="rasters" hidden>
           <h4>Встроенные растры <span class="dim">· каждый доступен как PNG</span></h4>

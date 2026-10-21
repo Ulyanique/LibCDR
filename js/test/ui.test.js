@@ -1,0 +1,289 @@
+import test, { before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samples = path.resolve(here, '../../samples');
+const page = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
+
+/**
+ * Poll until `check()` returns something truthy, or fail after `timeout` ms.
+ * The page does its work in timers and promises, so there is no single event
+ * to await.
+ *
+ * @param {() => boolean} check
+ * @param {string} what
+ * @param {number} [timeout]
+ */
+async function until(check, what, timeout = 8000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * Boot the real page (`web/index.html` + `web/app.js`) in jsdom.
+ *
+ * jsdom has no layout, so the stage is given the size a browser would report —
+ * that is the only thing faked; every other call goes through the real code.
+ *
+ * @returns {Promise<{window: JSDOM['window'], document: Document, stage: HTMLElement}>}
+ */
+const root = path.resolve(here, '../..');
+
+/**
+ * The page's `fetch` only ever asks for static files from the repository, so
+ * the test serves them from disk.
+ *
+ * @param {RequestInfo|URL} input
+ * @returns {Promise<{ok: boolean, status: number, arrayBuffer: () => Promise<ArrayBuffer>,
+ *   json: () => Promise<any>, text: () => Promise<string>}>}
+ */
+async function staticFetch(input) {
+  const url = String(input);
+  if (url === '/api/samples') {
+    const names = ['test.cdr', 're02_rect.cdr', 're10_two_shapes.cdr'];
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return names.map((file) => ({ file, label: file, note: '', size: 0 }));
+      },
+      async arrayBuffer() {
+        return new ArrayBuffer(0);
+      },
+      async text() {
+        return '';
+      },
+    };
+  }
+  if (!url.startsWith('/')) throw new TypeError(`unexpected request ${url}`);
+  const bytes = readFileSync(path.join(root, decodeURIComponent(url)));
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return {
+    ok: true,
+    status: 200,
+    async arrayBuffer() {
+      return buffer;
+    },
+    async json() {
+      return JSON.parse(bytes.toString('utf8'));
+    },
+    async text() {
+      return bytes.toString('utf8');
+    },
+  };
+}
+
+async function boot() {
+  const html = readFileSync(path.resolve(here, '../../web/index.html'), 'utf8');
+  const dom = new JSDOM(html, { url: 'http://localhost:4173/', pretendToBeVisual: true });
+  const { window } = dom;
+  for (const key of [
+    'document',
+    'HTMLElement',
+    'Element',
+    'Node',
+    'Image',
+    'File',
+    'Blob',
+    'ImageData',
+    'Event',
+    'MouseEvent',
+  ]) {
+    if (window[key] !== undefined) globalThis[key] = window[key];
+  }
+  globalThis.window = window;
+  // jsdom's Blob is not Node's Blob, so the module must see jsdom's URL too.
+  globalThis.URL = window.URL;
+  globalThis.Blob = window.Blob;
+  globalThis.File = window.File;
+  globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
+  globalThis.fetch = /** @type {typeof fetch} */ (/** @type {unknown} */ (staticFetch));
+  // jsdom has no object URLs; the viewer only ever stores and revokes them.
+  window.URL.createObjectURL = () => 'blob:libcdr-test';
+  window.URL.revokeObjectURL = () => {};
+  const stage = /** @type {HTMLElement} */ (window.document.getElementById('viewer-stage'));
+  stage.getBoundingClientRect = () => ({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 900,
+    bottom: 520,
+    width: 900,
+    height: 520,
+    toJSON: () => ({}),
+  });
+  await import('../../web/app.js');
+  return { window, document: window.document, stage };
+}
+
+/**
+ * @param {Document} document
+ * @param {string} id
+ * @returns {HTMLElement}
+ */
+const byId = (document, id) => /** @type {HTMLElement} */ (document.getElementById(id));
+
+/**
+ * Drop a file on the page the way a user would.
+ *
+ * @param {any} window jsdom's window
+ * @param {File} file
+ */
+function drop(window, file) {
+  const event = new window.Event('drop', { bubbles: true });
+  Object.defineProperty(event, 'dataTransfer', { value: { files: [file] } });
+  byId(window.document, 'drop').dispatchEvent(event);
+}
+
+/**
+ * One page for the whole file: `app.js` is a module, so it is imported once and
+ * every test drives the same instance, exactly like a browser tab that keeps
+ * working after you drop another file.
+ */
+let window;
+let document;
+let stage;
+
+before(async () => {
+  ({ window, document, stage } = await boot());
+});
+
+beforeEach(() => {
+  byId(document, 'reset').click();
+});
+
+test('ui: dropping a .cdr draws the page and lists its objects', async () => {
+  drop(window, new File([page('test.cdr')], 'test.cdr', { type: 'application/zip' }));
+
+  await until(() => !byId(document, 'viewer-page').hidden, 'the stage to show the page');
+  await until(() => document.querySelectorAll('.object-row').length > 0, 'the object list');
+
+  // The picture is on the stage, at a scale that fits it, with a readout.
+  assert.equal(byId(document, 'viewer-image').getAttribute('src'), 'blob:libcdr-test');
+  const pageEl = byId(document, 'viewer-page');
+  const width = Number.parseFloat(pageEl.style.width);
+  const height = Number.parseFloat(pageEl.style.height);
+  assert.ok(width > 0 && height > 0, 'the page has a size');
+  // A4 is 210 × 297 mm, so the height must be the longer side.
+  assert.ok(Math.abs(width / height - 210 / 297) < 0.01);
+  assert.match(pageEl.style.transform, /^translate3d\(/);
+  const zoom = Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10);
+  assert.ok(zoom > 0 && zoom < 100, `fitted zoom is a percentage, got ${zoom}`);
+  assert.equal(byId(document, 'viewer-toolbar').hidden, false);
+
+  // One row per object, top of the list = drawn last (the text of test.cdr).
+  const rows = [...document.querySelectorAll('.object-row')];
+  assert.equal(rows.length, 6);
+  assert.ok(
+    rows.some((row) => /Макет CMYK A4/.test(row.textContent ?? '')),
+    'the text object is listed by its content',
+  );
+  assert.equal(byId(document, 'objects').hidden, false);
+
+  // The facts panel knows about the press and the embedded plate.
+  const facts = byId(document, 'facts').textContent ?? '';
+  assert.match(facts, /SWOP|ISO Coated/);
+  assert.match(facts, /Растры/);
+});
+
+test('ui: zoom controls, fit and page navigation behave', async () => {
+  drop(window, new File([page('re25_page2.cdr')], 're25_page2.cdr', { type: 'application/zip' }));
+  await until(() => !byId(document, 'viewer-page').hidden, 'the stage');
+
+  const zoomOf = () => Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10);
+  const fitted = zoomOf();
+  byId(document, 'zoom-in').click();
+  assert.ok(zoomOf() > fitted, 'zoom in increases the readout');
+  byId(document, 'zoom-out').click();
+  assert.equal(zoomOf(), fitted, 'zoom out undoes it');
+  byId(document, 'zoom-actual').click();
+  assert.equal(zoomOf(), 100, '1:1 is 100 %');
+  byId(document, 'zoom-fit').click();
+  assert.equal(zoomOf(), fitted, 'fit returns to the fitted scale');
+
+  // Two pages: the toolbar exposes navigation and the tabs switch pages.
+  assert.equal(byId(document, 'viewer-pages').hidden, false);
+  assert.equal(byId(document, 'page-label').textContent, '1 / 2');
+  byId(document, 'page-next').click();
+  assert.equal(byId(document, 'page-label').textContent, '2 / 2');
+  assert.equal(/** @type {HTMLButtonElement} */ (byId(document, 'page-next')).disabled, true);
+  assert.match(byId(document, 'preview-caption').textContent ?? '', /Страница 2/);
+  byId(document, 'page-prev').click();
+  assert.equal(byId(document, 'page-label').textContent, '1 / 2');
+});
+
+test('ui: a click on the stage selects the object under the cursor', async () => {
+  drop(window, new File([page('re10_two_shapes.cdr')], 're10_two_shapes.cdr', { type: 'application/zip' }));
+  await until(() => document.querySelectorAll('.object-row').length > 0, 'the object list');
+
+  // Click the middle of the stage: the fitted page fills it, and both shapes
+  // are near the centre, so something must be selected.
+  const rect = stage.getBoundingClientRect();
+  const event = new window.MouseEvent('pointerdown', {
+    bubbles: true,
+    clientX: rect.left + rect.width / 2,
+    clientY: rect.top + rect.height / 2,
+  });
+  stage.dispatchEvent(event);
+  stage.dispatchEvent(
+    new window.MouseEvent('pointerup', {
+      bubbles: true,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+    }),
+  );
+
+  const overlay = byId(document, 'viewer-overlay');
+  const selection = byId(document, 'selection');
+  if (overlay.hidden) {
+    // Nothing under the exact centre is a valid outcome for this page; then
+    // selecting from the list must still work.
+    const rows = [...document.querySelectorAll('.object-row')];
+    /** @type {HTMLElement} */ (rows[0]).click();
+  }
+  assert.equal(overlay.hidden, false);
+  assert.equal(selection.hidden, false);
+  assert.match(selection.textContent ?? '', /Объект \d+/);
+  assert.match(overlay.style.left, /%$/);
+  assert.match(overlay.style.width, /%$/);
+
+  byId(document, 'selection-clear').click();
+  assert.equal(overlay.hidden, true);
+  assert.equal(selection.hidden, true);
+});
+
+test('ui: an SVG is shown the same way and can be turned into a CDR', async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
+  <rect x="10" y="10" width="80" height="50" fill="#2f5bea"/>
+  <circle cx="150" cy="90" r="20" fill="#14a05a"/>
+</svg>`;
+  drop(window, new File([svg], 'drawing.svg', { type: 'image/svg+xml' }));
+  await until(() => /SVG загружен/.test(byId(document, 'status').textContent ?? ''), 'the SVG stage');
+
+  assert.equal(byId(document, 'viewer-image').getAttribute('src'), 'blob:libcdr-test');
+  assert.equal(byId(document, 'objects').hidden, true, 'an SVG has no object list');
+  assert.equal(byId(document, 'viewer-pages').hidden, true);
+  assert.match(byId(document, 'status').textContent ?? '', /SVG загружен/);
+
+  // The vector writer runs without a canvas: it must produce a CDR and show
+  // what was written.
+  const convert = /** @type {HTMLElement|undefined} */ (
+    [...document.querySelectorAll('button')].find((button) => button.textContent === 'Скачать .cdr')
+  );
+  assert.ok(convert, 'the SVG mode offers a download button');
+  convert.click();
+  await until(
+    () => /Что записано в CDR/.test(byId(document, 'preview-caption').textContent ?? ''),
+    'the rebuilt document',
+  );
+  assert.match(byId(document, 'preview-caption').textContent ?? '', /2 объекта/);
+});

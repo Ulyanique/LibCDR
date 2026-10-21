@@ -311,28 +311,81 @@ export function bitmapThumbnail(bitmap, maxSize = 512, inkTargets) {
   }
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  const source = bitmapToRgb(bitmap, { inkTargets });
   const out = new Uint8Array(width * height * 3);
   const xRatio = bitmap.width / width;
   const yRatio = bitmap.height / height;
+
+  /**
+   * Source rows (image order, so top-down) covered by an output row.
+   *
+   * @param {number} y
+   * @returns {[number, number]}
+   */
+  const rowsFor = (y) => {
+    const start = Math.floor(y * yRatio);
+    return [start, Math.max(start + 1, Math.min(bitmap.height, Math.round((y + 1) * yRatio)))];
+  };
+  const columnsFor = (x) => {
+    const start = Math.floor(x * xRatio);
+    return [start, Math.max(start + 1, Math.min(bitmap.width, Math.round((x + 1) * xRatio)))];
+  };
+
+  if (bitmap.colorSpace === 'cmyk') {
+    // A plate is ink: average the four channels first and run the press model
+    // once per output pixel. Converting every source pixel would cost 2.3 M
+    // press look-ups for `test.cdr`'s 2097 × 1107 plate (~1 s in a browser);
+    // averaging ink is also the honest reading of "this pixel covers this much
+    // of each plate", while averaging RGB first would mix light instead.
+    for (let y = 0; y < height; y += 1) {
+      const [first, last] = rowsFor(y);
+      for (let x = 0; x < width; x += 1) {
+        const [left, right] = columnsFor(x);
+        let c = 0;
+        let m = 0;
+        let y2 = 0;
+        let k = 0;
+        let count = 0;
+        for (let imageRow = first; imageRow < last; imageRow += 1) {
+          const row = bitmap.height - 1 - imageRow;
+          for (let column = left; column < right; column += 1) {
+            const at = row * bitmap.stride + column * 4;
+            c += bitmap.pixels[at];
+            m += bitmap.pixels[at + 1];
+            y2 += bitmap.pixels[at + 2];
+            k += bitmap.pixels[at + 3];
+            count += 1;
+          }
+        }
+        const rgb = cmykToRgb(
+          { space: 'cmyk', c: c / count, m: m / count, y: y2 / count, k: k / count },
+          inkTargets,
+        );
+        const target = (y * width + x) * 3;
+        out[target] = rgb.r;
+        out[target + 1] = rgb.g;
+        out[target + 2] = rgb.b;
+      }
+    }
+    return { width, height, pixels: out };
+  }
+
+  const source = bitmapToRgb(bitmap, { inkTargets });
   for (let y = 0; y < height; y += 1) {
-    const y0 = Math.floor(y * yRatio);
-    const y1 = Math.max(y0 + 1, Math.min(bitmap.height, Math.round((y + 1) * yRatio)));
+    const [first, last] = rowsFor(y);
     for (let x = 0; x < width; x += 1) {
-      const x0 = Math.floor(x * xRatio);
-      const x1 = Math.max(x0 + 1, Math.min(bitmap.width, Math.round((x + 1) * xRatio)));
+      const [left, right] = columnsFor(x);
       let r = 0;
       let g = 0;
       let b = 0;
-      for (let sy = y0; sy < y1; sy += 1) {
-        for (let sx = x0; sx < x1; sx += 1) {
-          const at = (sy * bitmap.width + sx) * 3;
+      for (let row = first; row < last; row += 1) {
+        for (let column = left; column < right; column += 1) {
+          const at = (row * bitmap.width + column) * 3;
           r += source[at];
           g += source[at + 1];
           b += source[at + 2];
         }
       }
-      const count = (y1 - y0) * (x1 - x0);
+      const count = (last - first) * (right - left);
       const target = (y * width + x) * 3;
       out[target] = Math.round(r / count);
       out[target + 1] = Math.round(g / count);

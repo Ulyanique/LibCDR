@@ -260,10 +260,11 @@ function transformAttr(object) {
  * square (usdn 13). The object arrays arrive top-first, so the exporter walks
  * them in ascending `usdn`; objects without one keep their relative position.
  *
- * @param {import('../model/document.js').CdrObject[]} objects
- * @returns {import('../model/document.js').CdrObject[]}
+ * @template {{usdn?: number|null}} T
+ * @param {T[]} objects
+ * @returns {T[]}
  */
-function paintOrder(objects) {
+export function paintOrder(objects) {
   return [...objects].sort((left, right) => {
     const a = left.usdn ?? Number.NaN;
     const b = right.usdn ?? Number.NaN;

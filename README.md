@@ -143,7 +143,7 @@ ZIP → RIFF → indirection → payloads → document graph — with a lossless
 editing API and a CLI:
 
 ```bash
-cd js && npm test                     # 405 tests, 51/51 samples round-trip
+cd js && npm test                     # 424 tests, 51/51 samples round-trip
 node js/bin/cdr-js.js info samples/re02_rect.cdr
 node js/bin/cdr-js.js objects samples/re13_group.cdr
 node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
@@ -158,12 +158,18 @@ node js/bin/cdr-js.js bitmap samples/btm06_64x64_checker.cdr -o raster.png
 ### Demo web app (`web/`)
 
 [`web/`](web/) is a showcase, not a product: one page that loads the library
-sources directly (no bundler) and converts CDR → SVG in the browser.
+sources directly (no bundler), draws a dropped `.cdr` as a page you can zoom,
+pan and click through, and converts both ways in the browser.
 
 ```bash
 node web/server.js        # http://0.0.0.0:4173
 ```
 
+- **CDR viewed, not just converted** — the page is drawn at its real size with
+  `100 %` = 96 dpi, wheel zoom around the cursor, drag to pan, `F`/`0`/arrows,
+  page navigation, and an object list where a click highlights the shape on the
+  page (and a click on the page selects the topmost object under the cursor).
+  Every page is also scored against CorelDRAW's own thumbnail, with a diff map.
 - **CDR → SVG** — real vector export: pages, layers, shapes, text, fills and
   embedded rasters, with SVG/JSON download.
 - **SVG → CDR — experimental, two strategies.** `rect` (with `rx`), `circle`,

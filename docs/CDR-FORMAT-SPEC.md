@@ -874,9 +874,9 @@ channels are within 24/255. 51 documents:
 | 100.00 % | 25 | nothing — pixel-identical |
 | 99.5 … 100 % | 18 | anti-aliasing of sub-pixel strokes, text hinting |
 | 99 … 99.5 % | 7 | hairlines: Corel snaps a 0.076 mm outline to one preview pixel, a resolution-independent SVG keeps it sub-pixel (`re22`/`re18` add a 0.216 pt outline) |
-| 97 … 99 % | 1 | `test.cdr` (97.66 %): the embedded CMYK photograph and a bitmap, rendered through a profile we do not have |
+| 97 … 99 % | 1 | `test.cdr` (97.63 %): the embedded CMYK photograph and a bitmap, rendered through a profile we do not have |
 
-Mean 99.78 %, minimum 97.66 %. Reading `inClr:CmykProfileName` is what closed
+Mean 99.78 %, minimum 97.63 %. Reading `inClr:CmykProfileName` is what closed
 the last gap: `re13`/`re24` used to sit at 95.6 % because they were printed
 through SWOP's magenta. The X7 sample (`CDRF`, CoreVersion 1500) and its
 X8 sibling (`CDRG`, 1600) both land at 99.75 % after the style tables are read —

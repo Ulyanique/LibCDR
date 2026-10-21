@@ -10,11 +10,28 @@ import {
   openDocument,
   describe,
   pageSvg,
+  pageObjects,
   chunkTree,
   bitmapPreview,
   splitName,
   formatBytes,
 } from './convert.js';
+import {
+  PX_PER_MM,
+  actualView,
+  boxPercent,
+  boxView,
+  centredView,
+  clampView,
+  fitView,
+  hitTest,
+  objectRows,
+  panView,
+  percentForScale,
+  scaleForPercent,
+  stagePointToMm,
+  zoomView,
+} from './viewer.js';
 import {
   RASTER_TEMPLATES,
   VECTOR_TEMPLATE,
@@ -52,7 +69,26 @@ const ui = {
   facts: $('facts'),
   pages: $('pages'),
   pageTabs: $('page-tabs'),
-  preview: $('preview'),
+  viewer: $('viewer'),
+  toolbar: $('viewer-toolbar'),
+  stage: $('viewer-stage'),
+  pageEl: $('viewer-page'),
+  image: /** @type {HTMLImageElement} */ ($('viewer-image')),
+  overlay: $('viewer-overlay'),
+  hint: $('viewer-hint'),
+  zoomLabel: $('zoom-label'),
+  zoomIn: /** @type {HTMLButtonElement} */ ($('zoom-in')),
+  zoomOut: /** @type {HTMLButtonElement} */ ($('zoom-out')),
+  zoomFit: /** @type {HTMLButtonElement} */ ($('zoom-fit')),
+  zoomActual: /** @type {HTMLButtonElement} */ ($('zoom-actual')),
+  pageGroup: $('viewer-pages'),
+  pagePrev: /** @type {HTMLButtonElement} */ ($('page-prev')),
+  pageNext: /** @type {HTMLButtonElement} */ ($('page-next')),
+  pageLabel: $('page-label'),
+  selectionClear: /** @type {HTMLButtonElement} */ ($('selection-clear')),
+  selection: $('selection'),
+  objects: $('objects'),
+  objectList: $('object-list'),
   caption: $('preview-caption'),
   tools: $('preview-tools'),
   fidelity: $('fidelity'),
@@ -89,6 +125,28 @@ const state = {
   fidelity: null,
   /** @type {number} bumps on every page change so late results are dropped */
   fidelityToken: 0,
+};
+
+/**
+ * The page viewer: what is on the stage, at which zoom, and what is selected.
+ *
+ * `size` is in *page units* — millimetres for a CDR page, CSS pixels for a
+ * plain SVG — and `mmPerUnit` converts a unit into millimetres, which is what
+ * turns a scale into a percentage ("100 %" = 96 dpi).
+ */
+const viewer = {
+  page: 1,
+  size: { width: 210, height: 297 },
+  mmPerUnit: 1,
+  view: { scale: PX_PER_MM, x: 0, y: 0 },
+  /** @type {{x: number, y: number, view: {scale: number, x: number, y: number}, moved: number}|null} */
+  drag: null,
+  /** @type {number|null} */
+  selection: null,
+  /** @type {Map<number, import('../js/src/model/document.js').CdrObject>} */
+  objects: new Map(),
+  /** object URL of the page currently on the stage */
+  pageUrl: /** @type {string|null} */ (null),
 };
 
 /** @type {Map<string, Uint8Array>} */
@@ -239,7 +297,21 @@ function clearResult() {
   state.svgText = null;
   state.page = 1;
   ui.result.hidden = true;
-  ui.preview.replaceChildren();
+  viewer.objects = new Map();
+  viewer.selection = null;
+  viewer.pageUrl = null;
+  viewer.page = 1;
+  viewer.drag = null;
+  ui.pageEl.hidden = true;
+  ui.image.removeAttribute('src');
+  ui.overlay.hidden = true;
+  ui.toolbar.hidden = true;
+  ui.hint.hidden = true;
+  ui.selection.hidden = true;
+  ui.selectionClear.hidden = true;
+  ui.objects.hidden = true;
+  ui.objectList.replaceChildren();
+  ui.pageGroup.hidden = true;
   ui.facts.replaceChildren();
   ui.actions.replaceChildren();
   ui.rasterGrid.replaceChildren();
@@ -303,6 +375,13 @@ async function loadCdr(file) {
   if (info.fonts.length > 0) {
     ui.facts.append(fact('Шрифты', info.fonts.slice(0, 3).join(', ')));
   }
+  if (info.colorProfile?.cmyk) {
+    // The document names its press; that is what the CMYK preview is printed
+    // through, so it explains a colour that looks "off" in another viewer.
+    const { cmyk, rgb } = info.colorProfile;
+    ui.facts.append(fact('CMYK-профиль', cmyk.replace(' (ECI)', '')));
+    if (rgb) ui.facts.append(fact('RGB-профиль', rgb));
+  }
 
   if (state.pages.length > 1) {
     ui.pages.hidden = false;
@@ -317,6 +396,8 @@ async function loadCdr(file) {
     }
   }
 
+  // Unhide first: the viewer fits the page to the stage it can measure.
+  ui.result.hidden = false;
   selectPage(state.page);
 
   const primary = action('Скачать SVG');
@@ -389,7 +470,6 @@ async function loadCdr(file) {
   }
   setNotice(notes);
 
-  ui.result.hidden = false;
   setStatus(
     `Готово: ${info.objects} ${plural(info.objects, 'объект', 'объекта', 'объектов')} на ${info.pages} ${plural(info.pages, 'странице', 'страницах', 'страницах')}.`,
     'ok',
@@ -446,11 +526,227 @@ function pngUrl(png) {
   return url;
 }
 
+/* ------------------------------------------------------------------ viewer */
+
+/**
+ * The stage's size in CSS pixels. The element must be laid out already; while
+ * the result panel is hidden we fall back to something sane so the maths never
+ * divides by zero.
+ *
+ * @returns {{width: number, height: number}}
+ */
+function stageSize() {
+  const box = ui.stage.getBoundingClientRect();
+  return {
+    width: Math.max(160, Math.round(box.width)),
+    height: Math.max(160, Math.round(box.height)),
+  };
+}
+
+/**
+ * Put the page on the stage at `view` (clamped so it can never be lost) and
+ * update the readout.
+ *
+ * @param {{scale: number, x: number, y: number}} view
+ */
+function applyView(view) {
+  const size = stageSize();
+  viewer.view = clampView(view, viewer.size, size, 48);
+  const { scale, x, y } = viewer.view;
+  ui.pageEl.style.width = `${viewer.size.width * scale}px`;
+  ui.pageEl.style.height = `${viewer.size.height * scale}px`;
+  ui.pageEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  ui.zoomLabel.textContent = `${percentForScale(scale, viewer.mmPerUnit)} %`;
+  // A selected box is positioned in percentages, so it follows for free.
+  if (viewer.selection !== null) drawSelection();
+}
+
+/** Show the whole page. */
+function fitPage() {
+  applyView(fitView(viewer.size, stageSize(), 24));
+}
+
+/** Zoom to 100 %: one millimetre of paper on one millimetre of screen. */
+function actualSize() {
+  applyView(centredView(viewer.size, stageSize(), scaleForPercent(100, viewer.mmPerUnit)));
+}
+
+/**
+ * @param {number} factor
+ * @param {{x: number, y: number}} [anchor] stage pixels; defaults to the middle
+ */
+function zoomBy(factor, anchor) {
+  const size = stageSize();
+  applyView(zoomView(viewer.view, factor, anchor ?? { x: size.width / 2, y: size.height / 2 }));
+}
+
+/**
+ * Show a page image on the stage.
+ *
+ * @param {string} url object URL of an SVG (or PNG)
+ * @param {string} alt
+ * @param {{width: number, height: number}} size page units
+ * @param {number} mmPerUnit millimetres in one unit (1 for a CDR page)
+ * @param {{fit?: boolean}} [options]
+ */
+function showPageImage(url, alt, size, mmPerUnit, options = {}) {
+  viewer.size = size;
+  viewer.mmPerUnit = mmPerUnit;
+  ui.image.src = url;
+  ui.image.alt = alt;
+  ui.pageEl.hidden = false;
+  ui.toolbar.hidden = false;
+  ui.hint.hidden = false;
+  ui.pageGroup.hidden = state.pages.length <= 1;
+  ui.pageLabel.textContent = `${viewer.page} / ${Math.max(1, state.pages.length)}`;
+  if (options.fit !== false) {
+    // The result panel is already visible at this point, so the stage can be
+    // measured right away; the extra frame only covers a browser that has not
+    // laid the panel out yet.
+    fitPage();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fitPage);
+  }
+}
+
+/** What an object kind is called in the list when it has no name of its own. */
+const KIND_LABEL = {
+  shape: 'Фигура',
+  text: 'Текст',
+  group: 'Группа',
+  unknown: 'Объект',
+};
+
+/** Rebuild the object list for the page on the stage. */
+function renderObjects() {
+  viewer.objects = new Map();
+  viewer.selection = null;
+  ui.overlay.hidden = true;
+  ui.selection.hidden = true;
+  ui.selectionClear.hidden = true;
+  ui.objectList.replaceChildren();
+  if (!state.doc) {
+    ui.objects.hidden = true;
+    return;
+  }
+  const roots = pageObjects(state.doc, viewer.page);
+  if (roots.length === 0) {
+    ui.objects.hidden = true;
+    return;
+  }
+  for (const root of roots) {
+    for (const object of root.walk()) viewer.objects.set(object.id, object);
+  }
+  const rows = objectRows(roots);
+  for (const row of rows) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'object-row';
+    button.dataset.id = String(row.id);
+    button.style.setProperty('--depth', String(row.depth));
+    const name = document.createElement('span');
+    name.className = 'object-name';
+    name.textContent = `${row.group ? '▾ ' : ''}${row.name}`;
+    const meta = document.createElement('span');
+    meta.className = 'object-meta';
+    if (row.text) {
+      meta.textContent = `«${row.text.length > 28 ? `${row.text.slice(0, 27)}…` : row.text}»`;
+    } else if (row.box) {
+      meta.textContent = `${round(row.box.width)} × ${round(row.box.height)} мм`;
+    } else {
+      meta.textContent = row.kind;
+    }
+    button.append(name, meta);
+    button.addEventListener('click', () => {
+      selectObject(row.id);
+      if (row.box) centreOn(row.box);
+    });
+    item.append(button);
+    ui.objectList.append(item);
+  }
+  ui.objects.hidden = false;
+}
+
+/**
+ * Centre the current zoom on a box without changing the scale.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} box page units
+ */
+function centreOn(box) {
+  const size = stageSize();
+  const { scale } = viewer.view;
+  applyView({
+    scale,
+    x: size.width / 2 - (box.x + box.width / 2 + viewer.size.width / 2) * scale,
+    y: size.height / 2 - (viewer.size.height / 2 - (box.y + box.height / 2)) * scale,
+  });
+}
+
+/**
+ * Highlight one object, or clear the highlight with `null`.
+ *
+ * @param {number|null} id
+ */
+function selectObject(id) {
+  viewer.selection = id ?? null;
+  const object = id === null ? null : viewer.objects.get(id);
+  for (const button of ui.objectList.querySelectorAll('.object-row')) {
+    if (!(button instanceof HTMLElement)) continue;
+    button.classList.toggle('is-selected', button.dataset.id === String(id));
+  }
+  if (!object || !object.bbox) {
+    ui.overlay.hidden = true;
+    ui.selection.hidden = true;
+    ui.selectionClear.hidden = true;
+    ui.selectionClear.setAttribute('aria-pressed', 'false');
+    return;
+  }
+  drawSelection();
+  ui.selectionClear.hidden = false;
+  ui.selectionClear.setAttribute('aria-pressed', 'true');
+  ui.selection.hidden = false;
+  const bits = [`Объект ${object.id}`, object.name ?? object.kind];
+  if (object.text?.content) bits.push(`«${object.text.content.slice(0, 40)}»`);
+  else bits.push(`${round(object.bbox.width)} × ${round(object.bbox.height)} мм`);
+  ui.selection.textContent = bits.join(' · ');
+}
+
+/** Position the highlight over the selected object's box. */
+function drawSelection() {
+  const object = viewer.selection === null ? null : viewer.objects.get(viewer.selection);
+  if (!object?.bbox) {
+    ui.overlay.hidden = true;
+    return;
+  }
+  const percent = boxPercent(object.bbox, viewer.size);
+  ui.overlay.hidden = false;
+  ui.overlay.style.left = `${percent.left}%`;
+  ui.overlay.style.top = `${percent.top}%`;
+  ui.overlay.style.width = `${percent.width}%`;
+  ui.overlay.style.height = `${percent.height}%`;
+}
+
+/**
+ * A click (not a drag) on the stage selects the topmost object under it.
+ *
+ * @param {PointerEvent} event
+ */
+function handleStageClick(event) {
+  if (!state.doc) return;
+  const rect = ui.stage.getBoundingClientRect();
+  const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  const at = stagePointToMm(point, viewer.view, viewer.size);
+  const roots = pageObjects(state.doc, viewer.page);
+  const hit = hitTest(roots, at);
+  selectObject(hit?.id ?? null);
+}
+
 /**
  * @param {number} page
  */
 function selectPage(page) {
   state.page = page;
+  viewer.page = page;
   const entry = state.pages.find((candidate) => candidate.page === page);
   if (!entry) return;
   for (const button of ui.pageTabs.querySelectorAll('.page-tab')) {
@@ -458,14 +754,20 @@ function selectPage(page) {
     button.classList.toggle('is-active', isActive);
     button.setAttribute('aria-selected', String(isActive));
   }
-  ui.preview.replaceChildren();
-  const image = document.createElement('img');
-  image.alt = `Страница ${page}`;
+  // Free the previous page's blob, unless the difference map still points at
+  // it (the toggle would then break).
+  if (viewer.pageUrl && viewer.pageUrl !== state.fidelity?.svgUrl) {
+    URL.revokeObjectURL(viewer.pageUrl);
+  }
   const svgUrl = svgImageUrl(entry.svg);
-  image.src = svgUrl;
-  ui.preview.append(image);
+  viewer.pageUrl = svgUrl;
   const { width, height } = state.info?.pageSizeMm ?? { width: 0, height: 0 };
+  showPageImage(svgUrl, `Страница ${page}`, { width, height }, 1);
   ui.caption.textContent = `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
+  ui.pageLabel.textContent = `${page} / ${Math.max(1, state.pages.length)}`;
+  ui.pagePrev.disabled = page <= 1;
+  ui.pageNext.disabled = page >= state.pages.length;
+  renderObjects();
 
   // Corel's own thumbnail is the only ground truth we have for the page; score
   // against it in the background so the picture is never blocked by it.
@@ -608,14 +910,32 @@ function showScore(scored, svgUrl, reference) {
 }
 
 /**
+ * Load an image, giving up instead of waiting forever.
+ *
+ * A page that never fires `load` (a broken blob, a browser that refuses the
+ * SVG) must not leave the viewer hanging: after `timeout` the caller gets
+ * `null` and carries on without the picture.
+ *
  * @param {string} url
+ * @param {number} [timeout] ms
  * @returns {Promise<HTMLImageElement|null>}
  */
-function loadImage(url) {
+function loadImage(url, timeout = 5000) {
   return new Promise((resolve) => {
     const image = new Image();
-    image.addEventListener('load', () => resolve(image), { once: true });
-    image.addEventListener('error', () => resolve(null), { once: true });
+    let settled = false;
+    /** @type {ReturnType<typeof setTimeout>} */
+    let timer = setTimeout(() => {}, 0);
+    /** @param {HTMLImageElement|null} value */
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    image.addEventListener('load', () => finish(image), { once: true });
+    image.addEventListener('error', () => finish(null), { once: true });
+    timer = setTimeout(() => finish(null), timeout);
     image.src = url;
   });
 }
@@ -727,13 +1047,24 @@ async function loadSvg(file) {
   ui.name.textContent = file.name;
   ui.sub.textContent = `${formatBytes(new Blob([text]).size)} · SVG`;
 
-  const image = document.createElement('img');
-  image.alt = 'Предпросмотр SVG';
   state.sourceSvgUrl = svgImageUrl(text);
-  image.src = state.sourceSvgUrl;
-  ui.preview.replaceChildren(image);
+  // Unhide before drawing: the viewer fits the page to the stage it measures.
+  ui.result.hidden = false;
+  // An SVG has no paper size, so the viewer works in its own pixels: 100 %
+  // means one image pixel per screen pixel.
+  const natural = await imageSize(state.sourceSvgUrl);
+  showPageImage(
+    state.sourceSvgUrl,
+    'Исходный SVG',
+    { width: natural?.width || 800, height: natural?.height || 600 },
+    1 / PX_PER_MM,
+  );
   ui.caption.textContent = 'Исходный SVG';
   ui.tools.hidden = true;
+  ui.selection.hidden = true;
+  ui.selectionClear.hidden = true;
+  ui.objects.hidden = true;
+  viewer.objects = new Map();
 
   const lengths = [...text.matchAll(/<(rect|circle|ellipse|line|polyline|polygon|path|text|image|use)\b/gi)].length;
   ui.facts.replaceChildren(
@@ -899,11 +1230,17 @@ async function convertToVector(base) {
 
   // Show what was actually written, by re-reading the produced document.
   const built = openDocument(result.bytes);
-  const image = document.createElement('img');
-  image.alt = 'Векторный CDR, прочитанный обратно';
   const rebuiltUrl = svgImageUrl(pageSvg(built, built.pages[0]?.index ?? 1, { background: null }));
-  image.src = rebuiltUrl;
-  ui.preview.replaceChildren(image);
+  const pageMm = built.pageSizeMm();
+  viewer.page = built.pages[0]?.index ?? 1;
+  showPageImage(
+    rebuiltUrl,
+    'Векторный CDR, прочитанный обратно',
+    { width: pageMm.width, height: pageMm.height },
+    1,
+  );
+  ui.pageGroup.hidden = true;
+  ui.objects.hidden = true;
   ui.caption.textContent =
     `Что записано в CDR: ${result.placed.length} ` +
     `${plural(result.placed.length, 'объект', 'объекта', 'объектов')} · ` +
@@ -936,10 +1273,14 @@ async function convertToRaster(base) {
     height: template.height,
   });
   if (previewUrl) {
-    const image = document.createElement('img');
-    image.alt = 'Растр, который попадёт в CDR';
-    image.src = previewUrl;
-    ui.preview.replaceChildren(image);
+    showPageImage(
+      previewUrl,
+      'Растр, который попадёт в CDR',
+      { width: template.width, height: template.height },
+      1 / PX_PER_MM,
+    );
+    ui.pageGroup.hidden = true;
+    ui.objects.hidden = true;
     ui.caption.textContent =
       `Результат: ${template.width} × ${template.height} px, поля белые · ` +
       `на странице ${round(result.boxMm.width)} × ${round(result.boxMm.height)} мм`;
@@ -1188,11 +1529,129 @@ ui.reset.addEventListener('click', () => {
   setStatus('');
 });
 
+/* -------------------------------------------------------- viewer controls */
+
+ui.zoomIn.addEventListener('click', () => zoomBy(1.25));
+ui.zoomOut.addEventListener('click', () => zoomBy(1 / 1.25));
+ui.zoomFit.addEventListener('click', () => fitPage());
+ui.zoomActual.addEventListener('click', () => actualSize());
+
+ui.selectionClear.addEventListener('click', () => selectObject(null));
+
+ui.pagePrev.addEventListener('click', () => {
+  if (state.page > 1) selectPage(state.page - 1);
+});
+ui.pageNext.addEventListener('click', () => {
+  if (state.page < state.pages.length) selectPage(state.page + 1);
+});
+
+// Wheel zooms towards the cursor, the way image viewers do; preventing the
+// default keeps the page behind from scrolling away under the pointer.
+ui.stage.addEventListener(
+  'wheel',
+  (event) => {
+    if (ui.pageEl.hidden) return;
+    event.preventDefault();
+    const rect = ui.stage.getBoundingClientRect();
+    const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const step = event.deltaMode === 1 ? 0.05 : 0.0015;
+    zoomBy(Math.exp(-event.deltaY * step), anchor);
+  },
+  { passive: false },
+);
+
+ui.stage.addEventListener('pointerdown', (event) => {
+  if (ui.pageEl.hidden || event.button !== 0) return;
+  viewer.drag = { x: event.clientX, y: event.clientY, view: viewer.view, moved: 0 };
+  if (typeof ui.stage.setPointerCapture === 'function') {
+    try {
+      ui.stage.setPointerCapture(event.pointerId);
+    } catch {
+      /* older browsers: dragging still works without capture */
+    }
+  }
+});
+
+ui.stage.addEventListener('pointermove', (event) => {
+  const drag = viewer.drag;
+  if (!drag) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
+  if (drag.moved > 3) {
+    ui.stage.classList.add('is-panning');
+    applyView(panView(drag.view, dx, dy));
+  }
+});
+
+ui.stage.addEventListener('pointerup', (event) => {
+  const drag = viewer.drag;
+  viewer.drag = null;
+  ui.stage.classList.remove('is-panning');
+  if (!drag) return;
+  if (drag.moved <= 3) handleStageClick(event);
+});
+
+ui.stage.addEventListener('pointercancel', () => {
+  viewer.drag = null;
+  ui.stage.classList.remove('is-panning');
+});
+
+ui.stage.addEventListener('keydown', (event) => {
+  if (ui.pageEl.hidden) return;
+  const size = stageSize();
+  const pan = 60;
+  switch (event.key) {
+    case '+':
+    case '=':
+      zoomBy(1.25);
+      break;
+    case '-':
+    case '_':
+      zoomBy(1 / 1.25);
+      break;
+    case '0':
+      actualSize();
+      break;
+    case 'f':
+    case 'F':
+      fitPage();
+      break;
+    case 'ArrowLeft':
+      applyView(panView(viewer.view, pan, 0));
+      break;
+    case 'ArrowRight':
+      applyView(panView(viewer.view, -pan, 0));
+      break;
+    case 'ArrowUp':
+      applyView(panView(viewer.view, 0, pan));
+      break;
+    case 'ArrowDown':
+      applyView(panView(viewer.view, 0, -pan));
+      break;
+    case 'Escape':
+      selectObject(null);
+      break;
+    default:
+      return;
+  }
+  if (event.key !== 'Escape') event.preventDefault();
+});
+
+// A stage whose size changed (window resize, panel layout) keeps the page
+// fitted rather than clipped.
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  if (ui.pageEl.hidden) return;
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => fitPage(), 120);
+});
+
 // The preview toggles between our SVG and the difference map, so the "score"
 // above can be inspected instead of taken on faith.
 ui.diffToggle.addEventListener('click', () => {
   const fidelity = state.fidelity;
-  const image = ui.preview.querySelector('img');
+  const image = ui.image;
   if (!fidelity || !image) return;
   fidelity.showingDiff = !fidelity.showingDiff;
   image.src = fidelity.showingDiff ? fidelity.diffUrl : fidelity.svgUrl;

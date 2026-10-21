@@ -299,7 +299,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 405 tests, ~22 s
+npm test              # 424 tests, ~31 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -317,6 +317,8 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/cli.test.js` | 15 | every CLI command as a subprocess, exit codes, write guards, `bitmap` export, `build` with paths/rotation |
 | `test/types.test.js` | 4 | `types/index.d.ts` matches the runtime export surface |
 | `test/build.test.js` | 23 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
+| `test/viewer.test.js` | 13 | the page viewer's maths: fitting, zoom around the cursor, limits, panning and clamping, stage → millimetre mapping, box percentages, paint order, hit-testing (including `test.cdr`'s real overlapping objects) |
+| `test/ui.test.js` | 4 | the actual page under jsdom: dropping a `.cdr` draws the page at a fitting scale, the object list, zoom buttons (in/out/1:1/fit), page navigation, click-to-select with the highlight box, and SVG → CDR through the page |
 | `test/web.test.js` | 49 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
@@ -341,7 +343,7 @@ comparing with `previews/page1.png` measurements (a 50 × 30 mm rectangle at
 x 18.56 mm, a 40 mm circle centred, a 100 × 100 mm rounded square), and then for
 the whole corpus: every page is compared with Corel's own thumbnail at the
 thumbnail's size and the match is reported in percent (mean 99.78 %, 25 files
-pixel-identical, nothing below 97.66 % — the table is in
+pixel-identical, nothing below 97.63 % — the table is in
 `docs/CDR-FORMAT-SPEC.md` §11.2). The same comparison is what the web app shows
 under the preview (`web/fidelity.js`).
 
@@ -374,6 +376,13 @@ under the preview (`web/fidelity.js`).
   sample) runs in ~6 s.
 * The pure-JS inflater handles the corpus without native modules; `write()`
   without edits never re-compresses anything.
+* A CMYK raster is downsampled **in ink space**: `bitmapThumbnail()` averages
+  the four channels per output pixel and runs the press model once, instead of
+  converting all 2.3 M pixels of `test.cdr`'s 2097 × 1107 plate and then
+  averaging RGB. `pageSvg()` for that page went from ~1.1 s to ~0.16 s, and
+  averaging ink is the honest reading of a thumbnail — it says "this pixel
+  covers this much of each plate". Matching Corel's thumbnail moved by 0.03
+  percentage points (97.66 → 97.63 %).
 
 ---
 
@@ -394,9 +403,15 @@ ends, and Node services.
 in the browser: the page imports `/js/src/index.js` as an ES module, so there is
 no build step and no duplicated parser.
 
-* **CDR → SVG** is the real, vector path: `doc.toSVG({ pageIndex })` per page,
-  rendered through an `<img>` blob (so embedded SVG scripts never execute),
-  plus JSON export and per-page/all-page downloads.
+* **The dropped file is viewed, not just converted.** `doc.toSVG({ pageIndex })`
+  per page is drawn through an `<img>` blob (embedded SVG scripts never
+  execute) on a stage that behaves like an image viewer: wheel zoom anchored at
+  the cursor, drag to pan, `1:1` at 96 dpi, fit, page navigation and keyboard
+  shortcuts. `web/viewer.js` holds the DOM-free maths; the object list comes
+  from the model (`objectRows`) in paint order, a row click highlights the
+  shape through a percentage-positioned overlay, and a click on the page picks
+  the topmost object under the cursor (`hitTest`). JSON export and
+  per-page/all-page downloads stay where they were.
 * **SVG → CDR has two paths.** The default is the vector writer from §14:
   `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
   into `ShapeSpec`s (rotation as an angle, curves and arcs flattened to segments,

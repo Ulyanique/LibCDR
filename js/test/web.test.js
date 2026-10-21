@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, bitmapToRgb, cmykToRgb, parseBitmaps } from '../src/index.js';
+import { CdrDocument, bitmapToRgb, cmykToRgb, inkTargetsFor, parseBitmaps } from '../src/index.js';
 import {
   openDocument,
   describe,
@@ -59,6 +59,19 @@ test('web: describe() summarises a document for the UI', () => {
   assert.deepEqual(info.bitmaps, []);
   assert.deepEqual(info.warnings, []);
   assert.deepEqual(info.pageList, [{ index: 1, objects: 1, layers: 5 }]);
+  assert.equal(info.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
+});
+
+test('web: describe() reports the press the document was saved for', () => {
+  // The UI shows this next to the facts: it is why the CMYK preview of the
+  // same ink can look different in another application.
+  assert.equal(
+    describe(open('re13_group.cdr')).colorProfile.cmyk,
+    'ISO Coated v2 (ECI)',
+  );
+  // X7/X8 documents predate the colour-management block.
+  const x7 = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  assert.equal(describe(open(x7)).colorProfile, null);
 });
 
 test('web: pageSvg() exports a single page', () => {
@@ -78,6 +91,14 @@ test('web: describe() lists embedded rasters', () => {
   assert.equal(info.bitmaps[0].width, 256);
   assert.equal(info.bitmaps[0].bitsPerPixel, 24);
   assert.equal(info.bitmaps[0].bytes, 256 * 768);
+});
+
+test('web: bitmapPreview() prints a CMYK raster through the given press', () => {
+  const [plate] = open('test.cdr').bitmaps();
+  const swop = bitmapPreview(plate, 8);
+  const iso = bitmapPreview(plate, 8, inkTargetsFor('ISO Coated v2 (ECI)'));
+  assert.equal(iso.width, swop.width);
+  assert.notDeepEqual(Array.from(iso.png), Array.from(swop.png));
 });
 
 test('web: bitmapPreview() downsamples and encodes a PNG', () => {

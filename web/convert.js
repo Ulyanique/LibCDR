@@ -32,6 +32,8 @@ export function openDocument(input) {
  *   product: string|null, coreVersion: number|null, form: string|null,
  *   layout: string|null, pages: number, layers: number, objects: number,
  *   pageSizeMm: {width: number, height: number}, fonts: string[],
+ *   colorProfile: {cmyk: string|null, rgb: string|null, grayscale: string|null,
+ *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
  *   pageList: {index: number, objects: number, layers: number}[],
@@ -63,6 +65,8 @@ export function describe(doc) {
     objects: summary.objects,
     pageSizeMm: summary.pageSizeMm,
     fonts: summary.fonts,
+    // The press the document was saved for; the preview is rendered through it.
+    colorProfile: doc.metadata?.colorProfile ?? null,
     bitmaps,
     warnings: summary.warnings,
     pageList: doc.pages.map((page) => ({
@@ -71,6 +75,20 @@ export function describe(doc) {
       layers: page.layers.length,
     })),
   };
+}
+
+/**
+ * The objects of one page, as the exporter sees them: every layer, in layer
+ * order (the viewer re-sorts them into paint order for its list).
+ *
+ * @param {import('../js/src/model/document.js').CdrDocument} doc
+ * @param {number} pageIndex 1-based
+ * @returns {import('../js/src/model/document.js').CdrObject[]}
+ */
+export function pageObjects(doc, pageIndex) {
+  const page = doc.pages[pageIndex - 1];
+  if (!page) return [];
+  return page.layers.flatMap((layer) => layer.objects);
 }
 
 /**
