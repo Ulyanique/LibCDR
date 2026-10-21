@@ -255,8 +255,9 @@ function svgImageUrl(svgText) {
  * @param {string} value
  * @returns {HTMLElement}
  */
-function fact(label, value) {
+function fact(label, value, tone) {
   const wrapper = document.createElement('div');
+  if (tone) wrapper.className = `is-${tone}`;
   const dt = document.createElement('dt');
   dt.textContent = label;
   const dd = document.createElement('dd');
@@ -395,6 +396,16 @@ async function loadCdr(file) {
     fact('Объекты', String(info.objects)),
     fact('Лист', `${round(info.pageSizeMm.width)} × ${round(info.pageSizeMm.height)} мм`),
   );
+  const unsupported = info.diagnostics?.unsupported ?? 0;
+  if (unsupported > 0) {
+    // Say it out loud: a file that draws nothing is a decoder gap, not a bug
+    // in the viewer, and the count is what a bug report needs.
+    ui.facts.append(fact('Без геометрии', String(unsupported), 'warn'));
+  }
+  const salvaged = info.diagnostics?.salvaged ?? 0;
+  if (salvaged > 0) {
+    ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
+  }
   if (info.bitmaps.length > 0) {
     ui.facts.append(
       fact('Растры', `${info.bitmaps.length} · ${info.bitmaps[0].width}×${info.bitmaps[0].height}`),

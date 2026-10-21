@@ -58,8 +58,15 @@ export class CdrObject {
   constructor(init) {
     /** @type {number} */
     this.id = init.id;
-    /** @type {'shape'|'curve'|'text'|'group'|'unknown'} */
+    /** @type {'shape'|'curve'|'text'|'group'|'bitmap'|'unknown'} */
     this.kind = init.kind ?? 'unknown';
+    /**
+     * The object was found somewhere the format does not normally put a
+     * drawable (an unreachable list, a stray `obj` on the page). Kept so the
+     * viewer can still show it and the diagnostics can count it.
+     * @type {boolean}
+     */
+    this.salvaged = init.salvaged ?? false;
     /** @type {string|null} */
     this.name = init.name ?? null;
     /** @type {{x: number, y: number, width: number, height: number}|null} millimetres */
@@ -326,6 +333,13 @@ export class CdrDocument {
     this._nextId = 1;
     /** offsets → indirection entries, filled during enrichment */
     this._indirections = new Map();
+    /**
+     * RIFF offsets of every `obj`/`grp` that has been lowered into an object.
+     * Shared across pages, so the salvage pass can tell a stray drawable from
+     * one a page already claimed.
+     * @type {Set<number>}
+     */
+    this._lowered = new Set();
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
     this._bitmaps = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
@@ -415,6 +429,104 @@ export class CdrDocument {
       fonts: this.resources.fonts.map((f) => f.family).filter(Boolean),
       warnings: this.warnings,
     };
+  }
+
+  /**
+   * What the parser found and what it could not name.
+   *
+   * A viewer shows a page; when a page looks empty, the useful question is
+   * *what is in the file that we did not decode*. This walks the whole
+   * document graph and reports object counts by kind and `loda` type code, the
+   * objects that ended up without a shape, the ones salvaged from an unexpected
+   * place in the tree, and a histogram of the chunk names we never consumed —
+   * which is the shopping list for the next decoder.
+   *
+   * The master page is reported separately: its objects are guides and the
+   * desktop, not drawing content, and counting them as "unsupported" would
+   * make every file look broken.
+   *
+   * @returns {{pages: number, layers: number, objects: number, drawable: number,
+   *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
+   *   kinds: Record<string, number>, master: {objects: number, drawable: number},
+   *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
+   */
+  diagnostics() {
+    const report = {
+      pages: this.pages.length,
+      layers: 0,
+      objects: 0,
+      drawable: 0,
+      groups: 0,
+      unsupported: 0,
+      salvaged: 0,
+      types: {},
+      kinds: {},
+      master: { objects: 0, drawable: 0 },
+      unknownChunks: [],
+    };
+    /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
+    const chunks = new Map();
+    /** @param {any[]} unknown */
+    const noteChunks = (unknown) => {
+      for (const entry of unknown ?? []) {
+        if (!entry?.name) continue;
+        const key = `${entry.path}|${entry.name}`;
+        const seen = chunks.get(key);
+        if (seen) {
+          seen.count += 1;
+          seen.size += entry.size ?? 0;
+        } else {
+          chunks.set(key, {
+            name: entry.name,
+            path: entry.path ?? entry.name,
+            count: 1,
+            size: entry.size ?? 0,
+          });
+        }
+      }
+    };
+    /** @param {any} object */
+    const visit = (object) => {
+      report.objects += 1;
+      report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
+      if (object.kind === 'group') report.groups += 1;
+      if (object.salvaged) report.salvaged += 1;
+      const hasShape = Boolean(object.geometry || object.bitmap || object.text);
+      // A group has no shape of its own: it is as decodable as its children.
+      if (hasShape) report.drawable += 1;
+      else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.unsupported += 1;
+      const type = object.loda?.typeCode;
+      const key = Number.isInteger(type) ? String(type) : 'none';
+      report.types[key] = (report.types[key] ?? 0) + 1;
+      noteChunks(object.unknown);
+      for (const child of object.children ?? []) visit(child);
+    };
+    for (const page of this.pages) {
+      for (const layer of page.layers) {
+        report.layers += 1;
+        noteChunks(layer.unknown);
+        for (const object of layer.objects) visit(object);
+      }
+      noteChunks(page.unknown);
+    }
+    if (this.masterPage) {
+      /** @param {any} object */
+      const visitMaster = (object) => {
+        report.master.objects += 1;
+        if (object.geometry || object.bitmap || object.text) report.master.drawable += 1;
+        noteChunks(object.unknown);
+        for (const child of object.children ?? []) visitMaster(child);
+      };
+      for (const layer of this.masterPage.layers) {
+        noteChunks(layer.unknown);
+        for (const object of layer.objects) visitMaster(object);
+      }
+      noteChunks(this.masterPage.unknown);
+    }
+    report.unknownChunks = [...chunks.values()].sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+    );
+    return report;
   }
 
   /** Document Graph JSON. */
@@ -884,6 +996,82 @@ export class CdrDocument {
       }
     }
     if (this.pages.length === 0) this._enrichPagesFromMetadata();
+    this._salvageLeftovers(riff, { payloadFor, refFor });
+  }
+
+  /**
+   * Put every drawable no page claimed onto the first page.
+   *
+   * The page loop only walks the subtree of each `LIST page`, so an object that
+   * hangs off the document root — a writer that stores the drawing outside the
+   * page list, a file whose page chunks we failed to recognise, a stray `obj`
+   * next to the pages — would never be seen, and the viewer would show an empty
+   * sheet. This last pass finds those and lowers them into an `Unplaced
+   * objects` layer, flagged so the UI can say where they came from.
+   *
+   * @private
+   * @param {import('../riff.js').RiffFile} riff
+   * @param {{payloadFor: Function, refFor: Function}} helpers
+   */
+  _salvageLeftovers(riff, helpers) {
+    /** @type {import('../riff.js').RiffChunk[]} */
+    const roots = [];
+    for (const node of riff.root.walk()) {
+      if (!node.isList || (node.form !== 'obj' && node.form !== 'grp')) continue;
+      if (this._lowered.has(node.offset)) continue;
+      // Only the outermost drawable of a branch: lowering it takes its
+      // descendants along, and an inner `obj` in its own layer would be a
+      // duplicate of the same shape.
+      let ancestor = node.parent;
+      let nested = false;
+      while (ancestor) {
+        if (ancestor.isList && (ancestor.form === 'obj' || ancestor.form === 'grp')) {
+          nested = true;
+          break;
+        }
+        ancestor = ancestor.parent;
+      }
+      if (!nested) roots.push(node);
+    }
+    if (roots.length === 0) return;
+
+    /** @type {CdrObject[]} */
+    const objects = [];
+    for (const node of roots) {
+      if (this._lowered.has(node.offset)) continue;
+      const lowered = this._lowerObject(node, helpers, this._lowered, true);
+      if (lowered) objects.push(lowered);
+    }
+    if (objects.length === 0) return;
+
+    if (this.pages.length === 0) {
+      // No page chunk at all: make the sheet the metadata describes and fill it.
+      this._enrichPagesFromMetadata();
+      if (this.pages.length === 0) {
+        this.pages.push(
+          new CdrPage({
+            index: 1,
+            spread: 'page',
+            name: 'Page 1',
+            size: this.pageSizeMm(),
+            layers: [],
+          }),
+        );
+      }
+    }
+    const page = this.pages[0];
+    page.layers.push(
+      new CdrLayer({
+        id: page.layers.length + 1,
+        name: 'Unplaced objects',
+        flags: null,
+        objects,
+        unknown: [],
+      }),
+    );
+    this.warnings.push(
+      `${objects.length} object(s) were found outside the page list and placed on page 1`,
+    );
   }
 
   /**
@@ -1025,22 +1213,102 @@ export class CdrDocument {
   _lowerLayers(pageChunk, helpers) {
     /** @type {CdrLayer[]} */
     const layers = [];
-    for (const gobj of pageChunk.lists('gobj')) {
-      for (const layr of gobj.lists('layr')) {
-        const objects = [];
-        for (const node of layr.children) {
-          if (!node.isList) continue;
-          if (node.form !== 'obj' && node.form !== 'grp') continue;
-          const lowered = this._lowerObject(node, helpers);
-          if (lowered) objects.push(lowered);
+    // Every `obj`/`grp` that produced a CdrObject, by RIFF offset. The set lives
+    // on the document so that the sweep after the page loop can tell which
+    // drawables no page claimed.
+    const visited = this._lowered;
+
+    /**
+     * Collect the drawables directly under a container.
+     *
+     * @param {import('../riff.js').RiffChunk} container
+     * @returns {import('../riff.js').RiffChunk[]}
+     */
+    const drawables = (container) =>
+      container.children.filter(
+        (node) => node.isList && (node.form === 'obj' || node.form === 'grp'),
+      );
+
+    /** @param {import('../riff.js').RiffChunk} layr */
+    const addLayer = (layr, name, flags) => {
+      const objects = [];
+      for (const node of drawables(layr)) {
+        const lowered = this._lowerObject(node, helpers, visited);
+        if (lowered) objects.push(lowered);
+      }
+      layers.push(
+        new CdrLayer({
+          id: layers.length + 1,
+          name,
+          flags,
+          objects,
+          unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, new Set()),
+        }),
+      );
+    };
+
+    // `gobj` is the usual wrapper, but files differ in how deep the layers sit
+    // and some writers skip `layr` altogether — a real CorelDRAW drawing must
+    // not come out empty because of one extra list level.
+    const containers = [pageChunk, ...pageChunk.walk()].filter(
+      (chunk) => chunk.isList && chunk.form === 'gobj',
+    );
+    for (const gobj of containers) {
+      const layrs = [gobj, ...gobj.walk()].filter(
+        (chunk) => chunk.isList && chunk.form === 'layr',
+      );
+      if (layrs.length > 0) {
+        for (const layr of layrs) {
+          addLayer(
+            layr,
+            this._layerName(layr, helpers) ?? `Layer ${layers.length + 1}`,
+            this._immediateValue(layr, 'flgs'),
+          );
         }
+        continue;
+      }
+      if (drawables(gobj).length > 0) {
+        addLayer(gobj, 'Layer 1', this._immediateValue(gobj, 'flgs'));
+      }
+    }
+
+    // Drawables that hang straight off the page, and any `obj` the walk above
+    // never reached: better an object with an unknown shape than a document
+    // that looks empty. Each salvaged object is flagged so the viewer and the
+    // diagnostics can say so.
+    const loose = pageChunk.children.filter(
+      (node) => node.isList && (node.form === 'obj' || node.form === 'grp') && !visited.has(node.offset),
+    );
+    const orphans = [...pageChunk.walk()].filter(
+      (node) =>
+        node.isList &&
+        node !== pageChunk &&
+        (node.form === 'obj' || node.form === 'grp') &&
+        !visited.has(node.offset),
+    );
+    const seen = new Set();
+    const extra = [...loose, ...orphans].filter((node) => {
+      if (seen.has(node.offset)) return false;
+      seen.add(node.offset);
+      return true;
+    });
+    if (extra.length > 0) {
+      const objects = [];
+      for (const node of extra) {
+        // Lowering an outer node also lowers its nested drawables, so a
+        // candidate can be gone by the time the loop reaches it.
+        if (visited.has(node.offset)) continue;
+        const lowered = this._lowerObject(node, helpers, visited, true);
+        if (lowered) objects.push(lowered);
+      }
+      if (objects.length > 0) {
         layers.push(
           new CdrLayer({
             id: layers.length + 1,
-            name: this._layerName(layr, helpers) ?? `Layer ${layers.length + 1}`,
-            flags: this._immediateValue(layr, 'flgs'),
+            name: 'Unplaced objects',
+            flags: null,
             objects,
-            unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, new Set()),
+            unknown: [],
           }),
         );
       }
@@ -1070,26 +1338,33 @@ export class CdrDocument {
    * @param {{payloadFor: Function, refFor: Function}} helpers
    * @returns {CdrObject|null}
    */
-  _lowerObject(node, helpers) {
+  _lowerObject(node, helpers, visited, salvaged = false) {
+    if (visited) visited.add(node.offset);
     const isGroup = node.form === 'grp';
     const object = new CdrObject({
       id: this._nextId++,
       kind: isGroup ? 'group' : 'unknown',
       name: isGroup ? 'Group' : null,
       source: node.form,
+      salvaged,
     });
 
+    // Nested drawables are not always wrapped in `grp`: a plain `obj` may hold
+    // another `obj`. Lower them too, so the parent still describes the shape
+    // it contains.
     /** @type {CdrObject[]} */
     const children = [];
-    if (isGroup) {
-      for (const child of node.children) {
-        if (!child.isList) continue;
-        if (child.form !== 'obj' && child.form !== 'grp') continue;
-        const lowered = this._lowerObject(child, helpers);
-        if (lowered) children.push(lowered);
-      }
+    for (const child of node.children) {
+      if (!child.isList) continue;
+      if (child.form !== 'obj' && child.form !== 'grp') continue;
+      const lowered = this._lowerObject(child, helpers, visited, salvaged);
+      if (lowered) children.push(lowered);
     }
     object.children = children;
+    if (children.length > 0 && object.kind === 'unknown') {
+      object.kind = 'group';
+      if (!object.name) object.name = 'Group';
+    }
 
     // Own `bbox` / `obbx` are direct children (siblings of `lgob`).
     const bboxChunk = node.children.find((c) => c.name === 'bbox');
@@ -1267,14 +1542,14 @@ export class CdrDocument {
    */
   _applyLoda(object, loda) {
     if (!object.name && loda.objectKind !== LODA_KIND.UNKNOWN) {
-      object.name =
-        loda.objectKind === LODA_KIND.RECTANGLE
-          ? 'Rectangle'
-          : loda.objectKind === LODA_KIND.ELLIPSE
-            ? 'Ellipse'
-            : loda.objectKind === LODA_KIND.PATH
-              ? 'Path'
-              : 'Text';
+      const kindName = {
+        [LODA_KIND.RECTANGLE]: 'Rectangle',
+        [LODA_KIND.ELLIPSE]: 'Ellipse',
+        [LODA_KIND.PATH]: 'Path',
+        [LODA_KIND.POLYGON]: 'Polygon',
+        [LODA_KIND.TEXT]: 'Text',
+      };
+      object.name = /** @type {Record<string, string>} */ (kindName)[loda.objectKind] ?? null;
     }
     if (object.kind !== 'text' && !object.children.length) {
       if (loda.objectKind === LODA_KIND.TEXT) object.kind = 'text';
@@ -1323,8 +1598,40 @@ export class CdrDocument {
       }
     }
 
+    // A rectangle or ellipse whose size section did not parse still has a box
+    // and a type code: say what it is, so consumers (the viewer's labels, the
+    // JSON export, hit-testing) do not see an anonymous box. Rotation makes the
+    // box the axis-aligned extent rather than the local size, so it is left
+    // alone there and the exporter keeps drawing the box.
+    if (!object.geometry && object.bbox && !this._isRotated(object)) {
+      if (loda.typeCode === LODA_TYPE.RECTANGLE) {
+        object.geometry = {
+          type: 'rectangle',
+          width: object.bbox.width,
+          height: object.bbox.height,
+          localWidth: object.bbox.width / scaleX,
+          localHeight: object.bbox.height / scaleY,
+          cornerRadius: null,
+          sectionScale: { x: 1, y: 1 },
+          synthesized: true,
+        };
+      } else if (loda.typeCode === LODA_TYPE.ELLIPSE) {
+        object.geometry = {
+          type: 'ellipse',
+          rx: object.bbox.width / 2,
+          ry: object.bbox.height / 2,
+          localRx: object.bbox.width / 2 / scaleX,
+          localRy: object.bbox.height / 2 / scaleY,
+          angle0: null,
+          angle1: null,
+          synthesized: true,
+        };
+      }
+    }
+
     if (loda.typeCode === LODA_TYPE.BITMAP) {
       object.bitmap = this._bitmapFor(object);
+      if (object.kind === 'unknown') object.kind = 'bitmap';
     }
     if (loda.fill) object.fill = loda.fill;
     if (loda.fountain) {
@@ -1344,6 +1651,19 @@ export class CdrDocument {
       };
     }
     this._applyStyleIds(object, loda);
+  }
+
+  /**
+   * Does the object's matrix contain a rotation or a skew?
+   *
+   * @private
+   * @param {CdrObject} object
+   * @returns {boolean}
+   */
+  _isRotated(object) {
+    const matrix = object.transform?.matrix;
+    if (!matrix) return false;
+    return Math.abs(matrix.xy ?? 0) > 1e-6 || Math.abs(matrix.yx ?? 0) > 1e-6;
   }
 
   /**

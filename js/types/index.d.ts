@@ -957,6 +957,21 @@ export interface DocumentSummary {
   warnings: string[];
 }
 
+/** What the parser decoded, and what it could not name. */
+export interface DocumentDiagnostics {
+  pages: number;
+  layers: number;
+  objects: number;
+  drawable: number;
+  groups: number;
+  unsupported: number;
+  salvaged: number;
+  types: Record<string, number>;
+  kinds: Record<string, number>;
+  master: { objects: number; drawable: number };
+  unknownChunks: { name: string; path: string; count: number; size: number }[];
+}
+
 export interface SvgOptions {
   pageIndex?: number;
   defaultStroke?: string;
@@ -1004,6 +1019,7 @@ export declare class CdrDocument {
   objects(): Generator<CdrObject>;
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
   summary(): DocumentSummary;
+  diagnostics(): DocumentDiagnostics;
   toJSON(): Record<string, unknown>;
   toSVG(options?: SvgOptions): string;
   write(options?: {

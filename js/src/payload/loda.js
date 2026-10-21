@@ -61,9 +61,10 @@ import {
 /**
  * Raw `loda` chunk type codes (`CDRParser::readLoda` reads the fifth word).
  *
- * Only the kinds the library decodes are listed; a bitmap object carries code
- * 5 and a polygon 20 (`0x14`), both of which currently arrive as `unknown`
- * geometry.
+ * Only the kinds the library decodes are listed: a bitmap object carries code
+ * 5, whose pixels come from `Bitmaps.dat` rather than from the blob, and a
+ * polygon 20 (`0x14`), whose vertices are expanded from one side by
+ * {@link parsePolygon}. Everything else arrives as `unknown` geometry.
  */
 export const LODA_TYPE = Object.freeze({
   RECTANGLE: 1,
@@ -80,6 +81,7 @@ export const LODA_KIND = Object.freeze({
   ELLIPSE: 'ellipse',
   PATH: 'path',
   TEXT: 'text',
+  POLYGON: 'polygon',
   UNKNOWN: 'unknown',
 });
 
@@ -98,6 +100,8 @@ export function kindFromCode(code) {
       return LODA_KIND.PATH;
     case 4:
       return LODA_KIND.TEXT;
+    case 20:
+      return LODA_KIND.POLYGON;
     default:
       return LODA_KIND.UNKNOWN;
   }

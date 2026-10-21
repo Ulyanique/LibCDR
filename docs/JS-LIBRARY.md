@@ -105,6 +105,7 @@ CdrDocument.open(bytes, { strictMimetype: true, enrich: true })
 
 ```js
 doc.summary();              // flat summary
+doc.diagnostics();          // what decoded, what did not, which chunks are left
 doc.toJSON();               // full document graph (pages → layers → objects)
 objectTree(doc);            // compact ASCII tree (CLI `objects`)
 doc.archive.info();         // ZIP entries, layout, dataFileList, warnings
@@ -115,13 +116,30 @@ doc.metadata.colorProfile;
 //   grayscale: 'Dot Gain 20%', mode: 1, intent: 1 }   — or null for X7/X8
 ```
 
+`diagnostics()` is the answer to "why is my page empty": it walks the same
+graph the viewer draws and reports `objects` / `drawable` / `unsupported`
+counts, a histogram of `loda` type codes, the objects that had to be salvaged
+from an unexpected place in the tree, and the chunk names that were never
+consumed — the shopping list for the next decoder. Master-page objects are
+counted separately, because Corel's guides and desktop are not content:
+
+```js
+const report = doc.diagnostics();
+// { pages: 1, layers: 5, objects: 6, drawable: 6, groups: 0,
+//   unsupported: 0, salvaged: 0, types: { '1': 3, '4': 1, '5': 1, '20': 1 },
+//   kinds: { shape: 4, bitmap: 1, text: 1 },
+//   master: { objects: 8, drawable: 0 },
+//   unknownChunks: [ { name: 'ftil', path: 'lgob/ftil', count: 14, size: 672 }, … ] }
+```
+
 ### 4.3 Objects
 
 ```js
 for (const object of doc.objects()) {
   object.id;           // usdn / document-order id
-  object.kind;         // 'shape' | 'text' | 'group' | 'unknown'
-  object.name;         // 'Path', 'Rectangle', 'Ellipse', 'Text', 'Group'
+  object.kind;         // 'shape' | 'text' | 'group' | 'bitmap' | 'unknown'
+  object.name;         // 'Path', 'Rectangle', 'Ellipse', 'Polygon', 'Text', 'Group'
+  object.salvaged;     // true when the object came from an unexpected place
   object.bbox;         // { x, y, width, height } in mm, Y-up, page coordinates
   object.transform;    // matrix + rotationDeg/scaleX/scaleY/txMm/tyMm
   object.geometry;     // local path/rect/ellipse geometry
@@ -305,7 +323,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 428 tests, ~26 s
+npm test              # 439 tests, ~26 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -316,6 +334,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/riff.test.js` | 13 | chunk grammar, pad bytes, truncated containers, tolerant walk of the stored X7 container, `parseIndexed` (size table), X7 tree reconstruction, descriptor resolution for every leaf of `test.cdr` |
 | `test/format.test.js` | 27 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
 | `test/model.test.js` | 16 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
+| `test/detection.test.js` | 10 | the tolerant walk that finds objects a strict reader would drop: a page listing objects without a `layr`, a `layr` behind an extra list level, an `obj` nested in an `obj`, group paint order, salvage of an unreachable subtree, objects sitting straight on the page, drawable counts over the corpus, salvage of a drawable that no page claimed (and of a file with no page list at all), and the `diagnostics()` totals |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
 | `test/svg.test.js` | 15 | envelope, coordinate flip, primitives, rotation, text (metric-compatible font stack, real line breaks), multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
 | `test/bitmap.test.js` | 16 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
@@ -325,7 +344,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/build.test.js` | 23 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
 | `test/viewer.test.js` | 14 | the page viewer's maths: fitting, zoom around the cursor, limits, panning and clamping, stage → millimetre mapping, box percentages, paint order, the object filter (`matchesRow`), hit-testing (including `test.cdr`'s real overlapping objects) |
 | `test/ui.test.js` | 5 | the actual page under jsdom: dropping a `.cdr` draws the page at a fitting scale, the object list, per-object scores, the Corel-thumbnail toggle, zoom buttons (in/out/1:1/fit), page navigation, click-to-select with the highlight box and its ink line, double-click-to-frame, a two-finger pinch that zooms without selecting, and SVG → CDR through the page |
-| `test/web.test.js` | 50 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
+| `test/web.test.js` | 53 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
 

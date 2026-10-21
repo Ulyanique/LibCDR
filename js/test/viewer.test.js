@@ -245,7 +245,7 @@ test('viewer: a real page lists and hit-tests the objects it renders', () => {
   assert.equal(hitTest(roots, { xMm: 0, yMm: 30 })?.id, 13);
   // The orange triangle (usdn 14) sits on top of that rectangle.
   assert.equal(hitTest(roots, { xMm: 0, yMm: 50 })?.id, 12);
-  assert.equal(hitTest(roots, { xMm: 0, yMm: -60 })?.kind, 'unknown');
+  assert.equal(hitTest(roots, { xMm: 0, yMm: -60 })?.kind, 'bitmap');
   assert.equal(hitTest(roots, { xMm: 0, yMm: 0 }), null);
   // Far outside the page there is nothing.
   assert.equal(hitTest(roots, { xMm: page.width, yMm: page.height }), null);

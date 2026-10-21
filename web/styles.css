@@ -295,6 +295,7 @@ main { padding: 0 24px; }
   margin-bottom: 5px;
 }
 .facts dd { margin: 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.facts > div.is-warn dd { color: var(--warn); }
 
 .pages { margin-top: 16px; }
 .page-tabs { display: flex; flex-wrap: wrap; gap: 6px; }

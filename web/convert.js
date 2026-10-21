@@ -37,6 +37,7 @@ export function openDocument(input) {
  *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
+ *   diagnostics: {unsupported: number, salvaged: number, types: Record<string, number>},
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
  */
@@ -64,6 +65,16 @@ export function describe(doc) {
     pages: summary.pages,
     layers: summary.layers,
     objects: summary.objects,
+    // What the parser could and could not decode: the viewer says so instead of
+    // quietly drawing an empty page.
+    diagnostics: (() => {
+      try {
+        const report = doc.diagnostics();
+        return { unsupported: report.unsupported, salvaged: report.salvaged, types: report.types };
+      } catch {
+        return { unsupported: 0, salvaged: 0, types: {} };
+      }
+    })(),
     pageSizeMm: summary.pageSizeMm,
     fonts: summary.fonts,
     // The press the document was saved for; the preview is rendered through it.

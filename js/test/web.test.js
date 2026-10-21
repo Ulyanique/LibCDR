@@ -64,6 +64,17 @@ test('web: describe() summarises a document for the UI', () => {
     { index: 1, objects: 1, layers: 5, sizeMm: { width: 210, height: 297 } },
   ]);
   assert.equal(info.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
+  // The panel says what could not be decoded, so an empty page is explained.
+  assert.deepEqual(info.diagnostics, { unsupported: 0, salvaged: 0, types: { 3: 1 } });
+});
+
+test('web: describe() counts the objects it could not decode', () => {
+  const info = describe(open('re13_group.cdr'));
+  // The group's two shapes are decoded; the group itself is not a gap.
+  assert.equal(info.objects, 3);
+  assert.equal(info.diagnostics.unsupported, 0);
+  assert.equal(info.diagnostics.salvaged, 0);
+  assert.deepEqual(info.diagnostics.types, { 1: 1, 2: 1, none: 1 });
 });
 
 test('web: describe() reports the press the document was saved for', () => {

@@ -1,0 +1,214 @@
+/**
+ * Object detection tests: what the lowering walk must find.
+ *
+ * The corpus is a set of small, regular files — real CorelDRAW drawings nest
+ * lists differently, and a document that renders empty because one wrapper
+ * list was unexpected is the worst failure mode this library has. These tests
+ * build synthetic page trees and check the walk against them: a `gobj` without
+ * a `layr`, an `obj` nested in an `obj`, a layer behind an extra list level,
+ * and an object the tree hides somewhere the walk would not look.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CdrDocument,
+  encodeBbox,
+  leafNode,
+  listNode,
+  serializeRiff,
+  walkRiff,
+} from '../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samples = path.resolve(here, '../../samples');
+const open = (name) => CdrDocument.open(new Uint8Array(readFileSync(path.join(samples, name))));
+
+/** A drawable node with a bbox, the way Corel writes one. */
+const drawable = (form, x = 0, y = 0) =>
+  listNode(
+    'LIST',
+    [leafNode('bbox', encodeBbox({ x1: x, y1: y, x2: x + 1000, y2: y + 1000 }))],
+    form,
+  );
+
+/**
+ * Lower a synthetic page tree through the real document machinery.
+ *
+ * @param {object[]} children the page's children
+ */
+function lower(children) {
+  const bytes = serializeRiff(
+    listNode('RIFF', [listNode('LIST', children, 'page')], 'CDRT'),
+  );
+  const root = walkRiff(bytes);
+  const pageChunk = root.children.find((chunk) => chunk.isList && chunk.form === 'page');
+  assert.ok(pageChunk, 'the synthetic page chunk parses');
+  const doc = open('re02_rect.cdr');
+  const payloadFor = (chunk) =>
+    chunk.kind === 'leaf'
+      ? bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength)
+      : null;
+  return /** @type {any} */ (doc)._lowerLayers(pageChunk, { payloadFor, refFor: () => null });
+}
+
+/** Every object of a layer forest, depth-first. */
+function flatten(layers) {
+  const out = [];
+  const visit = (object) => {
+    out.push(object);
+    for (const child of object.children ?? []) visit(child);
+  };
+  for (const layer of layers) for (const object of layer.objects) visit(object);
+  return out;
+}
+
+test('detection: a page that lists objects without a `layr` still yields them', () => {
+  const layers = lower([listNode('LIST', [drawable('obj', 0), drawable('obj', 2000)], 'gobj')]);
+  assert.equal(layers.length, 1);
+  assert.equal(layers[0].objects.length, 2);
+  assert.ok(layers[0].objects.every((object) => object.bbox), 'both carry their box');
+});
+
+test('detection: a `layr` behind an extra list level is found', () => {
+  const layers = lower([
+    listNode('LIST', [listNode('LIST', [listNode('LIST', [drawable('obj')], 'layr')], 'wrap')], 'gobj'),
+  ]);
+  assert.equal(layers.length, 1);
+  assert.equal(layers[0].objects.length, 1);
+});
+
+test('detection: an object nested in an object is kept as its child', () => {
+  const layers = lower([listNode('LIST', [drawable('obj')], 'obj')]);
+  const objects = flatten(layers);
+  assert.equal(objects.length, 2, 'the wrapper and the shape inside it');
+  const [parent, child] = objects;
+  assert.equal(parent.children.length, 1);
+  assert.equal(parent.kind, 'group', 'a wrapper with a drawable inside is a group');
+  assert.equal(child.kind, 'unknown', 'the leaf itself is not a group');
+});
+
+test('detection: a group keeps its children in paint order', () => {
+  const layers = lower([
+    listNode('LIST', [drawable('obj', 0), drawable('obj', 3000), drawable('grp', 6000)], 'grp'),
+  ]);
+  const [group] = layers[0].objects;
+  assert.equal(group.kind, 'group');
+  assert.equal(group.children.length, 3);
+});
+
+test('detection: an object the walk cannot reach is salvaged, not dropped', () => {
+  // `obj` → `lgob` → `obj`: the inner shape is not a direct child of the
+  // outer object, so the ordinary recursion never sees it.
+  const layers = lower([
+    listNode(
+      'LIST',
+      [listNode('LIST', [drawable('obj', 5000)], 'lgob')],
+      'obj',
+    ),
+  ]);
+  const objects = flatten(layers);
+  assert.equal(objects.length, 2, 'both the reachable wrapper and the hidden shape');
+  assert.ok(
+    objects.every((object) => object.salvaged),
+    'the wrapper and everything inside it are unplaced',
+  );
+  const hidden = objects.find((object) => object.bbox);
+  assert.ok(hidden, 'the hidden shape still has its box, so it can be pointed at');
+  assert.ok(
+    layers.some((layer) => layer.name === 'Unplaced objects'),
+    'salvaged objects get their own layer',
+  );
+});
+
+test('detection: objects directly on the page are kept', () => {
+  const layers = lower([drawable('obj')]);
+  assert.equal(layers.length, 1);
+  assert.equal(layers[0].objects.length, 1);
+});
+
+test('detection: every corpus object says what it is', () => {
+  // The tolerant walk must not invent or duplicate objects on regular files,
+  // and every lowered object should end up with a shape, a raster or text —
+  // a rectangle whose size section did not parse now has its geometry
+  // synthesised from the box, so `test.cdr` is 6 drawable objects out of 6.
+  const expected = {
+    'test.cdr': 6,
+    're02_rect.cdr': 1,
+    're10_two_shapes.cdr': 2,
+    're13_group.cdr': 2,
+    're25_page2.cdr': 1,
+  };
+  for (const [name, count] of Object.entries(expected)) {
+    const doc = open(name);
+    /** @type {any[]} */
+    const all = [];
+    const visit = (object) => {
+      all.push(object);
+      for (const child of object.children ?? []) visit(child);
+    };
+    for (const page of doc.pages) for (const layer of page.layers) for (const object of layer.objects) visit(object);
+    const drawable = all.filter((object) => object.geometry || object.bitmap || object.text);
+    assert.equal(drawable.length, count, `${name}: ${count} drawable objects`);
+  }
+});
+
+test('detection: the diagnostics account for every object', () => {
+  const doc = open('test.cdr');
+  const report = doc.diagnostics();
+  assert.equal(report.pages, 1, 'one drawing page');
+  assert.equal(report.objects, 6, 'six objects on it');
+  assert.equal(report.unsupported, 0, 'every object has a shape, a raster or text');
+  assert.equal(report.types['20'], 1, 'the triangle is decoded as a polygon');
+  assert.equal(report.salvaged, 0, 'nothing had to be salvaged');
+  assert.deepEqual(report.kinds, { shape: 4, bitmap: 1, text: 1 }, 'four shapes, one raster, text');
+  // The master page holds Corel's guides and desktop; counting them as
+  // content would make every file look broken.
+  assert.ok(report.master.objects > 0, 'the master page is reported separately');
+  assert.ok(report.unknownChunks.length > 0, 'and the unconsumed chunks are listed');
+});
+
+test('detection: a drawable outside every page is salvaged onto page 1', () => {
+  // A writer that keeps the drawing beside the page list, not inside it.
+  const bytes = serializeRiff(
+    listNode('RIFF', [listNode('LIST', [drawable('obj')], 'gobj')], 'CDRT'),
+  );
+  const root = walkRiff(bytes);
+  const doc = open('re02_rect.cdr');
+  const payloadFor = (chunk) =>
+    chunk.kind === 'leaf'
+      ? bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength)
+      : null;
+  /** @type {any} */ (doc)._salvageLeftovers({ root }, { payloadFor, refFor: () => null });
+  const layer = doc.pages[0].layers.find((entry) => entry.name === 'Unplaced objects');
+  assert.ok(layer, 'the stray object gets a layer of its own');
+  assert.equal(layer.objects.length, 1);
+  assert.equal(layer.objects[0].salvaged, true, 'and is marked as salvaged');
+  assert.ok(
+    doc.warnings.some((warning) => /outside the page list/.test(warning)),
+    'the document says what it did',
+  );
+});
+
+test('detection: a file with no page list still opens with its objects', () => {
+  const bytes = serializeRiff(
+    listNode('RIFF', [listNode('LIST', [drawable('obj')], 'obj')], 'CDRT'),
+  );
+  const root = walkRiff(bytes);
+  const doc = open('re02_rect.cdr');
+  const payloadFor = (chunk) =>
+    chunk.kind === 'leaf'
+      ? bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength)
+      : null;
+  /** @type {any} */ (doc).pages = [];
+  /** @type {any} */ (doc).masterPage = null;
+  /** @type {any} */ (doc)._salvageLeftovers({ root }, { payloadFor, refFor: () => null });
+  assert.equal(doc.pages.length, 1, 'a page is created from the metadata');
+  assert.equal(doc.pages[0].layers.length, 1);
+  assert.equal(doc.pages[0].layers[0].objects.length, 1, 'and it is not empty');
+  assert.deepEqual(doc.pages[0].size, { width: 210, height: 297 });
+});

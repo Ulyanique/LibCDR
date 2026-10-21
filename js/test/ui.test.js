@@ -278,6 +278,8 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   const facts = byId(document, 'facts').textContent ?? '';
   assert.match(facts, /SWOP|ISO Coated/);
   assert.match(facts, /Растры/);
+  // Nothing in this file is undecodable, so the warning chip stays away.
+  assert.doesNotMatch(facts, /Без геометрии|Вне слоёв/);
 });
 
 test('ui: zoom controls, fit and page navigation behave', async () => {
