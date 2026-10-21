@@ -1952,7 +1952,10 @@ export class CdrDocument {
     const raw = object.loda?.raw;
     if (!raw) return null;
     const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-    for (let i = 0; i + 8 <= raw.length; i += 4) {
+    // The pixel size sits inside a variable-length file reference inside the
+    // `loda` payload, at an arbitrary even offset (a real 2026 file puts it
+    // at 882, which a 4-byte stride misses).
+    for (let i = 0; i + 8 <= raw.length; i += 2) {
       const width = view.getUint32(i, true);
       const height = view.getUint32(i + 4, true);
       const hit = bitmaps.find((bitmap) => bitmap.width === width && bitmap.height === height);

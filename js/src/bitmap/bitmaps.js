@@ -84,6 +84,10 @@ const RECORD_MAGIC = 'RI';
  * @property {number} resolutionY
  * @property {Uint8Array} pixels raw rows in `colorSpace` order (padding included)
  * @property {boolean} hasRowPadding true when `stride !== width × 3`
+ * @property {CdrBitmap|null} mask an 8-bpp record of the same size written
+ *   directly after this one is its transparency mask (255 = opaque); Corel
+ *   stores masked photos this way, with the colour record pure black where
+ *   the mask is 0
  */
 
 /**
@@ -113,81 +117,121 @@ export function parseBitmaps(bytes) {
   if (signature !== BITMAPS_SIGNATURE) {
     warnings.push(`unexpected Bitmaps.dat signature 0x${signature.toString(16)}`);
   }
-  if (totalBytes !== bytes.length - 8) {
-    warnings.push(`declared body size ${totalBytes} != stream length ${bytes.length} - 8`);
-  }
 
   /** @type {CdrBitmap[]} */
   const bitmaps = [];
-  let at = 0x28;
-  while (at + BITMAP_RECORD_HEADER <= bytes.length) {
-    const magic = String.fromCharCode(bytes[at], bytes[at + 1]);
-    if (magic !== RECORD_MAGIC) break;
+  /** @type {{at: number, bitsPerPixel: number}[]} */
+  const unsupported = [];
+  let sections = 0;
+  // A stream can hold several sections back to back, each with its own
+  // 40-byte header and its own record list: `fruit_poster.cdr` (2026)
+  // keeps the icon strip in section one and the 612×408 photo in section
+  // two, 750 KB later. `totalBytes` measures one section's body, not the
+  // stream, so the walk restarts at every section boundary.
+  let sectionAt = 0;
+  while (sectionAt + 40 <= bytes.length) {
+    if (u32(bytes, sectionAt + 8) !== BITMAPS_SIGNATURE) break;
+    sections += 1;
+    const sectionEnd = Math.min(bytes.length, sectionAt + 8 + u32(bytes, sectionAt + 12));
+    let at = sectionAt + 0x28;
+    while (at + BITMAP_RECORD_HEADER <= sectionEnd) {
+      const magic = String.fromCharCode(bytes[at], bytes[at + 1]);
+      if (magic !== RECORD_MAGIC) break;
 
-    const headerSize = u32(bytes, at + 0x0a);
-    const imageCount = u32(bytes, at + 0x0e);
-    const planes = u32(bytes, at + 0x12);
-    const width = u32(bytes, at + 0x16);
-    const height = u32(bytes, at + 0x1a);
-    const compression = u32(bytes, at + 0x1e);
-    const bitsPerPixel = u32(bytes, at + 0x22);
-    const stride = u32(bytes, at + 0x26);
-    const pixelBytes = u32(bytes, at + 0x2a);
-    const resolutionX = u32(bytes, at + 0x32);
-    const resolutionY = u32(bytes, at + 0x36);
+      const headerSize = u32(bytes, at + 0x0a);
+      const imageCount = u32(bytes, at + 0x0e);
+      const planes = u32(bytes, at + 0x12);
+      const width = u32(bytes, at + 0x16);
+      const height = u32(bytes, at + 0x1a);
+      const compression = u32(bytes, at + 0x1e);
+      const bitsPerPixel = u32(bytes, at + 0x22);
+      const stride = u32(bytes, at + 0x26);
+      const pixelBytes = u32(bytes, at + 0x2a);
+      const resolutionX = u32(bytes, at + 0x32);
+      const resolutionY = u32(bytes, at + 0x36);
 
-    if (width === 0 || height === 0 || width > 65_535 || height > 65_535) {
-      warnings.push(`implausible bitmap size ${width}×${height} at ${at}`);
-      break;
-    }
-    if (headerSize < 16 || headerSize > 4096) {
-      warnings.push(`implausible bitmap header size ${headerSize} at ${at}`);
-      break;
-    }
-    if (bitsPerPixel !== 24 && bitsPerPixel !== 32) {
-      warnings.push(`bitmap at ${at} uses ${bitsPerPixel} bpp (only 24/32 supported)`);
-    }
-    const expectedStride = Math.ceil((width * (bitsPerPixel || 24)) / 8 / 4) * 4;
-    if (stride !== expectedStride) {
-      warnings.push(`bitmap at ${at}: stride ${stride} != padded row size ${expectedStride}`);
-    }
-    const pixelStart = at + headerSize;
-    if (pixelStart + pixelBytes > bytes.length) {
-      warnings.push(
-        `bitmap at ${at}: pixels [${pixelStart}, ${pixelStart + pixelBytes}) exceed stream length`,
-      );
-      break;
-    }
+      if (width === 0 || height === 0 || width > 65_535 || height > 65_535) {
+        warnings.push(`implausible bitmap size ${width}×${height} at ${at}`);
+        break;
+      }
+      if (headerSize < 16 || headerSize > 4096) {
+        warnings.push(`implausible bitmap header size ${headerSize} at ${at}`);
+        break;
+      }
+      if (bitsPerPixel !== 24 && bitsPerPixel !== 32) {
+        // Deferred: an 8-bpp record directly behind a same-size colour
+        // record is its transparency mask, not an unsupported image.
+        unsupported.push({ at, bitsPerPixel });
+      }
+      const expectedStride = Math.ceil((width * (bitsPerPixel || 24)) / 8 / 4) * 4;
+      if (stride !== expectedStride) {
+        warnings.push(`bitmap at ${at}: stride ${stride} != padded row size ${expectedStride}`);
+      }
+      const pixelStart = at + headerSize;
+      if (pixelStart + pixelBytes > sectionEnd) {
+        warnings.push(
+          `bitmap at ${at}: pixels [${pixelStart}, ${pixelStart + pixelBytes}) exceed its section`,
+        );
+        break;
+      }
 
-    const pixels = bytes.subarray(pixelStart, pixelStart + pixelBytes);
-    bitmaps.push({
-      index: bitmaps.length,
-      offset: at,
-      headerSize,
-      width,
-      height,
-      bitsPerPixel,
-      colorSpace: detectColorSpace(bitsPerPixel, stride, width, height, pixels),
-      stride,
-      pixelBytes,
-      compression,
-      planes,
-      imageCount,
-      resolutionX,
-      resolutionY,
-      pixels,
-      hasRowPadding: stride !== Math.ceil((width * bitsPerPixel) / 8),
-    });
+      const pixels = bytes.subarray(pixelStart, pixelStart + pixelBytes);
+      bitmaps.push({
+        index: bitmaps.length,
+        offset: at,
+        headerSize,
+        width,
+        height,
+        bitsPerPixel,
+        colorSpace: detectColorSpace(bitsPerPixel, stride, width, height, pixels),
+        stride,
+        pixelBytes,
+        compression,
+        planes,
+        imageCount,
+        resolutionX,
+        resolutionY,
+        pixels,
+        hasRowPadding: stride !== Math.ceil((width * bitsPerPixel) / 8),
+        mask: null,
+      });
 
-    // Records are contiguous; the corpus stores exactly one per stream, but the
-    // walk continues while another `'RI'` marker follows.
-    const next = at + headerSize + pixelBytes;
-    if (next <= at || next + 2 > bytes.length) break;
-    if (String.fromCharCode(bytes[next], bytes[next + 1]) !== RECORD_MAGIC) break;
-    at = next;
+      // Records are contiguous within their section.
+      const next = at + headerSize + pixelBytes;
+      if (next <= at || next + 2 > sectionEnd) break;
+      if (String.fromCharCode(bytes[next], bytes[next + 1]) !== RECORD_MAGIC) break;
+      at = next;
+    }
+    if (sectionEnd <= sectionAt + 40) break;
+    sectionAt = sectionEnd;
   }
 
-  if (bitmapCount !== bitmaps.length) {
+  // Pair masks: an 8-bpp record of the same size directly after a colour
+  // record is that record's transparency mask (a masked photo is stored as
+  // colour + mask; the colour pixels under a 0 mask are black).
+  const masks = new Set();
+  for (let i = 0; i + 1 < bitmaps.length; i += 1) {
+    const colour = bitmaps[i];
+    const candidate = bitmaps[i + 1];
+    if (
+      (colour.bitsPerPixel === 24 || colour.bitsPerPixel === 32) &&
+      candidate.bitsPerPixel === 8 &&
+      candidate.width === colour.width &&
+      candidate.height === colour.height
+    ) {
+      colour.mask = candidate;
+      masks.add(candidate);
+    }
+  }
+  for (const { at, bitsPerPixel } of unsupported) {
+    const record = bitmaps.find((bitmap) => bitmap.offset === at);
+    if (record && masks.has(record)) continue;
+    warnings.push(`bitmap at ${at} uses ${bitsPerPixel} bpp (only 24/32 supported)`);
+  }
+
+  // The declared count describes one section's records; with several
+  // sections it cannot be compared against the stream total.
+  if (sections <= 1 && bitmapCount !== bitmaps.length) {
     warnings.push(`declared bitmap count ${bitmapCount} != ${bitmaps.length} record(s) found`);
   }
 
@@ -290,6 +334,37 @@ export function bitmapToRgb(bitmap, options = {}) {
 }
 
 /**
+ * Top-down RGBA for a bitmap: the colour channels of {@link bitmapToRgb}
+ * plus, when the record carries a transparency mask, the mask as alpha
+ * (without a mask the raster is fully opaque).
+ *
+ * @param {CdrBitmap} bitmap
+ * @param {{flipY?: boolean, inkTargets?: typeof import('../payload/common.js').INK_TARGETS}} [options]
+ * @returns {Uint8Array}
+ */
+export function bitmapToRgba(bitmap, options = {}) {
+  const rgb = bitmapToRgb(bitmap, options);
+  const out = new Uint8Array(bitmap.width * bitmap.height * 4);
+  for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+    out[j] = rgb[i];
+    out[j + 1] = rgb[i + 1];
+    out[j + 2] = rgb[i + 2];
+    out[j + 3] = 255;
+  }
+  const mask = bitmap.mask;
+  if (mask) {
+    const flipY = options.flipY ?? true;
+    for (let y = 0; y < bitmap.height; y += 1) {
+      const sourceRow = flipY ? bitmap.height - 1 - y : y;
+      for (let x = 0; x < bitmap.width; x += 1) {
+        out[(y * bitmap.width + x) * 4 + 3] = mask.pixels[sourceRow * mask.stride + x];
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Downsample a bitmap to at most `maxSize` pixels on its long edge and convert
  * it to top-down RGB.
  *
@@ -301,17 +376,20 @@ export function bitmapToRgb(bitmap, options = {}) {
  * @param {CdrBitmap} bitmap
  * @param {number} [maxSize]
  * @param {typeof import('../payload/common.js').INK_TARGETS} [inkTargets] press for a CMYK raster
- * @returns {{width: number, height: number, pixels: Uint8Array}}
+ * @returns {{width: number, height: number, pixels: Uint8Array, channels: number}}
  */
 export function bitmapThumbnail(bitmap, maxSize = 512, inkTargets) {
   if (!(maxSize > 0)) throw new RangeError(`invalid thumbnail size ${maxSize}`);
   const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
   if (scale >= 1) {
-    return { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgb(bitmap, { inkTargets }) };
+    return bitmap.mask
+      ? { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgba(bitmap, { inkTargets }), channels: 4 }
+      : { width: bitmap.width, height: bitmap.height, pixels: bitmapToRgb(bitmap, { inkTargets }), channels: 3 };
   }
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  const out = new Uint8Array(width * height * 3);
+  const channels = bitmap.colorSpace !== 'cmyk' && bitmap.mask ? 4 : 3;
+  const out = new Uint8Array(width * height * channels);
   const xRatio = bitmap.width / width;
   const yRatio = bitmap.height / height;
 
@@ -366,33 +444,29 @@ export function bitmapThumbnail(bitmap, maxSize = 512, inkTargets) {
         out[target + 2] = rgb.b;
       }
     }
-    return { width, height, pixels: out };
+    return { width, height, pixels: out, channels: 3 };
   }
 
-  const source = bitmapToRgb(bitmap, { inkTargets });
+  const source =
+    channels === 4 ? bitmapToRgba(bitmap, { inkTargets }) : bitmapToRgb(bitmap, { inkTargets });
   for (let y = 0; y < height; y += 1) {
     const [first, last] = rowsFor(y);
     for (let x = 0; x < width; x += 1) {
       const [left, right] = columnsFor(x);
-      let r = 0;
-      let g = 0;
-      let b = 0;
+      /** @type {number[]} */
+      const sums = [0, 0, 0, 0];
       for (let row = first; row < last; row += 1) {
         for (let column = left; column < right; column += 1) {
-          const at = (row * bitmap.width + column) * 3;
-          r += source[at];
-          g += source[at + 1];
-          b += source[at + 2];
+          const at = (row * bitmap.width + column) * channels;
+          for (let c = 0; c < channels; c += 1) sums[c] += source[at + c];
         }
       }
       const count = (last - first) * (right - left);
-      const target = (y * width + x) * 3;
-      out[target] = Math.round(r / count);
-      out[target + 1] = Math.round(g / count);
-      out[target + 2] = Math.round(b / count);
+      const target = (y * width + x) * channels;
+      for (let c = 0; c < channels; c += 1) out[target + c] = Math.round(sums[c] / count);
     }
   }
-  return { width, height, pixels: out };
+  return { width, height, pixels: out, channels };
 }
 
 /**
@@ -403,12 +477,19 @@ export function bitmapThumbnail(bitmap, maxSize = 512, inkTargets) {
  * @returns {Uint8Array}
  */
 export function bitmapToPng(bitmap, options = {}) {
-  return encodePng({
-    width: bitmap.width,
-    height: bitmap.height,
-    pixels: bitmapToRgb(bitmap, options),
-    channels: 3,
-  });
+  return bitmap.mask
+    ? encodePng({
+        width: bitmap.width,
+        height: bitmap.height,
+        pixels: bitmapToRgba(bitmap, options),
+        channels: 4,
+      })
+    : encodePng({
+        width: bitmap.width,
+        height: bitmap.height,
+        pixels: bitmapToRgb(bitmap, options),
+        channels: 3,
+      });
 }
 
 /**

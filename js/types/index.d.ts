@@ -860,6 +860,11 @@ export interface CdrBitmap {
   /** Raw rows in `colorSpace` order, padding included. */
   pixels: Uint8Array;
   hasRowPadding: boolean;
+  /**
+   * An 8-bpp record of the same size written directly after this one is its
+   * transparency mask (255 = opaque); masked photos are stored this way.
+   */
+  mask: CdrBitmap | null;
 }
 
 export interface BitmapsFile {
@@ -876,17 +881,22 @@ export declare function bitmapToRgb(
   bitmap: CdrBitmap,
   options?: { flipY?: boolean; inkTargets?: InkTargets },
 ): Uint8Array;
+/** Top-down RGBA: colour channels plus the record's mask as alpha, if any. */
+export declare function bitmapToRgba(
+  bitmap: CdrBitmap,
+  options?: { flipY?: boolean; inkTargets?: InkTargets },
+): Uint8Array;
 export declare function bitmapToPng(
   bitmap: CdrBitmap,
   options?: { flipY?: boolean; inkTargets?: InkTargets },
 ): Uint8Array;
 export declare function bitmapToPpm(bitmap: CdrBitmap, options?: { flipY?: boolean }): Uint8Array;
-/** Box-filter downscale to `maxSize` px on the long edge, top-down RGB. */
+/** Box-filter downscale to `maxSize` px on the long edge, top-down RGB(A). */
 export declare function bitmapThumbnail(
   bitmap: CdrBitmap,
   maxSize?: number,
   inkTargets?: InkTargets,
-): { width: number; height: number; pixels: Uint8Array };
+): { width: number; height: number; pixels: Uint8Array; channels: number };
 export declare function detectColorSpace(
   bitsPerPixel: number,
   stride: number,

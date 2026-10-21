@@ -190,7 +190,7 @@ export function bitmapPreview(bitmap, maxSize = 640, inkTargets) {
       width: thumb.width,
       height: thumb.height,
       pixels: thumb.pixels,
-      channels: 3,
+      channels: thumb.channels ?? 3,
     }),
     scale: Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height)),
   };

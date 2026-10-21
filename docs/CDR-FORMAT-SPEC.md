@@ -515,6 +515,16 @@ chain cannot drift.
 Verified on `btm01` … `btm06` (10×10 red, 64×64 red, 256×256 red, 2000×1500
 red, 64×64 checker).
 
+The stream is a sequence of **sections**, each with its own 40-byte header:
+a section ends at `sectionStart + 8 + totalBytes`, and the next section's
+header follows immediately (verified on a 2026 poster whose placed photo
+lives in section 2, behind the icon rasters of section 1). The declared
+`bitmapCount` describes one section, not the stream. A masked raster is two
+records: the colour record (24/32 bpp) directly followed by an 8-bpp record
+of the same pixel size — its **transparency mask** (255 = opaque; the colour
+pixels under a 0 mask are black). Such a mask is not an unsupported 8-bpp
+image.
+
 File header (40 bytes):
 
 ```text
@@ -1039,14 +1049,14 @@ before §2.4/§2.5 they rendered as an empty page.
 | X7 appearance | verified | `loda` argument ids `0x14`/`0x0a` resolve through `fild`/`outl` (§2.5) |
 | `cmpr` semantics | verified | two groups: a placeholder with empty frames, then the body frame + the size table; flags `0x00040001` are constant |
 | `mcfg` / `pref` / `ptrt` | hypothesis | config blocks, first words only |
-| `Bitmaps.dat` colour spaces | verified | 24 bpp is BGR, 32 bpp is CMYK when the fourth byte is ink and BGRA otherwise (`detectColorSpace`); compressed and multi-record streams stay unverified |
+| `Bitmaps.dat` colour spaces | verified | 24 bpp is BGR, 32 bpp is CMYK when the fourth byte is ink and BGRA otherwise (`detectColorSpace`); streams hold several **sections** (own 40-byte header each) and masked rasters pair a colour record with a following same-size 8-bpp mask record rendered as alpha (`bitmapToRgba`); compressed streams stay unverified |
 | `styles/document.cdss` | unknown | Corel style sheet, probably XML-ish |
 | Layer ordering | likely | `usdn` order; layer z-order inside `gobj` not fully verified |
 | `txtj` / `spnd` semantics | hypothesis | text-adjacent tables; story string is in `txsm` |
 | ICC colour | unknown | `color/color.xml` + embedded profiles exist, not applied |
 | Effects / blends / lenses | unknown | not present in the corpus |
 | Fountain fill | verified | `fill.type` `"2"` = two-stop linear gradient (§8.2); read as `object.fillGradient`, written as `<linearGradient>` (CDR → SVG) and as the JSON block (SVG → CDR). Radial/conical fountains are not observed in the corpus and stay flat |
-| Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument, and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
+| Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument (at an arbitrary even offset — a 2026 file puts it at 882, so the scan steps by 2), and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
 | Guides (`typeCode` 22) | verified | `tests2.cdr` (X7, 4 pages) has 40 objects with chunk type `0x16`, all on layers called `Guides`: hairlines `0.0004 × 45.72` mm at x = −105, −8, 91 and 191 mm, stroked `rgb(0,0,255)`, with an `outl` style reference and **no** geometry section. They are report-only: `kind: 'guide'`, counted in `diagnostics().guides`, never exported, and *not* counted as `unsupported` — a guide is understood, it just is not printed, which is what Corel's own thumbnail shows too |
 | Polygon objects (`typeCode` 20) | verified | `test.cdr` object 12 (the orange triangle) is chunk type `0x14`. `parsePolygon` reads the base point list at `0x1e` and `readPolygonTransform`'s `numAngles / nextPoint / rx / ry / cx / cy` at `0x2af8`, rotates the side `numAngles` times and lays the result into the object's local space; the exported triangle's ink box matches Corel's preview to within the 1 mm stroke width |
 | Fill opacity argument | likely | `0x1f40`: `u16 / 1000` behind 14 bytes (≥ 1300) or 10 bytes (older), per libcdr's `readOpacity`; decoded to `object.opacity`, exported as `fill-opacity`; no corpus file carries it yet |

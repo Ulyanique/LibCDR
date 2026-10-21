@@ -490,7 +490,12 @@ function renderBitmap(object, options, out, rasters) {
   let href = rasters.get(bitmap);
   if (!href) {
     const thumb = bitmapThumbnail(bitmap, maxPx, options.inkTargets);
-    const png = encodePng({ width: thumb.width, height: thumb.height, pixels: thumb.pixels });
+    const png = encodePng({
+      width: thumb.width,
+      height: thumb.height,
+      pixels: thumb.pixels,
+      channels: thumb.channels ?? 3,
+    });
     href = `data:image/png;base64,${base64Encode(png)}`;
     rasters.set(bitmap, href);
   }

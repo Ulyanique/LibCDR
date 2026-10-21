@@ -261,6 +261,7 @@ export {
 export {
   parseBitmaps,
   bitmapToRgb,
+  bitmapToRgba,
   bitmapToPng,
   bitmapToPpm,
   bitmapThumbnail,

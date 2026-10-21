@@ -20,9 +20,10 @@ import {
   parseBitmaps,
   parseBitmapsHeader,
   bitmapToRgb,
+  bitmapToRgba,
+  bitmapThumbnail,
   bitmapToPng,
   bitmapToPpm,
-  bitmapThumbnail,
   base64Encode,
   detectColorSpace,
   cmykToRgb,
@@ -231,7 +232,7 @@ test('bitmap: documents without rasters report an empty list', () => {
  * single-image 24-bpp stream per file, so the multi-record and 32-bpp paths are
  * exercised synthetically from the documented layout.
  *
- * @param {{width: number, height: number, bpp?: 24|32, rgb: [number, number, number]}[]} images
+ * @param {{width: number, height: number, bpp?: 24|32|8, rgb: [number, number, number]}[]} images
  * @param {{count?: number}} [options] override the declared record count
  */
 function buildBitmaps(images, options = {}) {
@@ -256,6 +257,10 @@ function buildBitmaps(images, options = {}) {
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const at = 78 + y * stride + x * (bpp / 8);
+        if (bpp === 8) {
+          record[at] = rgb[0];
+          continue;
+        }
         record[at] = rgb[2];
         record[at + 1] = rgb[1];
         record[at + 2] = rgb[0];
@@ -307,6 +312,44 @@ test('bitmap: multiple records in one stream are walked contiguously', () => {
   assert.deepEqual(Array.from(red.subarray(0, 3)), [255, 0, 0]);
   const blue = bitmapToRgb(parsed.bitmaps[1]);
   assert.deepEqual(Array.from(blue), [0, 0, 255, 0, 0, 255]);
+});
+
+test('bitmap: later sections of a multi-section stream are walked too', () => {
+  // Real files (a 2026 poster) append whole sections after the first one:
+  // the placed photograph lives in section two, icon rasters in section one.
+  const first = buildBitmaps([{ width: 3, height: 2, rgb: [255, 0, 0] }]);
+  const second = buildBitmaps([{ width: 5, height: 4, rgb: [0, 0, 255] }]);
+  const stream = new Uint8Array(first.length + second.length);
+  stream.set(first, 0);
+  stream.set(second, first.length);
+  const parsed = parseBitmaps(stream);
+  assert.deepEqual(parsed.warnings, []);
+  assert.equal(parsed.bitmaps.length, 2);
+  assert.deepEqual(
+    parsed.bitmaps.map((b) => [b.width, b.height, b.offset]),
+    [
+      [3, 2, 40],
+      [5, 4, first.length + 40],
+    ],
+  );
+  const photo = bitmapToRgb(parsed.bitmaps[1]);
+  assert.deepEqual(Array.from(photo.subarray(0, 3)), [0, 0, 255]);
+});
+
+test('bitmap: an 8-bpp record of the same size is the colour record mask', () => {
+  // Masked photos are stored as colour + 8-bpp mask (fruit_poster.cdr).
+  const bytes = buildBitmaps([
+    { width: 2, height: 1, rgb: [255, 0, 0] },
+    { width: 2, height: 1, bpp: 8, rgb: [128, 128, 128] },
+  ]);
+  const parsed = parseBitmaps(bytes);
+  assert.deepEqual(parsed.warnings, []);
+  const [colour, mask] = parsed.bitmaps;
+  assert.equal(colour.mask, mask);
+  assert.equal(mask.mask, null);
+  const rgba = bitmapToRgba(colour);
+  assert.deepEqual(Array.from(rgba), [255, 0, 0, 128, 255, 0, 0, 128]);
+  assert.equal(bitmapThumbnail(colour).channels, 4);
 });
 
 test('bitmap: a wrong record count is reported but does not stop parsing', () => {
