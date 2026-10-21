@@ -5,7 +5,7 @@
  * DOM, drag & drop and downloads around them.
  */
 
-import { bitmapToPng, inkTargetsFor } from '../js/src/index.js';
+import { bitmapToPng, cmykToCss, inkTargetsFor } from '../js/src/index.js';
 import {
   openDocument,
   describe,
@@ -90,6 +90,7 @@ const ui = {
   corelView: /** @type {HTMLButtonElement} */ ($('view-corel')),
   selectionClear: /** @type {HTMLButtonElement} */ ($('selection-clear')),
   selection: $('selection'),
+  selectionInk: $('selection-ink'),
   objects: $('objects'),
   objectList: $('object-list'),
   caption: $('preview-caption'),
@@ -635,6 +636,8 @@ function renderObjects() {
   ui.overlay.hidden = true;
   ui.hover.hidden = true;
   ui.selection.hidden = true;
+  ui.selectionInk.hidden = true;
+  ui.selectionInk.replaceChildren();
   ui.selectionClear.hidden = true;
   ui.objectList.replaceChildren();
   if (!state.doc) {
@@ -732,6 +735,8 @@ function selectObject(id) {
   if (!object || !object.bbox) {
     ui.overlay.hidden = true;
     ui.selection.hidden = true;
+    ui.selectionInk.hidden = true;
+    ui.selectionInk.replaceChildren();
     ui.selectionClear.hidden = true;
     ui.selectionClear.setAttribute('aria-pressed', 'false');
     return;
@@ -744,6 +749,88 @@ function selectObject(id) {
   if (object.text?.content) bits.push(`«${object.text.content.slice(0, 40)}»`);
   else bits.push(`${round(object.bbox.width)} × ${round(object.bbox.height)} мм`);
   ui.selection.textContent = bits.join(' · ');
+  showInk(object);
+}
+
+/**
+ * The selected object's ink, with the document's press behind the numbers.
+ *
+ * Reading a CMYK value off a drawing is the other thing a viewer is for: the
+ * swatch is the colour our export paints, the text is what CorelDRAW stored.
+ *
+ * @param {any} object a raw `CdrObject`
+ */
+function showInk(object) {
+  const targets = inkTargetsFor(state.doc?.metadata?.colorProfile);
+  /** @type {Array<[string, any, string|null]>} */
+  const entries = [];
+  if (object.fillGradient?.from) {
+    // A fountain has no single ink; show the ramp's two ends.
+    entries.push(['Заливка', object.fillGradient.from, 'фонтан']);
+    if (object.fillGradient.to) entries.push(['', object.fillGradient.to, '']);
+  } else if (object.fill) {
+    entries.push(['Заливка', object.fill, null]);
+  }
+  if (object.stroke?.color) {
+    const width = object.stroke.widthMm;
+    entries.push([
+      'Обводка',
+      object.stroke.color,
+      width === null || width === undefined ? null : `${width.toFixed(width < 1 ? 2 : 1)} мм`,
+    ]);
+  }
+  ui.selectionInk.replaceChildren();
+  for (const [label, color, note] of entries) {
+    const ink = previewInk(color, targets);
+    if (!ink) continue;
+    const group = document.createElement('span');
+    group.className = 'ink';
+    const chip = document.createElement('span');
+    chip.className = 'ink-chip';
+    chip.style.background = ink.css;
+    chip.title = ink.css;
+    const value = document.createElement('span');
+    value.className = 'ink-value';
+    value.textContent = [label, ink.label, note].filter(Boolean).join(' ');
+    group.append(chip, value);
+    ui.selectionInk.append(group);
+  }
+  const empty = entries.length === 0;
+  ui.selectionInk.hidden = empty;
+  if (empty) {
+    ui.selectionInk.textContent = '';
+    return;
+  }
+  // "Без заливки" is information too: an outline-only shape has to say so.
+  if (!object.fill && !object.fillGradient && object.stroke) {
+    const note = document.createElement('span');
+    note.className = 'ink';
+    note.textContent = 'без заливки';
+    ui.selectionInk.prepend(note);
+  }
+}
+
+/**
+ * A CSS swatch and a readable label for one stored colour.
+ *
+ * @param {any} color
+ * @param {ReturnType<typeof inkTargetsFor>|undefined} targets
+ * @returns {{css: string, label: string}|null}
+ */
+function previewInk(color, targets) {
+  if (!color) return null;
+  if (color.space === 'rgb' || 'r' in color) {
+    const hex =
+      '#' +
+      [color.r, color.g, color.b]
+        .map((channel) => Math.max(0, Math.min(255, Math.round(channel))).toString(16).padStart(2, '0'))
+        .join('');
+    return { css: hex, label: hex.toUpperCase() };
+  }
+  if (!('c' in color)) return null;
+  const pct = (value) => Math.round(((value ?? 0) / 255) * 100);
+  const label = `C${pct(color.c)} M${pct(color.m)} Y${pct(color.y)} K${pct(color.k)}`;
+  return { css: cmykToCss(color, targets), label };
 }
 
 /** Position the highlight over the selected object's box. */

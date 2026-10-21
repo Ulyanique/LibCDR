@@ -420,6 +420,9 @@ no build step and no duplicated parser.
   cursor (`hitTest`); a double-click on a row frames that object (`boxView`).
   An `Эскиз Corel` button puts CorelDRAW's own thumbnail on the stage, so the
   render can be blinked against the original instead of trusted as a number.
+  The selected object also reports its ink — a swatch plus `C… M… Y… K…` read
+  off the payload and painted through the document's press (`inkTargetsFor`),
+  both ends for a fountain, `без заливки` for an outline-only shape.
   Once the page has been scored against Corel's thumbnail,
   `regionStats()` scores each object's own box, so the list shows which shape
   is off (the plate's raster: ~95 %, its text: ~30 % on a font-less machine)

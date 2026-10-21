@@ -325,6 +325,14 @@ test('ui: a click on the stage selects the object under the cursor', async () =>
   assert.match(overlay.style.left, /%$/);
   assert.match(overlay.style.width, /%$/);
 
+  // The selection names the object's ink, read off the document and painted
+  // through its press — a CMYK label and a swatch.
+  assert.equal(byId(document, 'selection-ink').hidden, false);
+  assert.match(byId(document, 'selection-ink').textContent ?? '', /C\d+ M\d+ Y\d+ K\d+/);
+  const swatch = document.querySelector('#selection-ink .ink-chip');
+  assert.ok(swatch, 'a swatch is drawn');
+  assert.match(/** @type {HTMLElement} */ (swatch).style.background, /rgb|#/);
+
   // Double-clicking a row frames that object instead of just centring it.
   const zoomBefore = Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10);
   const rows = [...document.querySelectorAll('.object-row')];
