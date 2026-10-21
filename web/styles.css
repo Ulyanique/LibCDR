@@ -296,6 +296,12 @@ main { padding: 0 24px; }
 }
 .facts dd { margin: 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .facts > div.is-warn dd { color: var(--warn); }
+.notice {
+  margin: 12px 0 0; padding: 11px 13px;
+  border: 1px solid var(--warn); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--warn);
+  font-size: 12.5px; line-height: 1.45;
+}
 
 .pages { margin-top: 16px; }
 .page-tabs { display: flex; flex-wrap: wrap; gap: 6px; }

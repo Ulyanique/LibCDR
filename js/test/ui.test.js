@@ -428,3 +428,17 @@ test('ui: an SVG is shown the same way and can be turned into a CDR', async () =
   );
   assert.match(byId(document, 'preview-caption').textContent ?? '', /2 объекта/);
 });
+
+test('ui: a file that draws nothing says so instead of showing a blank sheet', async () => {
+  drop(window, new File([page('re01_empty.cdr')], 're01_empty.cdr', { type: 'application/zip' }));
+  await until(() => !byId(document, 'result').hidden, 'the result panel');
+  await until(() => !byId(document, 'notice').hidden, 'the notice');
+
+  const notice = byId(document, 'notice').textContent ?? '';
+  assert.match(notice, /не найдено ни одного объекта/);
+  assert.match(notice, /5 слоёв без содержимого/, 'the layers it did find are mentioned');
+  assert.match(notice, /чанки: flgs/, 'and so are the chunks nothing consumed');
+  assert.equal(byId(document, 'objects').hidden, true, 'there is no object list to show');
+  // The facts still describe the file, so it is clear it opened at all.
+  assert.match(byId(document, 'facts').textContent ?? '', /Объекты\s*0/);
+});

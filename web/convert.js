@@ -37,7 +37,9 @@ export function openDocument(input) {
  *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
- *   diagnostics: {unsupported: number, salvaged: number, types: Record<string, number>},
+ *   diagnostics: {unsupported: number, salvaged: number, objects: number,
+ *     types: Record<string, number>,
+ *     unknownChunks: {name: string, path: string, count: number, size: number}[]},
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
  */
@@ -70,9 +72,17 @@ export function describe(doc) {
     diagnostics: (() => {
       try {
         const report = doc.diagnostics();
-        return { unsupported: report.unsupported, salvaged: report.salvaged, types: report.types };
+        return {
+          unsupported: report.unsupported,
+          salvaged: report.salvaged,
+          objects: report.objects,
+          types: report.types,
+          // A file that draws nothing should name what it does contain: the
+          // chunk names are the one useful thing a bug report can carry.
+          unknownChunks: report.unknownChunks.slice(0, 8),
+        };
       } catch {
-        return { unsupported: 0, salvaged: 0, types: {} };
+        return { unsupported: 0, salvaged: 0, objects: 0, types: {}, unknownChunks: [] };
       }
     })(),
     pageSizeMm: summary.pageSizeMm,

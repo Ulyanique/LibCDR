@@ -336,6 +336,8 @@ function clearResult() {
   ui.objectList.replaceChildren();
   ui.pageGroup.hidden = true;
   ui.facts.replaceChildren();
+  ui.notice.hidden = true;
+  ui.notice.replaceChildren();
   ui.actions.replaceChildren();
   ui.rasterGrid.replaceChildren();
   ui.pageTabs.replaceChildren();
@@ -496,7 +498,22 @@ async function loadCdr(file) {
     );
   }
   if (info.objects === 0) {
-    notes.push('В документе не найдено ни одного объекта: страница пустая.');
+    // An empty page with no explanation is indistinguishable from a broken
+    // viewer, so name what the parser did find: layers, and the chunks nothing
+    // consumed — the one useful thing a bug report can carry.
+    const layers = info.layers ?? 0;
+    const chunks = (info.diagnostics?.unknownChunks ?? []).map(
+      (entry) => `${entry.name} ×${entry.count}`,
+    );
+    const parts = ['В документе не найдено ни одного объекта: страница пустая'];
+    if (layers > 0) parts.push(`${layers} ${plural(layers, 'слой', 'слоя', 'слоёв')} без содержимого`);
+    if (chunks.length > 0) parts.push(`неразобранные чанки: ${chunks.join(', ')}`);
+    notes.push(`${parts.join(' · ')}.`);
+  }
+  if ((info.diagnostics?.unsupported ?? 0) > 0) {
+    notes.push(
+      `${info.diagnostics.unsupported} объектов не удалось нарисовать: у них нет ни контура, ни растра, ни текста — они есть в списке, но на странице их не видно.`,
+    );
   }
   if (info.bitmaps.length > 0) {
     notes.push(

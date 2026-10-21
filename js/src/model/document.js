@@ -447,7 +447,7 @@ export class CdrDocument {
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
-   *   kinds: Record<string, number>, master: {objects: number, drawable: number},
+   *   kinds: Record<string, number>, master: {objects: number, drawable: number, chunks: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
    */
   diagnostics() {
@@ -461,7 +461,7 @@ export class CdrDocument {
       salvaged: 0,
       types: {},
       kinds: {},
-      master: { objects: 0, drawable: 0 },
+      master: { objects: 0, drawable: 0, chunks: 0 },
       unknownChunks: [],
     };
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
@@ -510,18 +510,21 @@ export class CdrDocument {
       noteChunks(page.unknown);
     }
     if (this.masterPage) {
+      // The master page's chunks are counted, not listed: its guides are not
+      // drawing content, and naming them as "not understood" on a blank file
+      // would point the next decoder at paper furniture.
       /** @param {any} object */
       const visitMaster = (object) => {
         report.master.objects += 1;
         if (object.geometry || object.bitmap || object.text) report.master.drawable += 1;
-        noteChunks(object.unknown);
+        report.master.chunks += (object.unknown ?? []).length;
         for (const child of object.children ?? []) visitMaster(child);
       };
       for (const layer of this.masterPage.layers) {
-        noteChunks(layer.unknown);
+        report.master.chunks += (layer.unknown ?? []).length;
         for (const object of layer.objects) visitMaster(object);
       }
-      noteChunks(this.masterPage.unknown);
+      report.master.chunks += (this.masterPage.unknown ?? []).length;
     }
     report.unknownChunks = [...chunks.values()].sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name),

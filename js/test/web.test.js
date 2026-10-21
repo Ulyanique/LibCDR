@@ -65,7 +65,11 @@ test('web: describe() summarises a document for the UI', () => {
   ]);
   assert.equal(info.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
   // The panel says what could not be decoded, so an empty page is explained.
-  assert.deepEqual(info.diagnostics, { unsupported: 0, salvaged: 0, types: { 3: 1 } });
+  assert.equal(info.diagnostics.unsupported, 0);
+  assert.equal(info.diagnostics.salvaged, 0);
+  assert.equal(info.diagnostics.objects, 1);
+  assert.deepEqual(info.diagnostics.types, { 3: 1 });
+  assert.ok(info.diagnostics.unknownChunks.length > 0, 'the unused chunks are named');
 });
 
 test('web: describe() counts the objects it could not decode', () => {
@@ -75,6 +79,7 @@ test('web: describe() counts the objects it could not decode', () => {
   assert.equal(info.diagnostics.unsupported, 0);
   assert.equal(info.diagnostics.salvaged, 0);
   assert.deepEqual(info.diagnostics.types, { 1: 1, 2: 1, none: 1 });
+  assert.equal(info.diagnostics.objects, 3);
 });
 
 test('web: describe() reports the press the document was saved for', () => {

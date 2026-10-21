@@ -968,7 +968,7 @@ export interface DocumentDiagnostics {
   salvaged: number;
   types: Record<string, number>;
   kinds: Record<string, number>;
-  master: { objects: number; drawable: number };
+  master: { objects: number; drawable: number; chunks: number };
   unknownChunks: { name: string; path: string; count: number; size: number }[];
 }
 
