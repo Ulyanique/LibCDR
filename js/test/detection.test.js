@@ -233,6 +233,19 @@ test('detection: the report says how every style reference resolved', () => {
   });
 });
 
+test('detection: a legacy layer descriptor (lnkg) gives the layer a box and an id', () => {
+  // Pre-ZIP files wrap the layer's own record in `lnkg` (`lgob/loda`, `spid`,
+  // `bbox`, `spnd`, `usdn`) where X7 stores the same fields in `layr` itself.
+  // The wrapper used to surface in `unknownChunks` as four undecoded chunks.
+  const doc = open('test.cdr');
+  const layer = doc.pages[0].layers.find((l) => l.objects.length > 0);
+  assert.ok(layer);
+  assert.ok(layer.spriteId, 'the layer GUID is decoded from lnkg/spid');
+  assert.ok(layer.bbox && layer.bbox.width > 0 && layer.bbox.height > 0, 'and its box from lnkg/bbox');
+  const names = doc.diagnostics().unknownChunks.map((u) => u.name);
+  assert.ok(!names.includes('bbox') && !names.includes('spid'), 'decoded chunks are not reported as lost');
+});
+
 test('detection: a path of the right size but the wrong origin is fitted onto the box', () => {
   // X7 writes a shape's outline in the drawing's local frame and puts it on the
   // page through `bbox`, leaving `trfd` identity — `gameboard.cdr` had twelve

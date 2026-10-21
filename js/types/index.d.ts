@@ -994,6 +994,7 @@ export declare class CdrLayer {
   readonly objects: CdrObject[];
   readonly flags: number | null;
   readonly spriteId: string | null;
+  readonly bbox: { x: number; y: number; width: number; height: number } | null;
   readonly unknown: unknown[];
   readonly objectCount: number;
   /** `false` for X7 documents, whose `usdn` contradicts the stored order. */

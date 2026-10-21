@@ -79,7 +79,7 @@ const OBJECT_CONSUMED = new Set([
  * `flgs` its visibility/lock flags. Everything else under a layer that is not a
  * drawable is still listed as not understood.
  */
-const LAYER_CONSUMED = new Set(['flgs', 'loda', 'txsm', 'mcfg', 'spid']);
+const LAYER_CONSUMED = new Set(['flgs', 'loda', 'txsm', 'mcfg', 'spid', 'bbox', 'obbx']);
 
 /**
  * Page furniture, read or deliberately not: `flgs` are the page flags, `spid`
@@ -316,6 +316,8 @@ export class CdrLayer {
     this.flags = init.flags ?? null;
     /** @type {string|null} `spid` guid */
     this.spriteId = init.spriteId ?? null;
+    /** @type {{x: number, y: number, width: number, height: number}|null} layer box (legacy `lnkg/bbox`) */
+    this.bbox = init.bbox ?? null;
     /** @type {CdrObject[]} */
     this.objects = init.objects ?? [];
     /** @type {object[]} */
@@ -332,6 +334,7 @@ export class CdrLayer {
       name: this.name,
       flags: this.flags,
       spriteId: this.spriteId,
+      bbox: this.bbox,
       objectCount: this.objectCount,
       objects: this.objects.map((o) => o.toJSON()),
     };
@@ -1453,12 +1456,42 @@ export class CdrDocument {
           }
         }
       }
+      // Legacy files wrap the layer's own descriptor in `lnkg` (the layer's
+      // `lgob/loda`, `spid`, `bbox`, …) where X7 puts the same fields straight
+      // in `layr`. Read the box and the id from there too, so the legacy layer
+      // is as described as the X7 one.
+      let bbox = null;
+      const lnkg = layr.children.find((c) => c.isList && c.form === 'lnkg');
+      if (lnkg) {
+        if (!spriteId) {
+          const inner = lnkg.children.find((c) => !c.isList && c.name === 'spid');
+          const payload = inner ? helpers.payloadFor(inner) : null;
+          if (payload && payload.length >= 16) {
+            try {
+              spriteId = decodeSpriteId(payload).guid;
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        const bboxChunk = lnkg.children.find((c) => !c.isList && c.name === 'bbox');
+        const payload = bboxChunk ? helpers.payloadFor(bboxChunk) : null;
+        if (payload) {
+          try {
+            const decoded = decodeBbox(payload);
+            bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
+          } catch {
+            /* not a coordinate quad: leave the layer without a box */
+          }
+        }
+      }
       layers.push(
         new CdrLayer({
           id: layers.length + 1,
           name,
           flags,
           spriteId,
+          bbox,
           objects,
           unknown: this._collectUnknown(layr, helpers.payloadFor, helpers.refFor, LAYER_CONSUMED),
         }),
