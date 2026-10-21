@@ -13,6 +13,22 @@
  * y' = yx·x + yy·y + ty
  * ```
  *
+ * ## Pre-X5 layout (`CDRB`, CoreVersion 1100)
+ *
+ * Bare-RIFF documents wrap the matrix in the argument table
+ * (`CDRParser::readTrfd`):
+ *
+ * ```text
+ * 0x00 u32 size   0x04 u32 num_args   0x08 u32 args_offset
+ * 0x10 u32[num_args] arg_offsets      (the word at 0x0C is 0xFFFF filler)
+ * arg: u16 type, 6 filler bytes, then 6 × f64 xx, xy, tx, yx, yy, ty
+ * ```
+ *
+ * Verified on `targetMark.cdr`: the identity argument starts at 0x18 (`08 00`),
+ * the matrix at 0x20 reads `1, 0, 0, 0, 1, 0`; a line object carries
+ * `0.35307, 0, -25000, 0, 1, 75000` — a 0.353 scale on `xx`, i.e. the local
+ * horizontal axis mapped onto the page's vertical one.
+ *
  * Evidence (Verified on the differential corpus):
  * - `re02 → re11` (move +10 mm): only `tx` changes, by `+100 000` units.
  * - `re12` (rotate 45°): `atan2(yx, xx) ≈ 45°`, scales match the unrotated case.
@@ -42,6 +58,43 @@ export const TRFD_MATRIX_OFFSET = 0x28;
 export const IDENTITY_MATRIX = Object.freeze({ xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 });
 
 /**
+ * Matrix from the pre-X5 argument table.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {AffineMatrix|null}
+ */
+function decodeLegacyTrfd(bytes) {
+  if (bytes.length < 16) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const numArgs = view.getUint32(4, true);
+  const argsAt = view.getUint32(8, true);
+  if (numArgs === 0 || numArgs > 64) return null;
+  if (argsAt < 12 || argsAt + 4 * numArgs > bytes.length) return null;
+  for (let i = 0; i < numArgs; i += 1) {
+    const at = view.getUint32(argsAt + i * 4, true);
+    if (at + 2 > bytes.length) continue;
+    if (view.getUint16(at, true) !== 0x08) continue;
+    // 6 reserved bytes, then the matrix (CoreVersion >= 600).
+    const start = at + 8;
+    if (start + 48 > bytes.length) continue;
+    /** @type {AffineMatrix} */
+    const matrix = {
+      xx: f64(bytes, start),
+      xy: f64(bytes, start + 8),
+      tx: f64(bytes, start + 16),
+      yx: f64(bytes, start + 24),
+      yy: f64(bytes, start + 32),
+      ty: f64(bytes, start + 40),
+    };
+    if (!Object.values(matrix).every((v) => Number.isFinite(v))) continue;
+    if (Math.abs(matrix.xx) > 1e9 || Math.abs(matrix.yy) > 1e9) continue;
+    if (Math.abs(matrix.tx) > 1e12 || Math.abs(matrix.ty) > 1e12) continue;
+    return matrix;
+  }
+  return null;
+}
+
+/**
  * Decode a `trfd` blob.
  *
  * @param {Uint8Array} bytes
@@ -50,6 +103,8 @@ export const IDENTITY_MATRIX = Object.freeze({ xx: 1, xy: 0, tx: 0, yx: 0, yy: 1
 export function decodeTrfd(bytes) {
   if (bytes.length < 16) throw new BinaryError(`trfd payload too small: ${bytes.length} bytes`);
   const declaredSize = bytes.length >= 4 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) : null;
+  const legacy = decodeLegacyTrfd(bytes);
+  if (legacy) return { declaredSize, matrix: legacy };
   if (bytes.length < TRFD_MATRIX_OFFSET + 48) {
     return { declaredSize, matrix: null };
   }

@@ -18,7 +18,7 @@
  */
 
 import { base64Encode } from '../js/src/bitmap/base64.js';
-import { bmpToPng } from '../js/src/bitmap/bmp.js';
+import { bmpToPng, dibToPng } from '../js/src/bitmap/bmp.js';
 
 /** Default channel tolerance: 24/255 ≈ 10 %, the usual "just noticeable" bar. */
 export const DEFAULT_TOLERANCE = 24;
@@ -28,8 +28,11 @@ export const DEFAULT_TOLERANCE = 24;
  *
  * Modern archives store `previews/pageN.png`; X7 stores the same thumbnail as
  * `metadata/thumbnails/pageN.bmp`, which is decoded and re-encoded here so the
- * rest of the comparison only ever deals with PNG. When the page has no
- * thumbnail (Corel only stores a handful) the caller gets `null`.
+ * rest of the comparison only ever deals with PNG. Bare `RIFF … CDRB`
+ * documents have no ZIP at all: their thumbnail is the `DISP` chunk, an
+ * 8-bit-per-pixel DIB, decoded through the same path. When the page has no
+ * thumbnail (Corel only stores a handful, and X3-era files store one for the
+ * whole document) the caller gets `null`.
  *
  * @param {import('../js/src/model/document.js').CdrDocument} doc
  * @param {number} pageIndex 1-based
@@ -37,9 +40,11 @@ export const DEFAULT_TOLERANCE = 24;
  */
 export function previewPng(doc, pageIndex) {
   if (!Number.isInteger(pageIndex) || pageIndex < 1) return null;
+  const raw = dispPreview(doc, pageIndex);
+  if (raw) return raw;
   for (const name of [`previews/page${pageIndex}.png`, `metadata/thumbnails/page${pageIndex}.bmp`]) {
     try {
-      const entry = doc.archive.zip.entry(name);
+      const entry = doc.archive.zip?.entry(name);
       if (!entry) continue;
       const bytes = entry.data();
       if (!bytes || bytes.length === 0) continue;
@@ -49,6 +54,29 @@ export function previewPng(doc, pageIndex) {
     }
   }
   return null;
+}
+
+/**
+ * Corel's thumbnail from the `DISP` chunk of a bare RIFF document.
+ *
+ * `DISP` holds a `BITMAPINFOHEADER` + palette + pixels for the **first** page
+ * only, so later pages report no preview rather than reusing page 1's.
+ *
+ * @param {import('../js/src/model/document.js').CdrDocument} doc
+ * @returns {{name: string, bytes: Uint8Array}|null}
+ */
+function dispPreview(doc, pageIndex) {
+  if (pageIndex !== 1) return null;
+  const riff = doc.archive.outerRiff;
+  if (!riff) return null;
+  const chunk = [...riff.root.walk()].find((node) => node.name === 'DISP');
+  if (!chunk) return null;
+  try {
+    const dib = riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
+    return { name: 'DISP', bytes: dibToPng(dib) };
+  } catch {
+    return null;
+  }
 }
 
 /**

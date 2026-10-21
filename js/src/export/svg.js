@@ -36,10 +36,12 @@ import { escapeXml } from '../xml.js';
  *   (default 512: the preview carries the PNG inline, so full resolution would
  *   cost megabytes of base64)
  * @property {typeof import('../payload/common.js').INK_TARGETS} [inkTargets]
+ * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
+ *   documents pass `false` because their `usdn` contradicts the stored order)
  *   press to render CMYK through; defaults to the document's own profile
  */
 
-/** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'|'bitmaps'|'maxBitmapPx'>>} */
+/** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'|'bitmaps'|'maxBitmapPx'|'sortByUsdn'>>} */
 const DEFAULTS = {
   defaultStroke: '#222222',
   defaultStrokeWidth: 0.2,
@@ -47,6 +49,7 @@ const DEFAULTS = {
   origin: 'center',
   bitmaps: true,
   maxBitmapPx: 512,
+  sortByUsdn: true,
 };
 
 /**
@@ -94,7 +97,7 @@ export function documentToSvg(doc, options = {}) {
   if (opts.includeMasterPage && doc.masterPage) {
     body.push('    <g id="master-page" data-spread="master">');
     for (const layer of doc.masterPage.layers) {
-      for (const object of paintOrder(layer.objects)) {
+      for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
         renderObject(object, opts, body, defs, rasters);
       }
     }
@@ -105,7 +108,7 @@ export function documentToSvg(doc, options = {}) {
     body.push(`    <g id="page-${page.index}" data-page="${page.index}">`);
     for (const layer of page.layers) {
       body.push(`      <g class="layer" data-layer="${escapeXml(layer.name ?? '')}">`);
-      for (const object of paintOrder(layer.objects)) {
+      for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
         renderObject(object, opts, body, defs, rasters);
       }
       body.push('      </g>');
@@ -146,7 +149,7 @@ function renderObject(object, options, out, defs, rasters) {
     // its translation, so it is emitted only when the children really are
     // relative to it, which no corpus file needs.
     out.push(`        <g data-id="${object.id}"${groupTransformAttr(object)}>`);
-    for (const child of paintOrder(object.children)) {
+    for (const child of paintOrder(object.children, options.sortByUsdn)) {
       renderObject(child, options, out, defs, rasters);
     }
     out.push('        </g>');
@@ -335,11 +338,19 @@ function transformAttr(object) {
  * square (usdn 13). The object arrays arrive top-first, so the exporter walks
  * them in ascending `usdn`; objects without one keep their relative position.
  *
+ * X7-era documents are the exception. `tests3.cdr` carries `usdn` values that
+ * contradict the stored order, and its stored order (top first) is the one
+ * Corel's own preview agrees with: honouring `usdn` scores 14.64 %, reversing
+ * the list scores 94.00 %. `CdrDocument#paintByUsdn` is `false` for that
+ * layout, so callers get the right answer without knowing about versions.
+ *
  * @template {{usdn?: number|null}} T
  * @param {T[]} objects
+ * @param {boolean} [byUsdn] `false` draws in reverse array order instead
  * @returns {T[]}
  */
-export function paintOrder(objects) {
+export function paintOrder(objects, byUsdn = true) {
+  if (!byUsdn) return [...objects].reverse();
   return [...objects].sort((left, right) => {
     const a = left.usdn ?? Number.NaN;
     const b = right.usdn ?? Number.NaN;

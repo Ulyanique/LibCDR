@@ -188,16 +188,32 @@ function readSizeTable(bytes) {
 /**
  * Dry-run parse used to validate a candidate size table.
  *
+ * The walk is deliberately tolerant: a real X7 document can contain a
+ * container whose body is not chunk-structured at all (`LIST stlt` in
+ * `colorBarR7.cdr` holds style records, not chunks), and a strict charge
+ * would reject the *correct* size table and leave the file unread. A wrong
+ * candidate desynchronises immediately, so the structure itself is the test:
+ * `LIST 'doc '` first, page lists present, and hundreds of chunks behind them.
+ *
  * @param {Uint8Array} body
  * @param {number[]} sizes
  * @returns {boolean}
  */
 function bodyIsWellFormed(body, sizes) {
   try {
-    const riff = RiffFile.parseIndexed(body, sizes, { strict: true, rootForm: 'LIST' });
+    const riff = RiffFile.parseIndexed(body, sizes, { strict: false, rootForm: 'LIST' });
     const first = riff.root.children[0];
     if (!first?.isList || first.form !== 'doc') return false;
-    return [...riff.root.walk()].length >= 8 && riff.warnings.length === 0;
+    const chunks = [...riff.root.walk()];
+    if (chunks.length < 8) return false;
+    const pages = chunks.filter((chunk) => chunk.isList && chunk.form === 'page').length;
+    const drawables = chunks.filter(
+      (chunk) => chunk.isList && (chunk.form === 'obj' || chunk.form === 'grp'),
+    ).length;
+    // Every document has pages; a drawing has objects. Requiring both keeps a
+    // mis-aligned table from validating on the first four bytes that happen to
+    // read as `LIST 'doc '`.
+    return pages > 0 && drawables > 0;
   } catch {
     return false;
   }

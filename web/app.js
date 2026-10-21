@@ -505,6 +505,13 @@ async function loadCdr(file) {
         'размеры чанков взяты из таблицы, заливка и обводка — из таблиц стилей `fild`/`outl`.',
     );
   }
+  if (info.layout === 'raw-riff') {
+    notes.push(
+      'Файл без ZIP-контейнера (`RIFF CDRB`, CorelDRAW до X7): блоки `LIST cmpr` распакованы, ' +
+        'обводка прочитана из позиционных записей `outl`/`fild`, а размер листа взят по границам ' +
+        'рисунка — своей бумаги такой файл не хранит.',
+    );
+  }
   if (info.objects === 0) {
     // An empty page with no explanation is indistinguishable from a broken
     // viewer, so name what the parser did find: layers, and the chunks nothing

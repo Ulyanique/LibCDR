@@ -17,11 +17,16 @@
  * appearance of an individual object. Per-object fills live inline in the
  * object's `loda` (see {@link import('./loda.js')}).
  *
+ * Pre-X5 (`CDRB`) files use the compact positional record instead: `u32 id`,
+ * `u16 fill_type`, `u16 0`, then — for a solid fill — the colour block
+ * `u16 model, u16 palette, u32 0, u32 value`. An 8-byte record is simply
+ * `id + type 0` (no fill), which `targetMark.cdr` writes for all four marks.
+ *
  * @module payload/fild
  */
 
 import { BinaryError } from '../errors.js';
-import { u32 } from '../binary/reader.js';
+import { u16, u32 } from '../binary/reader.js';
 import { cmyk } from './common.js';
 
 /**
@@ -58,18 +63,45 @@ function findSolidCmykOffset(bytes) {
 }
 
 /**
+ * Positional solid fill of the pre-X5 layout.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{fillType: number, color: import('./common.js').CmykColor}|null}
+ */
+function decodeLegacySolid(bytes) {
+  if (bytes.length < 20) return null;
+  const fillType = u16(bytes, 4);
+  if (fillType !== 1) return null;
+  if (u16(bytes, 6) !== 0) return null;
+  if (u32(bytes, 12) !== 0) return null;
+  const at = 16;
+  const channels = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+  if (!channels.every((c) => c === 0 || c === 255)) return null;
+  return {
+    fillType,
+    color: cmyk(.../** @type {[number,number,number,number]} */ (channels)),
+  };
+}
+
+/**
  * Decode a `fild` payload.
  *
  * @param {Uint8Array} bytes
  * @returns {FildPayload}
  */
 export function decodeFild(bytes) {
-  if (bytes.length < 12) throw new BinaryError(`fild payload too small: ${bytes.length} bytes`);
+  if (bytes.length < 8) throw new BinaryError(`fild payload too small: ${bytes.length} bytes`);
   const fillId = u32(bytes, 0);
+  if (bytes.length < 12) {
+    // `id + u16 type + u16 pad`: an explicit "no fill" style.
+    return { fillId, typeTag: 0, guid: null, color: null, isEmpty: true };
+  }
   const typeTag = u32(bytes, 4);
   const guidSize = u32(bytes, 8);
   const guid = guidSize === 16 && bytes.length >= 28 ? bytes.slice(12, 28) : null;
 
+  const legacy = decodeLegacySolid(bytes);
+  if (legacy) return { fillId, typeTag: legacy.fillType, guid: null, color: legacy.color, isEmpty: false };
   if (bytes.length <= 48) {
     return { fillId, typeTag, guid, color: null, isEmpty: true };
   }

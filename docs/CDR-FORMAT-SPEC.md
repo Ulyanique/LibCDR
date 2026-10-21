@@ -178,6 +178,73 @@ word decides, and the modern samples carry the **same values**:
 So bit `0x00010000` marks the master page; the remaining page chunks become
 pages 1…N in file order.
 
+### 2.7 Bare RIFF documents (`CDRB`, pre-ZIP) — Verified on `targetMark.cdr`
+
+Before X7 there was no ZIP at all: the `.cdr` file **is** a RIFF document, and
+everything the modern container spreads over `content/root.dat` and
+`content/data/*.dat` sits in that one byte range.
+
+```text
+RIFF <size> CDRB            // 22 116-byte sample
+  vrsn <2>                  // 1500-era writers store a real 2-byte leaf
+  LIST iccp → iccd          // embedded ICC profile (560 B, Adobe RGB here)
+  DISP <17452>              // preview DIB, see below
+  osfp <432>                // print/OS flags
+  LIST INFO → IKEY, ICMT
+  LIST cmpr …               // frames + size table, exactly as in §2.3
+  sumi <60>                 // summary info
+```
+
+* **Compression is unchanged.** `LIST cmpr` holds `CPng` zlib frames and the
+  trailing `u32` size table; the same `decodeX7Riff` + `buildX7Riff` pair that
+  reads `content/riffData.cdr` also reads this file (two frames on the sample:
+  3 262 → 18 016 bytes of body, 164 → 884 bytes = 221-entry size table).
+* **No streams.** There are no 16-byte indirection descriptors and no
+  `data/*.dat` entries: every payload (`loda`, `outl`, `trfd`, …) is an inline
+  leaf, so the reader falls back to slicing `riff.bytes`.
+* **`DISP` is an 8-bit DIB.** 4 bytes of chunk-local header, then a
+  `BITMAPINFOHEADER` (`128 × 128`, `biBitCount 8`), a 256-entry `BGR0` palette
+  and 16 384 index bytes — 17 452 in total. It is a thumbnail of the **drawing**
+  (the longest content side fills the frame, white margins on the other axis),
+  not of the page, and there is only one for the whole document.
+* **No `metadata.xml`.** `mcfg` on the sample is a 4 088-byte config blob whose
+  first words are `0, 50000, 200000, 15, 1` — not a page rectangle in
+  `1/254000 mm`, so the page size cannot be taken from it. When nothing else
+  says otherwise the reader frames each page around its object boxes plus a
+  10 % margin (`_framePagesToDrawing`), which is what makes the export
+  comparable with `DISP`.
+* **Generation letter.** `CDRB` = CoreVersion 1100 under the arithmetic of §3.
+  The payload layouts confirm a version ≥ 600: 32-bit coordinates and the
+  positional `outl`/`fild`/`trfd` records described in §7.2.
+
+### 2.8 Legacy payload layouts (CoreVersion < 1300) — Verified
+
+The same fourccs carry a *different, positional* record before X5/X6. All
+offsets below are from the payload start (`CDRParser::readOutl`, `readFild`,
+`readTrfd` for `m_version < 1300`).
+
+`outl` (140 B on the sample):
+
+| offset | field |
+|--------|-------|
+| `0x00` | `u32` outline id |
+| `0x04` | `u16` line type, `u16` caps, `u16` join, `u16` 0 |
+| `0x0C` | `i32` width in `1/254 000 mm` (762 = 0.216 pt hairline) |
+| `0x10` | `u16` stretch (×1/100), `u16` 0 |
+| `0x14` | `i32` angle (`π / 180 000 000` rad) |
+| `0x4C` | colour: `u16` model, `u16` palette, `u32` 0, `u32` CMYK value |
+| `0x58` | 16 B reserved, `u16` dash count, dash array, marker ids |
+
+`fild`: `u32 fill id`, `u16 fill type`, `u16` 0 — and for a solid fill
+(type 1) the same 12-byte colour block at `0x08`. An **8-byte** record is
+`id + type 0`, i.e. an explicit "no fill" (what all four marks use).
+
+`trfd`: `u32 size`, `u32 num_args`, `u32 args_offset` (0x10), then the argument
+offset table — the word at `0x0C` is `0xFFFF` filler. Each argument is
+`u16 type` + 6 filler bytes, and a type `0x08` argument carries the 6 × `f64`
+matrix (identity at `0x20` on the sample). Values are page units, as in the
+modern layout, so no scaling is applied.
+
 ---
 
 ## 3. Version model
@@ -355,10 +422,10 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 |-------|------|-----------|------------|
 | `bbox` | 16 B | `i32 x1, y1, x2, y2` (Y-up quad) | Verified |
 | `obbx` | 32 B | tight quad + loose/control-point quad | Likely |
-| `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28` | Verified |
+| `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28`; pre-X5: argument table, matrix at `0x20` (§2.8) | Verified |
 | `loda` | var | object/layer blob: header, section table, geometry, inline JSON, UTF-16 names | Verified (see §8) |
-| `fild` | 46+ B | style resource: `u32 fillId`, `u32 typeTag (0x0960)`, `u32 guidSize (16)`, GUID, marker `0x0514`, CMYK block `01 0C 00 00 00 11 00 05 00… C M Y K 07 10` | Likely |
-| `outl` | 237 / 293 B | style resource: `u32 outlineId`, `u32 typeTag`, GUID, width record `01 00 00 00 82 00 00 00, u32, u16, u32 width, u32 scale=100`, colour `01 0C 00 00 … 00 05, C M Y K` | Likely |
+| `fild` | 8+ B | style resource: `u32 fillId`, `u32 typeTag (0x0960)`, `u32 guidSize (16)`, GUID, marker `0x0514`, CMYK block `01 0C 00 00 00 11 00 05 00… C M Y K 07 10`; an 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Likely |
+| `outl` | 237 / 293 B | style resource: `u32 outlineId`, `u32 typeTag`, GUID, width record `01 00 00 00 82 00 00 00, u32, u16, u32 width, u32 scale=100`, colour `01 0C 00 00 … 00 05, C M Y K`; pre-X5: positional record (§2.8) | Likely |
 | `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
 | `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124) | Likely |
 | `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes; a mixed string keeps ASCII one byte per character (see §8.4) | Verified |
@@ -900,7 +967,7 @@ before §2.4/§2.5 they rendered as an empty page.
 | Effects / blends / lenses | unknown | not present in the corpus |
 | Fountain fill | verified | `fill.type` `"2"` = two-stop linear gradient (§8.2); read as `object.fillGradient`, written as `<linearGradient>` (CDR → SVG) and as the JSON block (SVG → CDR). Radial/conical fountains are not observed in the corpus and stay flat |
 | Bitmap objects (`typeCode` 5) | verified | `test.cdr` object 10 (the green/red plate) is a bitmap: `loda` type code 5, `spid` GUID, `ftil` and `content/data/Bitmaps.dat`. The record is matched by the pixel-size pair in the geometry argument, and the exporter draws it as `<image>` filling the object's page box; a rotation in `trfd` is still ignored |
-| Polygon objects (`typeCode` 20) | partially decoded | `test.cdr` object 12 (the orange triangle) is chunk type `0x14`. Its argument table is `[0x2af8 @72, 201 @120, 0x64 @416, 0x1e @420, 0x14 @451, 0x0a @455]` (types stored back to front), so the geometry sits at 420: `u16 pointCount = 3`, two bytes skipped, three `u32` point pairs at 424/432/440, then one flag byte per point at 448. `readPolygonTransform` at 72 holds `numAngles = 3`, `nextPoint = 1`, two doubles and two coordinates — the point list is in a normalised space that those four values scale, and that mapping is still unsolved, so the triangle renders as its bounding box |
+| Polygon objects (`typeCode` 20) | verified | `test.cdr` object 12 (the orange triangle) is chunk type `0x14`. `parsePolygon` reads the base point list at `0x1e` and `readPolygonTransform`'s `numAngles / nextPoint / rx / ry / cx / cy` at `0x2af8`, rotates the side `numAngles` times and lays the result into the object's local space; the exported triangle's ink box matches Corel's preview to within the 1 mm stroke width |
 | Fill opacity argument | likely | `0x1f40` documented by libcdr, but the 10/14 bytes before the `u16` are not; SVG alpha is flattened to white instead |
 | Outline caps / joins | likely | enum matches the binary `outl` chunk, but per-object payloads carry no such key, so only style payloads can be edited |
 | `dashDotSpec` / `dotLength` | unknown | dashed outlines exist as keys in every style payload (`"0"` in the corpus); the pattern grammar is undocumented, so dashes are reported, not written |

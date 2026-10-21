@@ -17,3 +17,8 @@ __pycache__/
 js/node_modules/
 js/*.tgz
 js/coverage/
+
+# Browser render check (tools/render): deps and its output
+tools/render/node_modules/
+tools/render/package-lock.json
+tools/render/out/

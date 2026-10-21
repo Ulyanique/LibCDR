@@ -6,6 +6,21 @@
  * selected by `cdr:CoreVersion`. Minor format revisions consume intermediate
  * letters, so main-line product versions appear to skip some letters.
  *
+ * Pre-ZIP generations follow the same arithmetic (`100 × (letter − 'A' + 10)`)
+ * but are **not** covered by the corpus; they are marked `hypothesis`:
+ *
+ * | CoreVersion | Product     | RIFF form |
+ * |-------------|-------------|-----------|
+ * | 1000        | 10          | `CDRA`    |
+ * | 1100        | 11          | `CDRB`    |
+ * | 1200        | 12          | `CDRC`    |
+ * | 1300        | X3          | `CDRD`    |
+ * | 1400        | X4          | `CDRE`    |
+ *
+ * `CDRB` is confirmed by a real file (`targetMark.cdr`, §2.7 of the spec): its
+ * `outl`/`fild`/`trfd` records use the positional pre-1300 layouts libcdr
+ * documents, which only makes sense for a version ≥ 600.
+ *
  * | CoreVersion | Product        | RIFF form |
  * |-------------|----------------|-----------|
  * | 1500        | X7             | `CDRF`    |
@@ -32,13 +47,18 @@
  * @property {string} product
  * @property {string} form
  * @property {number} generation
- * @property {'modern'|'legacy-x7'} layout container layout used by this generation
+ * @property {'modern'|'legacy-x7'|'raw-riff'} layout container layout used by this generation
  * @property {'verified'|'hypothesis'} confidence `verified` for corpus rows, `hypothesis` when only the letter rule matched
  */
 
 /** Corpus-verified version table (see docs/CDR-FORMAT-SPEC.md §2).
  * @type {readonly FormatVersion[]} */
 export const FORMAT_VERSIONS = Object.freeze([
+  { coreVersion: 1000, product: '10', form: 'CDRA', generation: 10, layout: 'raw-riff', confidence: 'hypothesis' },
+  { coreVersion: 1100, product: '11', form: 'CDRB', generation: 11, layout: 'raw-riff', confidence: 'hypothesis' },
+  { coreVersion: 1200, product: '12', form: 'CDRC', generation: 12, layout: 'raw-riff', confidence: 'hypothesis' },
+  { coreVersion: 1300, product: 'X3', form: 'CDRD', generation: 13, layout: 'raw-riff', confidence: 'hypothesis' },
+  { coreVersion: 1400, product: 'X4', form: 'CDRE', generation: 14, layout: 'raw-riff', confidence: 'hypothesis' },
   { coreVersion: 1500, product: 'X7', form: 'CDRF', generation: 15, layout: 'legacy-x7', confidence: 'verified' },
   { coreVersion: 1600, product: 'X8', form: 'CDRG', generation: 16, layout: 'modern', confidence: 'verified' },
   { coreVersion: 1700, product: '2017', form: 'CDRH', generation: 17, layout: 'modern', confidence: 'verified' },

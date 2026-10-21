@@ -737,14 +737,44 @@ function parsePath(body) {
 }
 
 /**
- * Parse the geometry section body according to the object kind.
+ * Every way a geometry section can be read, best first.
+ *
+ * Two layouts exist: corpus (X8+) sections open with a one-word tag — the `09`
+ * that {@link findGeometrySection} looks for — while X7-era payloads
+ * (`colorBarR7.cdr`) start with the body itself. Which one a file uses is not
+ * recorded anywhere, so both are decoded and the object model keeps the first
+ * one whose outline lands on the object's own `bbox` (see
+ * `CdrDocument#_geometryFitsBox`). Reading the wrong layout yields a plausible
+ * but wrong outline, which is why the choice cannot be made here.
  *
  * @param {Uint8Array} section
  * @param {string} kind
+ * @returns {LodaGeometry[]} at most three candidates, tagged first
+ */
+function geometryCandidates(section, kind) {
+  /** @type {LodaGeometry[]} */
+  const out = [];
+  const add = (/** @type {LodaGeometry|null} */ geometry) => {
+    if (!geometry) return;
+    const first = out[0];
+    if (first && first.kind === geometry.kind && first.points?.length === geometry.points?.length) return;
+    out.push(geometry);
+  };
+  add(parseGeometryBody(section.subarray(Math.min(4, section.length)), kind));
+  if (kind === LODA_KIND.PATH || kind === LODA_KIND.ELLIPSE || kind === LODA_KIND.RECTANGLE) {
+    add(parseGeometryBody(section, kind));
+  }
+  return out;
+}
+
+/**
+ * One pass over a geometry body with the section tag already removed.
+ *
+ * @param {Uint8Array} body
+ * @param {string} kind
  * @returns {LodaGeometry|null}
  */
-function parseGeometry(section, kind) {
-  const body = section.subarray(Math.min(4, section.length));
+function parseGeometryBody(body, kind) {
   if (kind === LODA_KIND.PATH) {
     const path = parsePath(body);
     if (path) return path;
@@ -883,15 +913,37 @@ export function decodeLoda(bytes) {
   }
   const objectKind = kindFromCode(typeCode ?? -1);
 
-  const sectionAt = findGeometrySection(bytes);
   const args = readLodaArguments(bytes);
-  const geometry =
-    typeCode === LODA_TYPE.POLYGON
-      ? parsePolygon(bytes, args.offsets) ??
-        (sectionAt >= 0 ? parseGeometry(bytes.subarray(sectionAt), objectKind) : null)
-      : sectionAt >= 0
-        ? parseGeometry(bytes.subarray(sectionAt), objectKind)
-        : null;
+  const sectionAt = findGeometrySection(bytes);
+  /** @type {LodaGeometry[]} */
+  const geometries = [];
+  /** @param {number} at */
+  const addAt = (at) => {
+    if (at < 0 || at >= bytes.length) return;
+    for (const candidate of geometryCandidates(bytes.subarray(at), objectKind)) {
+      const seen = geometries.some(
+        (existing) =>
+          existing.kind === candidate.kind &&
+          JSON.stringify(existing).length === JSON.stringify(candidate).length &&
+          (existing.kind !== 'path' || existing.points.length === candidate.points.length),
+      );
+      if (!seen) geometries.push(candidate);
+    }
+  };
+  if (typeCode === LODA_TYPE.POLYGON) {
+    const polygon = parsePolygon(bytes, args.offsets);
+    if (polygon) geometries.push(polygon);
+  }
+  // Corpus layout: the section offset found by the tag/directory heuristics.
+  addAt(sectionAt);
+  if (objectKind !== LODA_KIND.UNKNOWN || typeCode === LODA_TYPE.POLYGON) {
+    // X7-era payloads name the geometry offset in the typed argument table
+    // (`type 0x1e`), and their body carries no tag. Verified on `colorBarR7.cdr`:
+    // without this, every one of its 443 paths came out as `unknown`.
+    const typed = args.offsets.get(0x1e);
+    if (typed !== undefined) addAt(typed);
+  }
+  const geometry = geometries[0] ?? null;
   const inline = extractInlineJson(bytes);
 
   return {
@@ -902,6 +954,7 @@ export function decodeLoda(bytes) {
     objectKind,
     geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
     geometry,
+    geometryAlternates: geometries.slice(1),
     styleIds: readLodaStyleIds(bytes),
     fill: extractFill(bytes),
     fountain: extractFountain(bytes),

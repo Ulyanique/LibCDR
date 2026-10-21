@@ -9,7 +9,19 @@
  *                 // UTF-16LE when length == byte count ("Привет" → 12)
  * ```
  *
- * Confidence: **Likely** (`re19`, `re09`).
+ * X5–X7 blobs spell that frame out in full:
+ *
+ * ```text
+ * … paragraph style table …
+ * u32 numChars ; charDescriptions[numChars] (8 bytes each)
+ * u32 numBytes ; bytes text ; u8 0
+ * ```
+ *
+ * so the trailing story is read structurally first (`tests.cdr`, `tetris.cdr`,
+ * `colorbar test2.cdr`) and only then by scanning (`re19`, `re09`).
+ *
+ * Confidence: **Likely** (`re19`, `re09`); structured tail **Verified**
+ * (`X7: tests.cdr` — 40 stories "1"…"40").
  *
  * @module payload/txsm
  */
@@ -34,8 +46,47 @@ import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
  */
 export function decodeTxsm(bytes) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
-  const strings = extractStrings(bytes);
+  const trailing = extractTrailingStory(bytes);
+  const scanned = extractStrings(bytes).filter((string) => string.text !== trailing?.text);
+  const strings = trailing ? [trailing, ...scanned] : scanned;
   return { strings, text: strings[0]?.text ?? null };
+}
+
+/**
+ * Read the story frame at the very end of an X5–X7 payload.
+ *
+ * Walking backwards from the terminator is deliberate: the paragraph style
+ * table in front of it is variable-length (flags, an encoding run, per-style
+ * JSON) and mis-parsing one byte of it loses the text entirely, while the
+ * trailing frame is self-describing — `numBytes` must land exactly on the
+ * trailing `0`, and the character-description table length must confirm the
+ * `numChars` in front of it. Descriptions are 8 bytes per character from X5
+ * on (`m_version >= 1200` in libcdr) and 4 bytes before that.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {TxsmString|null}
+ */
+function extractTrailingStory(bytes) {
+  const end = bytes[bytes.length - 1] === 0 ? bytes.length - 1 : bytes.length;
+  for (let offset = Math.max(0, end - 4096); offset + 4 <= end; offset += 1) {
+    const length = u32(bytes, offset);
+    if (!length || length > 4096 || offset + 4 + length !== end) continue;
+    const raw = bytes.subarray(offset + 4, end);
+    const decoded = decodeRun(raw, length);
+    if (!decoded) continue;
+    const text = decoded.text.replace(/\u0000+$/u, '');
+    if (!text) continue;
+    for (const stride of [8, 4]) {
+      let count = 0;
+      for (let at = offset - 4 - stride; at >= 0; at -= stride, count += 1) {
+        if (u32(bytes, at) === count + 1) {
+          return { offset, length, text, encoding: decoded.encoding };
+        }
+        if (count > 4096) break;
+      }
+    }
+  }
+  return null;
 }
 
 /**

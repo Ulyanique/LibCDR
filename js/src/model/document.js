@@ -329,6 +329,17 @@ export class CdrDocument {
     this.rootRiff = null;
     /** @type {string[]} */
     this.warnings = [];
+    /**
+     * Whether `usdn` can be trusted as the painting order.
+     *
+     * Corpus documents (X8+) number objects consistently and the larger number
+     * is drawn on top. X7-era files do not: `tests3.cdr` stores 304 / 314 for a
+     * green and a yellow rectangle that Corel paints green-over-yellow, which is
+     * the order they appear in the list. Those documents are painted by
+     * reversing the stored (top-first) order instead.
+     * @type {boolean}
+     */
+    this.paintByUsdn = archive.layout !== 'legacy-x7';
     /** @type {number} */
     this._nextId = 1;
     /** offsets → indirection entries, filled during enrichment */
@@ -576,7 +587,9 @@ export class CdrDocument {
 
   /** SVG rendering of the document (all pages or a single one). */
   toSVG(options = {}) {
-    return documentToSvg(this, options);
+    // X7 documents are painted by their stored order, not by `usdn` — see
+    // `paintByUsdn`.
+    return documentToSvg(this, { sortByUsdn: this.paintByUsdn, ...options });
   }
 
   /**
@@ -924,13 +937,13 @@ export class CdrDocument {
     if (riff.warnings.length) this.warnings.push(...riff.warnings);
 
     const streams = archive.dataStreams();
-    // X7 keeps every payload inline in `riffData.cdr`: there are no 16-byte
-    // indirection records and no `data/*.dat` streams, so the fallback inside
-    // `payloadFor` (a slice of `riff.bytes`) already returns the right bytes.
-    const indirections =
-      archive.layout === 'legacy-x7'
-        ? []
-        : collectIndirections(riff.root, riff.bytes, archive.dataFileList);
+    // X7 and bare `CDRB` files keep every payload inline in the RIFF stream:
+    // there are no 16-byte indirection records and no `data/*.dat` streams, so
+    // the fallback inside `payloadFor` (a slice of `riff.bytes`) already
+    // returns the right bytes.
+    const indirections = archive.inlinePayloads
+      ? []
+      : collectIndirections(riff.root, riff.bytes, archive.dataFileList);
     for (const entry of indirections) this._indirections.set(entry.chunk.offset, entry);
 
     /** @param {import('../riff.js').RiffChunk} chunk @returns {Uint8Array|undefined} */
@@ -960,7 +973,7 @@ export class CdrDocument {
     // X7 page chunks are in document order (master page first, then page 1…N),
     // so pages are created from the chunks themselves and metadata is only the
     // fallback when the body carries none.
-    if (archive.layout !== 'legacy-x7') this._enrichPagesFromMetadata();
+    if (!archive.inlinePayloads) this._enrichPagesFromMetadata();
 
     const pageChunks = [...riff.root.walk()].filter(
       (chunk) => chunk.isList && chunk.form === 'page',
@@ -999,7 +1012,49 @@ export class CdrDocument {
       }
     }
     if (this.pages.length === 0) this._enrichPagesFromMetadata();
+    this._framePagesToDrawing();
     this._salvageLeftovers(riff, { payloadFor, refFor });
+  }
+
+  /**
+   * Frame pages that have no paper size of their own around their content.
+   *
+   * A bare `RIFF … CDRB` document carries no `metadata.xml` and its `mcfg`
+   * header is not a page rectangle, so the pages would otherwise fall back to
+   * A4 and the drawing would sit as a speck in the middle of the sheet —
+   * whereas Corel's own `DISP` thumbnail is cropped to the drawing. Framing the
+   * page to the union of the object boxes (plus a 10 % margin) makes the SVG
+   * export, the viewer and the thumbnail comparable.
+   *
+   * @private
+   */
+  _framePagesToDrawing() {
+    if (this.archive.layout !== 'raw-riff') return;
+    if (pageSizeMm(this.metadata)) return;
+    for (const page of this.pages) {
+      /** @type {{x: number, y: number, width: number, height: number}|null} */
+      let box = null;
+      for (const root of page.layers.flatMap((layer) => layer.objects)) {
+        for (const object of root.walk()) {
+          const objectBox = object.bbox;
+          if (!objectBox) continue;
+          box = box
+            ? {
+                x: Math.min(box.x, objectBox.x),
+                y: Math.min(box.y, objectBox.y),
+                width: Math.max(box.x + box.width, objectBox.x + objectBox.width) - Math.min(box.x, objectBox.x),
+                height: Math.max(box.y + box.height, objectBox.y + objectBox.height) - Math.min(box.y, objectBox.y),
+              }
+            : { ...objectBox };
+        }
+      }
+      if (!box || box.width <= 0 || box.height <= 0) continue;
+      const margin = Math.max(1, Math.max(box.width, box.height) * 0.1);
+      page.size = {
+        width: box.width + margin * 2,
+        height: box.height + margin * 2,
+      };
+    }
   }
 
   /**
@@ -1090,7 +1145,7 @@ export class CdrDocument {
    * @returns {boolean}
    */
   _pageChunkIsMaster(pageChunk) {
-    if (this.archive.layout !== 'legacy-x7') return false;
+    if (!this.archive.inlinePayloads) return false;
     const flags = this._immediateValue(pageChunk, 'flgs');
     return typeof flags === 'number' && (flags & 0x00010000) !== 0;
   }
@@ -1543,6 +1598,81 @@ export class CdrDocument {
    * @param {CdrObject} object
    * @param {object} loda
    */
+  /**
+   * Turn a decoded `loda` geometry into the object model's outline.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {import('../payload/loda.js').LodaGeometry} geometry
+   * @param {number} scaleX
+   * @param {number} scaleY
+   */
+  _setGeometry(object, geometry, scaleX, scaleY) {
+    if (geometry.kind === 'path') {
+      object.geometry = {
+        type: 'path',
+        // Path vertices are local coordinates; the `trfd` matrix maps them to
+        // the page (verified on `re16`: a vertex at -580 333 + tx 96 603
+        // equals the bbox edge -483 730).
+        commands: geometry.commands,
+        closed: geometry.closed,
+        hasBezier: geometry.hasBezier,
+        pointCount: geometry.points?.length ?? 0,
+      };
+    } else if (geometry.kind === 'rectangle') {
+      const local = rectSizeMm(geometry);
+      object.geometry = {
+        type: 'rectangle',
+        width: local.width * scaleX,
+        height: local.height * scaleY,
+        localWidth: local.width,
+        localHeight: local.height,
+        cornerRadius: geometry.cornerRadius,
+        sectionScale: { x: geometry.scaleX, y: geometry.scaleY },
+        raw: { v0: geometry.v0, v1: geometry.v1 },
+      };
+    } else if (geometry.kind === 'ellipse') {
+      const local = ellipseRadiiMm(geometry);
+      object.geometry = {
+        type: 'ellipse',
+        rx: local.rx * scaleX,
+        ry: local.ry * scaleY,
+        localRx: local.rx,
+        localRy: local.ry,
+        angle0: geometry.angle0,
+        angle1: geometry.angle1,
+        raw: { a: geometry.a, b: geometry.b },
+      };
+    }
+  }
+
+  /**
+   * Does the decoded outline land on the object's own `bbox`?
+   *
+   * A geometry section read with the wrong layout still decodes into a
+   * well-formed path, but it lands somewhere else on the page. The stored
+   * `bbox` sits next to the geometry and is the cheapest arbiter there is;
+   * 2 % of the object's diagonal is slack for hairlines and rounding.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @returns {boolean}
+   */
+  _geometryFitsBox(object) {
+    const matrix = object.transform?.matrix;
+    if (!matrix || !object.bbox) return true;
+    const aabb = object.aabbWithMatrix(matrix);
+    if (!aabb) return true;
+    const tolerance = Math.max(3, 0.02 * Math.hypot(aabb.x2 - aabb.x1, aabb.y2 - aabb.y1));
+    const want = object.bbox;
+    return (
+      Math.abs(aabb.x1 - want.x * UNITS_PER_MM) <= tolerance &&
+      Math.abs(aabb.y1 - want.y * UNITS_PER_MM) <= tolerance &&
+      Math.abs(aabb.x2 - (want.x + want.width) * UNITS_PER_MM) <= tolerance &&
+      Math.abs(aabb.y2 - (want.y + want.height) * UNITS_PER_MM) <= tolerance
+    );
+  }
+
   _applyLoda(object, loda) {
     if (!object.name && loda.objectKind !== LODA_KIND.UNKNOWN) {
       const kindName = {
@@ -1559,46 +1689,17 @@ export class CdrDocument {
       else if (loda.objectKind !== LODA_KIND.UNKNOWN) object.kind = 'shape';
     }
 
-    const geometry = loda.geometry;
     const scaleX = object.transform ? Math.abs(object.transform.scaleX ?? 1) : 1;
     const scaleY = object.transform ? Math.abs(object.transform.scaleY ?? 1) : 1;
-    if (geometry) {
-      if (geometry.kind === 'path') {
-        object.geometry = {
-          type: 'path',
-          // Path vertices are local coordinates; the `trfd` matrix maps them to
-          // the page (verified on `re16`: a vertex at -580 333 + tx 96 603
-          // equals the bbox edge -483 730).
-          commands: geometry.commands,
-          closed: geometry.closed,
-          hasBezier: geometry.hasBezier,
-          pointCount: geometry.points.length,
-        };
-      } else if (geometry.kind === 'rectangle') {
-        const local = rectSizeMm(geometry);
-        object.geometry = {
-          type: 'rectangle',
-          width: local.width * scaleX,
-          height: local.height * scaleY,
-          localWidth: local.width,
-          localHeight: local.height,
-          cornerRadius: geometry.cornerRadius,
-          sectionScale: { x: geometry.scaleX, y: geometry.scaleY },
-          raw: { v0: geometry.v0, v1: geometry.v1 },
-        };
-      } else if (geometry.kind === 'ellipse') {
-        const local = ellipseRadiiMm(geometry);
-        object.geometry = {
-          type: 'ellipse',
-          rx: local.rx * scaleX,
-          ry: local.ry * scaleY,
-          localRx: local.rx,
-          localRy: local.ry,
-          angle0: geometry.angle0,
-          angle1: geometry.angle1,
-          raw: { a: geometry.a, b: geometry.b },
-        };
-      }
+    // The payload may name more than one plausible geometry section — a tagged
+    // one (corpus) and a bare one (X7). Apply them in order and keep the first
+    // whose outline lands on the object's own box: a wrong parse is worse than
+    // no parse, because the synthesis below is always right for a rectangle.
+    for (const geometry of [loda.geometry, ...(loda.geometryAlternates ?? [])]) {
+      if (!geometry) continue;
+      this._setGeometry(object, geometry, scaleX, scaleY);
+      if (object.geometry && this._geometryFitsBox(object)) break;
+      object.geometry = null;
     }
 
     // A rectangle or ellipse whose size section did not parse still has a box

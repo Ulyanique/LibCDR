@@ -142,8 +142,13 @@ Python / Go / Node / C# / …
 ZIP → RIFF → indirection → payloads → document graph — with a lossless writer, an
 editing API and a CLI:
 
+Container layouts it reads: `modern` (X8 … 2026, `content/root.dat`), `legacy-x7`
+(CorelVersion 1500, block-compressed `riffData.cdr`) and `raw-riff` — pre-ZIP
+`RIFF … CDRB` files (CorelDRAW 10/X3/X4 era), where the whole drawing is the
+file itself and Corel's `DISP` DIB is used as the preview.
+
 ```bash
-cd js && npm test                     # 440 tests, 51/51 samples round-trip
+cd js && npm test                     # 448 tests, 51/51 samples round-trip
 node js/bin/cdr-js.js info samples/re02_rect.cdr
 node js/bin/cdr-js.js objects samples/re13_group.cdr
 node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
@@ -183,6 +188,24 @@ node web/server.js        # http://0.0.0.0:4173
 - The page also documents the library API and the container/RIFf layout.
 
 See [`web/README.md`](web/README.md) for the details and the known limits.
+
+### Browser render check (`tools/render/`)
+
+Structural coverage ("which chunks did we understand") says nothing about what a
+page looks like, so [`tools/render`](tools/render/) answers the other question:
+it opens each CDR through the browser build of the library, rasterises every
+page in headless Chromium and compares the result with the thumbnail CorelDRAW
+itself saved in the file.
+
+```bash
+cd tools/render && npm install
+node check.mjs                    # 51 samples: mean 99.59 %, worst 97.42 %
+node check.mjs --png out /tmp/real   # ours · Corel · difference, one sheet per page
+```
+
+Chromium comes from `@sparticuz/chromium` (the AWS Lambda build): no system
+browser, no `apt-get` — the package's own NSS libraries are unpacked next to the
+binary. The number it prints is what the web app's "сверка с превью" shows.
 
 ## Documentation
 

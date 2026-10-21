@@ -10,6 +10,11 @@
  *
  * Verified on the X7 sample: `page1.bmp` is 24-bit, bottom-up, 181 × 256.
  *
+ * Bare `RIFF … CDRB` documents (X3–X6) have no ZIP to store a PNG in: Corel's
+ * thumbnail sits in the `DISP` chunk as a **device-independent bitmap** — a
+ * `BITMAPINFOHEADER` with a palette and no `BM` file header. {@link decodeDib}
+ * re-wraps it as a BMP file so both preview flavours share one decoder.
+ *
  * ## Layout
  *
  * ```text
@@ -147,13 +152,74 @@ export function decodeBmp(bytes) {
 }
 
 /**
+ * Decode a `BITMAPINFOHEADER` DIB (no `BM` file header).
+ *
+ * The `DISP` chunk prefixes the header with a small word of its own, so the
+ * header is located by looking for a known `biSize` with a plausible
+ * width/height rather than assuming offset 0.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {BmpImage}
+ */
+export function decodeDib(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerSizes = new Set([12, 40, 52, 56, 108, 124]);
+  /** @type {number} */
+  let headerAt = -1;
+  for (let at = 0; at + 16 <= Math.min(bytes.length, 64); at += 2) {
+    const size = view.getUint32(at, true);
+    if (!headerSizes.has(size)) continue;
+    const width = size === 12 ? view.getUint16(at + 4, true) : view.getInt32(at + 4, true);
+    const height = size === 12 ? view.getInt16(at + 6, true) : view.getInt32(at + 8, true);
+    if (width > 0 && width <= 20000 && height !== 0 && Math.abs(height) <= 20000) {
+      headerAt = at;
+      break;
+    }
+  }
+  if (headerAt < 0) throw new BinaryError('no BITMAPINFOHEADER found in the DIB payload');
+
+  const headerSize = view.getUint32(headerAt, true);
+  const bitsPerPixel = view.getUint16(headerAt + (headerSize === 12 ? 10 : 14), true);
+  const clrUsed = headerSize === 12 ? 0 : view.getUint32(headerAt + 32, true);
+  const paletteEntries = bitsPerPixel <= 8 ? clrUsed || 1 << bitsPerPixel : 0;
+  const paletteBytes = paletteEntries * (headerSize === 12 ? 3 : 4);
+  const pixelOffset = 14 + headerSize + paletteBytes;
+
+  const file = new Uint8Array(14 + bytes.length - headerAt);
+  file[0] = 0x42;
+  file[1] = 0x4d;
+  const header = new DataView(file.buffer);
+  header.setUint32(2, file.length, true);
+  header.setUint32(10, pixelOffset, true);
+  file.set(bytes.subarray(headerAt), 14);
+  return decodeBmp(file);
+}
+
+/**
  * Decode a BMP file and re-encode it as PNG.
  *
  * @param {Uint8Array} bytes
  * @returns {Uint8Array} PNG bytes
  */
 export function bmpToPng(bytes) {
-  const image = decodeBmp(bytes);
+  return imageToPng(decodeBmp(bytes));
+}
+
+/**
+ * Decode a `DISP`-style DIB and re-encode it as PNG.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array} PNG bytes
+ */
+export function dibToPng(bytes) {
+  return imageToPng(decodeDib(bytes));
+}
+
+/**
+ * @param {BmpImage} image
+ * @returns {Uint8Array}
+ */
+function imageToPng(image) {
   return encodePng({
     width: image.width,
     height: image.height,

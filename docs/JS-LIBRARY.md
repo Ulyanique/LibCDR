@@ -36,13 +36,13 @@ bytes ──► ZipArchive ──► CdrArchive ──► CdrDocument ──► 
 | `src/zip/crc32.js` | CRC-32 with precomputed table |
 | `src/riff.js` | tolerant RIFF walker: containers, form types, pad bytes, warnings; `parseIndexed()` for bodies whose sizes live in a side table |
 | `src/indirection.js` | 16-byte descriptors, `dataFileList` resolution, payload slicing |
-| `src/container/zcf.js` | ZCF layouts (modern / X7 / unknown), metadata, stream map, write-back |
-| `src/container/x7.js` | X7 `LIST cmpr` zlib inflation, chunk-size-table detection and tree rebuild (`decodeX7Riff`, `buildX7Riff`) |
+| `src/container/zcf.js` | ZCF layouts (modern / X7 / bare `CDRB` RIFF / unknown), metadata, stream map, write-back; `outerRiff` keeps the container tree of a ZIP-less file |
+| `src/container/x7.js` | `LIST cmpr` zlib inflation, chunk-size-table detection and tree rebuild (`decodeX7Riff`, `buildX7Riff`) — shared by X7 and pre-ZIP `CDRB` files |
 | `src/format-version.js` | CoreVersion ⇄ RIFF form letter table (corpus-verified only) |
 | `src/payload/*.js` | one decoder + patcher per payload (`bbox`, `obbx`, `trfd`, `loda`, `fild`, `outl`, `font`, `stlt`, `txsm`, `txtj`, `spnd`, `spid`, `flgs`, `usdn`, `ftil`, `misc`) |
 | `src/bitmap/bitmaps.js` | `Bitmaps.dat` parser (BGR24 records, stride padding) + RGB/PPM/PNG conversion |
 | `src/bitmap/png.js` | dependency-free PNG encoder (stored-DEFLATE IDAT), `zlibStore()` |
-| `src/bitmap/bmp.js` | standalone BMP decoder (1/4/8/24/32 bpp) + `bmpToPng()`, used for the X7 thumbnails |
+| `src/bitmap/bmp.js` | standalone BMP decoder (1/4/8/24/32 bpp) + `bmpToPng()` for X7 thumbnails, and `decodeDib()` / `dibToPng()` for the `DISP` thumbnail of a bare `CDRB` file |
 | `src/xml.js` | tiny XML field reader for `META-INF/metadata.xml` |
 | `src/model/document.js` | document graph + edits |
 | `src/export/svg.js`, `json.js` | preview SVG, document JSON, ASCII tree |
@@ -326,7 +326,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 440 tests, ~26 s
+npm test              # 448 tests, ~27 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -347,6 +347,7 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 | `test/build.test.js` | 23 | RIFF re-serialization (byte-identical on 50 corpus files), `loda` JSON rewrites with directory shifting, outline caps guarded by field presence, geometry patches, path payload rebuilds, rotation and corner radius, template-based document building and its self-check |
 | `test/viewer.test.js` | 14 | the page viewer's maths: fitting, zoom around the cursor, limits, panning and clamping, stage → millimetre mapping, box percentages, paint order, the object filter (`matchesRow`), hit-testing (including `test.cdr`'s real overlapping objects) |
 | `test/ui.test.js` | 6 | the actual page under jsdom: dropping a `.cdr` draws the page at a fitting scale, the object list, per-object scores, the Corel-thumbnail toggle, zoom buttons (in/out/1:1/fit), page navigation, click-to-select with the highlight box and its ink line, double-click-to-frame, a two-finger pinch that zooms without selecting, the `Unplaced objects`/`Без геометрии` reporting, a file that draws nothing saying so, and SVG → CDR through the page |
+| `test/browser.test.js` | 1 | the browser render check (`tools/render`): the whole corpus opens, renders in headless Chromium and is compared with Corel's previews (skipped unless `tools/render/node_modules` is installed — see §9) |
 | `test/web.test.js` | 53 | the demo page helpers: `describe`/`pageSvg`/`bitmapPreview`, template painting, `parseSvg`/`parsePathData`, alpha flattening, sheared shapes, `<use>` expansion, gradient mid-colour, angles and `gradientTransform`, fountain writing, clip reporting, stroke caps/joins/dashes, the vector writer (rotation, paths, corner radius) and the raster bridge with its self-check |
 
 ---
@@ -375,6 +376,14 @@ pixel-identical, nothing below 97.63 % — the table is in
 `docs/CDR-FORMAT-SPEC.md` §11.2). The same comparison is what the web app shows
 under the preview (`web/fidelity.js`).
 
+Rasterising in Node needed `sharp`; the same numbers now come out of a real
+browser engine instead, through [`tools/render`](../tools/render/README.md):
+`@sparticuz/chromium` (the AWS Lambda build, so nothing has to be installed
+system-wide) renders the library's own SVG and `web/fidelity.js` scores it —
+51 samples at **99.59 %** mean in ~3 s, and 17 real pre-ZIP files from
+`saniainf/CorelDraw` at **92.11 %** worst-case 77.15 %, which is where the
+remaining drawing work is.
+
 ---
 
 ## 10. Extending
@@ -386,8 +395,11 @@ under the preview (`web/fidelity.js`).
    `CdrDocument#_lowerObject` and add it to `OBJECT_CONSUMED`, otherwise it will
    appear in `object.unknown`.
 3. **New container layout**: extend `CdrArchive#detectLayout` and
-   `container/zcf.js`; the rest of the stack only needs `riff()`, `dataStreams()`
-   and `metadata`.
+   `container/zcf.js`; the rest of the stack only needs `riff()`,
+   `dataStreams()`, `metadata` — and, when the payloads are inline
+   (`inlinePayloads`), `riff().bytes` alone. `raw-riff` (`isRawRiffDocument`,
+   `_parseRawRiff`) is the worked example: the file *is* the RIFF, there is no
+   `zip`, and edits are refused rather than dropped.
 4. **Variable-length writing**: implement `loda` structural re-encoding
    (section table + JSON length prefix) and a stream relocator that rewrites the
    16-byte descriptor; the RIFF tree itself never needs resizing.

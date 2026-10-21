@@ -926,6 +926,8 @@ export declare class CdrLayer {
   readonly flags: number | null;
   readonly unknown: unknown[];
   readonly objectCount: number;
+  /** `false` for X7 documents, whose `usdn` contradicts the stored order. */
+  readonly paintByUsdn: boolean;
   toJSON(): Record<string, unknown>;
 }
 
@@ -984,6 +986,8 @@ export interface SvgOptions {
   bitmaps?: boolean;
   /** Longest edge of an embedded raster in pixels (default 512). */
   maxBitmapPx?: number;
+  /** Order objects by `usdn` (default true; `false` draws in stored order). */
+  sortByUsdn?: boolean;
 }
 
 export interface CdrDocumentOptions extends CdrArchiveOptions {
