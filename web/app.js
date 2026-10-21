@@ -155,6 +155,10 @@ const viewer = {
   pageUrl: /** @type {string|null} */ (null),
   /** data URL of CorelDRAW's own thumbnail for the page, once measured */
   corelUrl: /** @type {string|null} */ (null),
+  /** pointers currently down on the stage, by pointerId (pinch needs them) */
+  pointers: /** @type {Map<number, {x: number, y: number}>} */ (new Map()),
+  /** the pinch in progress: finger distance and midpoint, or null */
+  pinch: /** @type {{distance: number, mid: {x: number, y: number}}|null} */ (null),
   /** object-list rows paired with their <li>, so the filter can hide them */
   rowItems:
     /** @type {Array<{item: HTMLLIElement, row: ReturnType<typeof objectRows>[number]}>} */ ([]),
@@ -1803,9 +1807,23 @@ ui.stage.addEventListener(
   { passive: false },
 );
 
+/**
+ * Distance and midpoint of the two fingers currently on the stage.
+ *
+ * @returns {{distance: number, mid: {x: number, y: number}}|null}
+ */
+function pinchGesture() {
+  if (viewer.pointers.size < 2) return null;
+  const [first, second] = [...viewer.pointers.values()];
+  return {
+    distance: Math.hypot(second.x - first.x, second.y - first.y) || 1,
+    mid: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+  };
+}
+
 ui.stage.addEventListener('pointerdown', (event) => {
   if (ui.pageEl.hidden || event.button !== 0) return;
-  viewer.drag = { x: event.clientX, y: event.clientY, view: viewer.view, moved: 0 };
+  viewer.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (typeof ui.stage.setPointerCapture === 'function') {
     try {
       ui.stage.setPointerCapture(event.pointerId);
@@ -1813,9 +1831,41 @@ ui.stage.addEventListener('pointerdown', (event) => {
       /* older browsers: dragging still works without capture */
     }
   }
+  if (viewer.pointers.size === 1) {
+    viewer.drag = { x: event.clientX, y: event.clientY, view: viewer.view, moved: 0 };
+    viewer.pinch = null;
+    return;
+  }
+  // A second finger turns the gesture into pinch-to-zoom; the click that would
+  // normally follow must not fire, so the drag is dropped.
+  viewer.drag = null;
+  viewer.pinch = pinchGesture();
+  ui.stage.classList.add('is-panning');
 });
 
 ui.stage.addEventListener('pointermove', (event) => {
+  if (viewer.pointers.has(event.pointerId)) {
+    viewer.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+  if (viewer.pointers.size >= 2) {
+    const gesture = pinchGesture();
+    const previous = viewer.pinch;
+    if (!gesture) return;
+    if (previous) {
+      const rect = ui.stage.getBoundingClientRect();
+      // Move with the midpoint, then scale around it — the order matters,
+      // because zoomView anchors in stage coordinates.
+      const moved = panView(viewer.view, gesture.mid.x - previous.mid.x, gesture.mid.y - previous.mid.y);
+      applyView(
+        zoomView(moved, gesture.distance / previous.distance, {
+          x: gesture.mid.x - rect.left,
+          y: gesture.mid.y - rect.top,
+        }),
+      );
+    }
+    viewer.pinch = gesture;
+    return;
+  }
   const drag = viewer.drag;
   if (!drag) return;
   const dx = event.clientX - drag.x;
@@ -1828,10 +1878,21 @@ ui.stage.addEventListener('pointermove', (event) => {
 });
 
 ui.stage.addEventListener('pointerup', (event) => {
+  viewer.pointers.delete(event.pointerId);
+  const wasPinching = viewer.pinch !== null;
+  if (viewer.pointers.size === 1) {
+    // One finger is still down: keep panning from where it is now.
+    const [remaining] = [...viewer.pointers.values()];
+    viewer.drag = { x: remaining.x, y: remaining.y, view: viewer.view, moved: 4 };
+    viewer.pinch = null;
+    return;
+  }
+  if (viewer.pointers.size > 1) return;
+  viewer.pinch = null;
   const drag = viewer.drag;
   viewer.drag = null;
   ui.stage.classList.remove('is-panning');
-  if (!drag) return;
+  if (!drag || wasPinching) return;
   if (drag.moved <= 3) handleStageClick(event);
 });
 
@@ -1844,8 +1905,10 @@ ui.stage.addEventListener('dblclick', (event) => {
   zoomBy(event.shiftKey ? 1 / 1.6 : 1.6, { x: event.clientX - rect.left, y: event.clientY - rect.top });
 });
 
-ui.stage.addEventListener('pointercancel', () => {
+ui.stage.addEventListener('pointercancel', (event) => {
+  viewer.pointers.delete(event.pointerId);
   viewer.drag = null;
+  if (viewer.pointers.size < 2) viewer.pinch = null;
   ui.stage.classList.remove('is-panning');
 });
 

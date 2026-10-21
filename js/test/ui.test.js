@@ -352,6 +352,39 @@ test('ui: a click on the stage selects the object under the cursor', async () =>
   assert.equal(selection.hidden, true);
 });
 
+test('ui: a two-finger pinch zooms the page and does not select', async () => {
+  drop(window, new File([page('re25_page2.cdr')], 're25_page2.cdr', { type: 'application/zip' }));
+  await until(() => !byId(document, 'viewer-page').hidden, 'the stage');
+
+  /**
+   * jsdom's MouseEvent carries no pointerId, so it is defined by hand — the
+   * handlers only ever read `clientX`, `clientY`, `button` and `pointerId`.
+   */
+  const pointer = (type, id, x, y) => {
+    const event = new window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+    Object.defineProperty(event, 'pointerId', { value: id });
+    return event;
+  };
+
+  const rect = stage.getBoundingClientRect();
+  const centre = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  const zoomOf = () => Number.parseInt(byId(document, 'zoom-label').textContent ?? '', 10);
+  const before = zoomOf();
+
+  stage.dispatchEvent(pointer('pointerdown', 1, centre.x - 40, centre.y));
+  stage.dispatchEvent(pointer('pointerdown', 2, centre.x + 40, centre.y));
+  // Fingers move apart: 80 px → 160 px, so the drawing should double.
+  stage.dispatchEvent(pointer('pointermove', 2, centre.x + 120, centre.y));
+  assert.ok(zoomOf() > before, `pinch zooms in (${before} → ${zoomOf()})`);
+  assert.ok(zoomOf() <= before * 2 + 2, 'and by roughly the finger ratio');
+
+  stage.dispatchEvent(pointer('pointerup', 2, centre.x + 120, centre.y));
+  stage.dispatchEvent(pointer('pointerup', 1, centre.x - 40, centre.y));
+  // A pinch must not be read as a click on the page.
+  assert.equal(byId(document, 'viewer-overlay').hidden, true);
+  assert.equal(byId(document, 'selection').hidden, true);
+});
+
 test('ui: an SVG is shown the same way and can be turned into a CDR', async () => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
   <rect x="10" y="10" width="80" height="50" fill="#2f5bea"/>

@@ -356,6 +356,9 @@ main { padding: 0 24px; }
 .viewer-stage {
   position: relative;
   overflow: hidden;
+  /* The viewer owns every gesture on the stage: without this a touch drag
+     scrolls the page and a pinch zooms the browser instead of the drawing. */
+  touch-action: none;
   height: clamp(300px, 58vh, 640px);
   background-color: var(--surface-2);
   background-image:
