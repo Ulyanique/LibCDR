@@ -147,16 +147,26 @@ async function inspect(base64, options = {}) {
       report.matchPct = stats.matchPct;
       report.meanError = stats.meanError;
 
-      const diff =
-        report.mode === 'columns'
-          ? columnDiff(inkMode ? cropToInk(ours) : ours, previewImage, targetWidth)
-          : fidelity.diffOverlay(rendered.imageData.data, reference.imageData.data);
-      images.push({
-        page: index,
-        ours: toDataUrl(inkMode && report.mode === 'columns' ? cropToInk(ours) : rendered),
-        preview: toDataUrl(reference),
-        diff: toDataUrl(paint(diff.data, diff.width, diff.height)),
-      });
+      // The sheet is a courtesy for the eye: a page that could not be drawn
+      // must not turn into an unscored page because of it.
+      try {
+        const diff =
+          report.mode === 'columns'
+            ? columnDiff(inkMode ? cropToInk(ours) : ours, previewImage, targetWidth)
+            : {
+                data: fidelity.diffOverlay(rendered.imageData.data, reference.imageData.data),
+                width: targetWidth,
+                height: targetHeight,
+              };
+        images.push({
+          page: index,
+          ours: toDataUrl(inkMode && report.mode === 'columns' ? cropToInk(ours) : rendered),
+          preview: toDataUrl(reference),
+          diff: toDataUrl(paint(diff.data, diff.width, diff.height)),
+        });
+      } catch {
+        /* a sheet is optional */
+      }
     } catch (error) {
       report.error = String(error instanceof Error ? error.message : error);
     }
