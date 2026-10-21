@@ -280,6 +280,14 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   assert.match(facts, /Растры/);
   // Nothing in this file is undecodable, so the warning chip stays away.
   assert.doesNotMatch(facts, /Без геометрии|Вне слоёв/);
+
+  // The parser's own account of the file is one fold-out away: which `loda`
+  // type codes it met, and which chunks it never consumed.
+  const report = byId(document, 'diagnostics');
+  assert.ok(report, 'the diagnostics block is rendered');
+  const reportText = report.textContent ?? '';
+  assert.match(reportText, /20 ×1/, 'the polygon is counted under its type code');
+  assert.match(reportText, /shape ×4/, 'and the objects are counted by kind');
 });
 
 test('ui: zoom controls, fit and page navigation behave', async () => {

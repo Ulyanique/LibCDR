@@ -474,6 +474,8 @@ async function loadCdr(file) {
   ui.actions.append(json);
 
   const tree = chunkTree(doc);
+  /** @type {HTMLElement} */
+  let anchor = ui.actions;
   if (tree) {
     const details = document.createElement('details');
     details.className = 'tree';
@@ -484,7 +486,13 @@ async function loadCdr(file) {
     code.textContent = tree;
     pre.append(code);
     details.append(summary, pre);
-    ui.actions.after(details);
+    anchor.after(details);
+    anchor = details;
+  }
+  const report = diagnosticsBlock(doc);
+  if (report) {
+    anchor.after(report);
+    anchor = report;
   }
 
   renderRasters(doc);
@@ -530,6 +538,66 @@ async function loadCdr(file) {
     `Готово: ${info.objects} ${plural(info.objects, 'объект', 'объекта', 'объектов')} на ${info.pages} ${plural(info.pages, 'странице', 'страницах', 'страницах')}.`,
     'ok',
   );
+}
+
+/**
+ * What the parser understood, as a fold-out block.
+ *
+ * Every number here is something the viewer could not show if it were wrong:
+ * the `loda` type histogram says which shapes the decoder recognises, and the
+ * unconsumed chunk list says what to look at next when a file is only half
+ * drawn. Kept behind a `<details>` so it never competes with the drawing.
+ *
+ * @param {import('../js/src/index.js').CdrDocument} doc
+ * @returns {HTMLElement|null}
+ */
+function diagnosticsBlock(doc) {
+  let report;
+  try {
+    report = doc.diagnostics();
+  } catch {
+    return null;
+  }
+  if (report.objects === 0 && report.unknownChunks.length === 0) return null;
+  const details = document.createElement('details');
+  details.className = 'tree';
+  details.id = 'diagnostics';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Диагностика разбора: типы объектов и неразобранные чанки';
+  const list = document.createElement('dl');
+  list.className = 'diagnostics-list';
+  /** @param {string} label @param {string} value */
+  const row = (label, value) => {
+    if (!value) return;
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    list.append(dt, dd);
+  };
+  row(
+    'Объекты',
+    `${report.objects} всего · ${report.drawable} с геометрией · ${report.unsupported} без неё` +
+      (report.salvaged > 0 ? ` · ${report.salvaged} вне слоёв` : ''),
+  );
+  const kinds = Object.entries(report.kinds)
+    .map(([kind, count]) => `${kind} ×${count}`)
+    .join(', ');
+  row('Виды', kinds);
+  const types = Object.entries(report.types)
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([code, count]) => `${code} ×${count}`)
+    .join(', ');
+  row('Коды loda', types);
+  if (report.unknownChunks.length > 0) {
+    const top = report.unknownChunks
+      .slice(0, 10)
+      .map((entry) => `${entry.name} ×${entry.count} (${entry.path})`)
+      .join(', ');
+    row('Не разобрано', top);
+  }
+  details.append(summary, list);
+  return details;
 }
 
 /**

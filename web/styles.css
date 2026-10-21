@@ -296,6 +296,14 @@ main { padding: 0 24px; }
 }
 .facts dd { margin: 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .facts > div.is-warn dd { color: var(--warn); }
+.diagnostics-list {
+  display: grid; grid-template-columns: max-content 1fr;
+  gap: 4px 14px; margin: 0; padding: 12px 14px;
+  font: 400 12.5px/1.5 var(--mono); color: var(--ink-soft);
+  background: var(--surface-2); border-top: 1px solid var(--line);
+}
+.diagnostics-list dt { color: var(--muted); }
+.diagnostics-list dd { margin: 0; overflow-wrap: anywhere; }
 .notice {
   margin: 12px 0 0; padding: 11px 13px;
   border: 1px solid var(--warn); border-radius: var(--radius-sm);

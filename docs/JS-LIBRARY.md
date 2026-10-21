@@ -116,6 +116,9 @@ doc.metadata.colorProfile;
 //   grayscale: 'Dot Gain 20%', mode: 1, intent: 1 }   — or null for X7/X8
 ```
 
+The demo page renders the same report under the facts panel, next to the RIFF
+tree, so the answer to "why is my page empty" is one click away in the UI.
+
 `diagnostics()` is the answer to "why is my page empty": it walks the same
 graph the viewer draws and reports `objects` / `drawable` / `unsupported`
 counts, a histogram of `loda` type codes, the objects that had to be salvaged
