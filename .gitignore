@@ -22,3 +22,4 @@ js/coverage/
 tools/render/node_modules/
 tools/render/package-lock.json
 tools/render/out/
+js/package-lock.json
