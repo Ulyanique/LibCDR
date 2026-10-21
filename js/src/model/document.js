@@ -31,6 +31,8 @@ import {
   patchLodaFill,
   patchLodaOutlineColor,
   patchLodaOutlineWidth,
+  ellipseExtentsMm,
+  rectExtentsMm,
   rectSizeMm,
 } from '../payload/loda.js';
 import { decodeStlt } from '../payload/stlt.js';
@@ -52,6 +54,44 @@ import { documentToSvg } from '../export/svg.js';
 
 /** FourCCs consumed into typed object fields. */
 const OBJECT_CONSUMED = new Set(['bbox', 'obbx', 'trfd', 'loda', 'txsm', 'stlt', 'spnd', 'txtj', 'flgs', 'usdn', 'spid']);
+
+/**
+ * @typedef {object} StyleResolution
+ * @property {number} resolved references that produced a colour / a width
+ * @property {number} empty references that landed on an explicit "none"
+ * @property {number} unresolved references with no record behind them
+ * @property {Set<number>} missing the ids that went missing (first 8 kept)
+ */
+
+/** @typedef {{resolved: number, empty: number, unresolved: number, missing: number[]}} StyleSummary */
+
+/** @returns {StyleResolution} */
+function newStyleResolution() {
+  return { resolved: 0, empty: 0, unresolved: 0, missing: new Set() };
+}
+
+/**
+ * @param {StyleResolution} resolution
+ * @param {number} id
+ * @param {'resolved'|'empty'|'unresolved'} outcome
+ */
+function noteStyle(resolution, id, outcome) {
+  resolution[outcome] += 1;
+  if (outcome === 'unresolved' && resolution.missing.size < 8) resolution.missing.add(id);
+}
+
+/**
+ * @param {StyleResolution} resolution
+ * @returns {{resolved: number, empty: number, unresolved: number, missing: number[]}}
+ */
+function summarizeStyles(resolution) {
+  return {
+    resolved: resolution.resolved,
+    empty: resolution.empty,
+    unresolved: resolution.unresolved,
+    missing: [...resolution.missing],
+  };
+}
 
 /** A drawable object (shape, text, group …). */
 export class CdrObject {
@@ -80,8 +120,11 @@ export class CdrObject {
     /** @type {import('../payload/common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null} */
     this.fill = init.fill ?? null;
     /**
-     * Fountain (gradient) fill, when the object has one.
-     * @type {{angle: number, from: object|null, to: object|null}|null}
+     * Fountain (gradient) fill, when the object has one. `stops` is only set
+     * when the document carries more than the two ends (a colour bar's tile is
+     * blue → white → blue); `from`/`to` stay the flat fallback.
+     * @type {{angle: number, from: object|null, to: object|null,
+     *   stops?: {offset: number, color: object|null}[]}|null}
      */
     this.fillGradient = init.fillGradient ?? null;
     /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
@@ -351,6 +394,15 @@ export class CdrDocument {
      * @type {Set<number>}
      */
     this._lowered = new Set();
+    /**
+     * How the document's appearance **style references** resolved. X7 objects
+     * carry no colour of their own: each one names a `fild` / `outl` record and
+     * only the style table says what it looks like. A reference that misses is
+     * an object we can draw but cannot paint, which is exactly the kind of loss
+     * `diagnostics()` exists to make visible.
+     * @type {{fill: StyleResolution, outline: StyleResolution}}
+     */
+    this._styles = { fill: newStyleResolution(), outline: newStyleResolution() };
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
     this._bitmaps = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
@@ -459,7 +511,13 @@ export class CdrDocument {
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
    *   kinds: Record<string, number>, master: {objects: number, drawable: number, chunks: number},
+   *   styles: {fill: StyleSummary, outline: StyleSummary},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
+   *
+   * `styles` counts how every `fillId` / `outlineId` reference resolved:
+   * `resolved` (a colour or a width came back), `empty` (the record exists and
+   * says "none") and `unresolved` (no record at all, with the ids kept in
+   * `missing`). Only the last one is a loss.
    */
   diagnostics() {
     const report = {
@@ -473,6 +531,10 @@ export class CdrDocument {
       types: {},
       kinds: {},
       master: { objects: 0, drawable: 0, chunks: 0 },
+      styles: {
+        fill: summarizeStyles(this._styles.fill),
+        outline: summarizeStyles(this._styles.outline),
+      },
       unknownChunks: [],
     };
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
@@ -1620,23 +1682,35 @@ export class CdrDocument {
         pointCount: geometry.points?.length ?? 0,
       };
     } else if (geometry.kind === 'rectangle') {
-      const local = rectSizeMm(geometry);
+      // The section stores the local **corner opposite the origin**, and both
+      // signs occur: `re18` has `+87.19 / -87.19` (box `[0, w] × [-h, 0]`),
+      // the colour bars of `colorBarR5.cdr` have `-3.9 / -3.9` (box
+      // `[-w, 0] × [-h, 0]`). Keeping the signs is what makes those patches
+      // tile instead of stacking on their neighbours.
+      const box = rectExtentsMm(geometry) ?? { x0: 0, y0: 0, x1: 0, y1: 0 };
+      const width = box.x1 - box.x0;
+      const height = box.y1 - box.y0;
       object.geometry = {
         type: 'rectangle',
-        width: local.width * scaleX,
-        height: local.height * scaleY,
-        localWidth: local.width,
-        localHeight: local.height,
+        width: width * scaleX,
+        height: height * scaleY,
+        localX: box.x0,
+        localY: box.y0,
+        localWidth: width,
+        localHeight: height,
         cornerRadius: geometry.cornerRadius,
         sectionScale: { x: geometry.scaleX, y: geometry.scaleY },
         raw: { v0: geometry.v0, v1: geometry.v1 },
       };
     } else if (geometry.kind === 'ellipse') {
       const local = ellipseRadiiMm(geometry);
+      const box = ellipseExtentsMm(geometry) ?? { x0: 0, y0: 0 };
       object.geometry = {
         type: 'ellipse',
         rx: local.rx * scaleX,
         ry: local.ry * scaleY,
+        localX: box.x0,
+        localY: box.y0,
         localRx: local.rx,
         localRy: local.ry,
         angle0: geometry.angle0,
@@ -1708,11 +1782,19 @@ export class CdrDocument {
     // box the axis-aligned extent rather than the local size, so it is left
     // alone there and the exporter keeps drawing the box.
     if (!object.geometry && object.bbox && !this._isRotated(object)) {
+      // A synthesised shape is fitted to the stored `bbox`, not to the transform
+      // origin: Corel's local frame may start at the box's far corner
+      // (`colorBarR5.cdr` writes `bbox.x = -130.2` with `tx = -126.3`), so the
+      // local origin has to be solved from the two.
+      const originX = (object.bbox.x - (object.transform?.txMm ?? 0)) / (scaleX || 1);
+      const originY = (object.bbox.y - (object.transform?.tyMm ?? 0)) / (scaleY || 1);
       if (loda.typeCode === LODA_TYPE.RECTANGLE) {
         object.geometry = {
           type: 'rectangle',
           width: object.bbox.width,
           height: object.bbox.height,
+          localX: originX,
+          localY: originY,
           localWidth: object.bbox.width / scaleX,
           localHeight: object.bbox.height / scaleY,
           cornerRadius: null,
@@ -1724,6 +1806,8 @@ export class CdrDocument {
           type: 'ellipse',
           rx: object.bbox.width / 2,
           ry: object.bbox.height / 2,
+          localX: originX,
+          localY: originY,
           localRx: object.bbox.width / 2 / scaleX,
           localRy: object.bbox.height / 2 / scaleY,
           angle0: null,
@@ -1791,9 +1875,28 @@ export class CdrDocument {
     if (!ids) return;
     if (object.fill == null && ids.fillId) {
       const style = this.resources.fillStylesById.get(ids.fillId);
-      if (style?.color) {
-        object.fill = { ...style.color };
+      if (style?.color || style?.gradient) {
+        if (style.gradient) {
+          // A fountain fill lives in the same style record: draw the ramp and
+          // keep its first stop as the flat colour for exporters that cannot.
+          const stops = style.gradient.stops;
+          object.fillGradient = {
+            angle: style.gradient.angle,
+            from: stops[0]?.color ?? null,
+            to: stops[stops.length - 1]?.color ?? null,
+            stops: stops.map((stop) => ({ offset: stop.offset, color: stop.color })),
+          };
+          object.fill = object.fillGradient.from ?? { ...style.color };
+        } else {
+          object.fill = { ...style.color };
+        }
         object.styleRefs = { ...object.styleRefs, fillId: ids.fillId };
+        noteStyle(this._styles.fill, ids.fillId, 'resolved');
+      } else if (style) {
+        // A record that exists but declares "no fill": not a loss.
+        noteStyle(this._styles.fill, ids.fillId, 'empty');
+      } else {
+        noteStyle(this._styles.fill, ids.fillId, 'unresolved');
       }
     }
     if (!object.stroke && ids.outlineId) {
@@ -1808,6 +1911,11 @@ export class CdrDocument {
           miterLimit: style.miterLimit ?? null,
         };
         object.styleRefs = { ...object.styleRefs, outlineId: ids.outlineId };
+        noteStyle(this._styles.outline, ids.outlineId, 'resolved');
+      } else if (style) {
+        noteStyle(this._styles.outline, ids.outlineId, 'empty');
+      } else {
+        noteStyle(this._styles.outline, ids.outlineId, 'unresolved');
       }
     }
   }

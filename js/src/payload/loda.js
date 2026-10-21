@@ -784,7 +784,11 @@ function parseGeometryBody(body, kind) {
     const b = i32(body, 4);
     const angle0 = i32(body, 8);
     const angle1 = i32(body, 12);
-    if (Math.abs(angle0) >= 1_000_000 || Math.abs(angle1) >= 1_000_000) {
+    if (
+      plausibleExtent(a) &&
+      plausibleExtent(b) &&
+      (Math.abs(angle0) >= 1_000_000 || Math.abs(angle1) >= 1_000_000)
+    ) {
       // Verified on `re05` (48.42 mm local × trfd scale 0.826 = 40 mm object
       // box) and `re10` (95.38 mm local, scale 1): `a` / `b` are the **local
       // bounding-box extents** of the ellipse (corner at the local origin,
@@ -797,7 +801,11 @@ function parseGeometryBody(body, kind) {
     const v1 = f64(body, 8);
     const scaleX = f64(body, 16);
     const scaleY = f64(body, 24);
-    if ([v0, v1, scaleX, scaleY].every(Number.isFinite) && Math.abs(scaleX) < 100) {
+    if (
+      plausibility(v0, v1) &&
+      plausibleScale(scaleX) &&
+      plausibleScale(scaleY)
+    ) {
       return {
         kind: 'rectangle',
         v0,
@@ -815,6 +823,39 @@ function parseGeometryBody(body, kind) {
     return { kind: 'unknown', hexPreview: hexPreview(body.subarray(0, 32), 32) };
   }
   return null;
+}
+
+/** Largest plausible local extent: 2 m in page units (`1/10 000 mm`). */
+const MAX_LOCAL_EXTENT = 20_000_000;
+
+/**
+ * A local extent is a length in page units: finite, non-zero and shorter than
+ * two metres. A rectangle section read a few bytes off the true offset decodes
+ * into numbers like `-3.7e205` (`colorBarR5`), which pass a plain
+ * `Number.isFinite` check and then drag the whole object off the page.
+ *
+ * @param {number} value
+ * @returns {boolean}
+ */
+function plausibleExtent(value) {
+  return Number.isFinite(value) && Math.abs(value) >= 1 && Math.abs(value) <= MAX_LOCAL_EXTENT;
+}
+
+/**
+ * @param {number} v0
+ * @param {number} v1
+ * @returns {boolean}
+ */
+function plausibility(v0, v1) {
+  return plausibleExtent(v0) && plausibleExtent(v1);
+}
+
+/**
+ * @param {number} value
+ * @returns {boolean}
+ */
+function plausibleScale(value) {
+  return Number.isFinite(value) && Math.abs(value) >= 1e-3 && Math.abs(value) <= 1e3;
 }
 
 /**
@@ -860,6 +901,50 @@ export function rectSizeMm(geometry) {
   return {
     width: Math.abs(geometry.v0) / UNITS_PER_MM,
     height: Math.abs(geometry.v1) / UNITS_PER_MM,
+  };
+}
+
+/**
+ * Rectangle **local** box in millimetres, keeping the signs.
+ *
+ * Corel writes the local corner **opposite** the object origin, and either sign
+ * is possible: the corpus rectangle is `v0 = +87.19`, `v1 = -87.19` (box
+ * `[0, w] × [-h, 0]`), while the colour bars in `colorBarR5.cdr` are
+ * `v0 = v1 = -3.9` (box `[-w, 0] × [-h, 0]`, the next patch to the left of the
+ * transform origin). Dropping the sign — `Math.abs` — puts every other patch on
+ * top of its neighbour, which is exactly how that file rendered at 52 %.
+ *
+ * @param {LodaGeometry} geometry
+ * @returns {{x0: number, y0: number, x1: number, y1: number}|null} local mm
+ */
+export function rectExtentsMm(geometry) {
+  if (!geometry || geometry.kind !== 'rectangle') return null;
+  const x = geometry.v0 / UNITS_PER_MM;
+  const y = geometry.v1 / UNITS_PER_MM;
+  return {
+    x0: Math.min(0, x),
+    x1: Math.max(0, x),
+    y0: Math.min(0, y),
+    y1: Math.max(0, y),
+  };
+}
+
+/**
+ * Ellipse local box in millimetres (`[0, a] × [b, 0]` up to the signs), for the
+ * same reason as {@link rectExtentsMm}.
+ *
+ * @param {LodaGeometry} geometry
+ * @returns {{x0: number, y0: number, x1: number, y1: number}|null} local mm
+ */
+export function ellipseExtentsMm(geometry) {
+  if (!geometry || geometry.kind !== 'ellipse') return null;
+  const x = geometry.a / UNITS_PER_MM;
+  const y = geometry.b / UNITS_PER_MM;
+  return {
+    x0: Math.min(0, x),
+    x1: Math.max(0, x),
+    y0: Math.min(0, y),
+    y1: Math.max(0, y),
   };
 }
 

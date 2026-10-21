@@ -11,7 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -211,4 +211,21 @@ test('detection: a file with no page list still opens with its objects', () => {
   assert.equal(doc.pages[0].layers.length, 1);
   assert.equal(doc.pages[0].layers[0].objects.length, 1, 'and it is not empty');
   assert.deepEqual(doc.pages[0].size, { width: 210, height: 297 });
+});
+
+test('detection: the report says how every style reference resolved', () => {
+  // X7 files give objects no colour of their own: the object names a `fild` /
+  // `outl` record and the style table decides what it looks like. A reference
+  // that misses is an object we can draw but cannot paint, so the report
+  // counts all three outcomes instead of hiding them.
+  const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  if (!existsSync(path.join(samples, name))) return;
+  const report = open(name).diagnostics();
+  assert.deepEqual(report.styles.fill, { resolved: 1, empty: 8, unresolved: 0, missing: [] });
+  assert.deepEqual(report.styles.outline, { resolved: 9, empty: 0, unresolved: 0, missing: [] });
+  // A file whose objects carry their colour inline references no styles at all.
+  assert.deepEqual(open('re02_rect.cdr').diagnostics().styles, {
+    fill: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
+    outline: { resolved: 0, empty: 0, unresolved: 0, missing: [] },
+  });
 });

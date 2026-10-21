@@ -313,13 +313,15 @@ patches `fild` / `outl` payloads **in place** (decode → modify known field byt
 `data1.dat` then re-decoding the patched stream gives `1764 → 4000`
 (0.5 pt → 1.13 pt); the record is otherwise byte-identical.
 
-Patch offsets:
-- **fild** solid CMYK: after `01 0C 00 00` + `00 11 00 05 00 00 00 00 00`, trailed
-  by `07 10`. re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
-- **outl** width: after `01 00 00 00 82 00 00 00` + `u32` + `u16`, with trailing
-  scale `u32` (=100). re02 `1764` ↔ re15 `14111`.
-- **outl** stroke color: after `01 0C 00 00 … 00 05`. re21 red `00ffff00` ↔ cyan
-  `ff000000`.
+Patch offsets (now structural — the decoder walks the record's tag chain instead
+of scanning for byte patterns, see `docs/CDR-FORMAT-SPEC.md` §7.1):
+- **fild** colour: the `u32 value` of the 12-byte colour block behind the
+  record's `01 0C 00 00 00` marker; written back in the record's own scale
+  (`CMYK100` keeps 0..100). re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
+- **outl** width: `i32` at `body + 6` behind the `tag 1` marker. re02 `1764` ↔
+  re15 `14111`.
+- **outl** stroke colour: the colour block at `body + 64`. re21 red `00ffff00`
+  ↔ cyan `ff000000`.
 
 Rust: `patch_fild_cmyk`, `patch_outl_width`, `patch_outl_color` in `cdr-dat`,
 mirroring the existing `patch_trfd_matrix` / `patch_bbox_translate`. See CH00027.

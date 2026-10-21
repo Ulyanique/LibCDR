@@ -215,7 +215,7 @@ RIFF <size> CDRB            // 22 116-byte sample
   comparable with `DISP`.
 * **Generation letter.** `CDRB` = CoreVersion 1100 under the arithmetic of §3.
   The payload layouts confirm a version ≥ 600: 32-bit coordinates and the
-  positional `outl`/`fild`/`trfd` records described in §7.2.
+  positional `outl`/`fild`/`trfd` records described in §2.8.
 
 ### 2.8 Legacy payload layouts (CoreVersion < 1300) — Verified
 
@@ -424,8 +424,8 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `obbx` | 32 B | tight quad + loose/control-point quad | Likely |
 | `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28`; pre-X5: argument table, matrix at `0x20` (§2.8) | Verified |
 | `loda` | var | object/layer blob: header, section table, geometry, inline JSON, UTF-16 names | Verified (see §8) |
-| `fild` | 8+ B | style resource: `u32 fillId`, `u32 typeTag (0x0960)`, `u32 guidSize (16)`, GUID, marker `0x0514`, CMYK block `01 0C 00 00 00 11 00 05 00… C M Y K 07 10`; an 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Likely |
-| `outl` | 237 / 293 B | style resource: `u32 outlineId`, `u32 typeTag`, GUID, width record `01 00 00 00 82 00 00 00, u32, u16, u32 width, u32 scale=100`, colour `01 0C 00 00 … 00 05, C M Y K`; pre-X5: positional record (§2.8) | Likely |
+| `fild` | 8+ B | style resource: `u32 fillId`, then a **tag chain** (`u32 id, u32 length`) until `id == 1`, then `u16 fillType` and its body: solid = `01 0C 00 00 00` + colour block, fountain = a stop table (§7.1). Older records put a `2400` tag + GUID in front of the chain. An 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Verified |
+| `outl` | 237 / 293 B | style resource: same tag chain, then `u16 lineType, u16 caps, u16 join, i32 width, u16 stretch, [2], i32 angle, [46]`, colour block, `[16]`, dash table (§7.1) | Verified |
 | `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
 | `stlt` | ≥ 128 B | text style: `u32 objectId`, font size as `u32` page units at `0x7C` (124) | Likely |
 | `txsm` | var | story text: trailing `u32 length` + ASCII or UTF-16LE bytes; a mixed string keeps ASCII one byte per character (see §8.4) | Verified |
@@ -435,9 +435,82 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `flgs` | immediate | bit flags, `0x00010000` = master/desktop scope | Likely |
 | `usdn` | immediate | sequential document-order id | Likely |
 | `ftil` | 48 B | fill transform, identity on corpus | Likely |
-| `Bitmaps.dat` | var | file header + `'RI'` bitmap records, BGR24 rows (see §7.1) | Verified |
+| `Bitmaps.dat` | var | file header + `'RI'` bitmap records, BGR24 rows (see §7.2) | Verified |
 
-### 7.1 `Bitmaps.dat` — embedded rasters
+### 7.1 `fild` / `outl` — colour blocks and gradients (Verified on `colorBarR5`, `leftMark`)
+
+Both style resources are structured records, and every colour inside them is a
+12-byte, **model-tagged** block:
+
+```text
+u16 model   u16 palette   [4 reserved]   u32 value
+```
+
+`value` is four bytes whose meaning is decided by `model` — the same four bytes
+are 0..100 in one record and 0..255 in the next, and model `0x05` is not CMYK at
+all. This is the table [`CDRCollector.cpp`](https://github.com/LibreOffice/libcdr)
+switches on:
+
+| model | meaning | bytes in `value` |
+|-------|---------|------------------|
+| `0x00` | Pantone (CDR 1) | index into a fixed table |
+| `0x01`, `0x02`, `0x15` | CMYK 100 | `c, m, y, k` as **0..100** |
+| `0x03`, `0x11` | CMYK 255 | `c, m, y, k` as 0..255 |
+| `0x04` | CMY | `c, m, y` |
+| `0x05` | RGB | `b, g, r` — **blue first** |
+| `0x06` | HSB | `h(lo), h(hi), s, b` |
+| `0x07` | HLS | `h(lo), h(hi), l, s` |
+| `0x08` / `0x09` | black & white / grey | one channel |
+| `0x0b` | YIQ 255 | `y, i, q` |
+| `0x0c`, `0x12` | CIELab | `L·100/255, a, b` (signed; `0x12` biases `a`/`b` by `0x80`) |
+| `0x14` | registration grey | one channel, 0..100 |
+| `0x19` | spot | `index | tint << 16` — needs the document palette |
+
+Reading every model as CMYK is what makes a print colour bar render as mud: on
+`colorBarR5.cdr` the 100 % cyan patch is stored as `(100, 0, 0, 0)` with model
+`0x02`, i.e. 100 % — a 0..255 reading sees 39 %, and the file's RGB patches
+(`0x05`) become inks that are not in the document at all.
+
+**`fild` as written by X5 and later** (`CoreVersion >= 1300`):
+
+```text
+0x00 u32 fill_id
+     tag chain: u32 id, u32 length — skip `length` while id != 1
+     0x0C u16 fill_type          0 = none, 1 = solid, 2 = fountain, 7 = pattern
+     [13]  reserved (1300 tag, a counter, the colour marker)
+     solid:    01 0C 00 00 00 + colour block
+     fountain: u8 type, [17], i16 edge offset, i32 angle, i32 centre x/y,
+               [2], u32 mode, u8 mid point %, [1], u16 stops, [3],
+               per stop: 01 0C 00 00 00 + colour block + [21] + u16 position %
+```
+
+Colour bars are the reason the stop table matters: `colorBarR5.cdr`'s tile is
+`blue → 50 % white → blue`, which the two ends of a naive "from/to" gradient
+cannot express. The stop stride Corel writes here is 45 bytes (libcdr assumes
+22 for the whole 1300 family and reads every second stop out of the middle of
+its predecessor), so the decoder measures the stride from the stop markers.
+
+**`outl` as written by X5 and later:**
+
+```text
+0x00 u32 line_id
+     tag chain: u32 id, u32 length — skip `length` while id != 1
+     0x00 u16 line_type   u16 caps   u16 join
+     0x06 i32 width       // 1/254000 mm; 762 = 0.216 pt, 1764 = 0.5 pt, 14111 = 4 pt
+     0x0A u16 stretch %   [2]
+     0x0E i32 angle       // π/180000000
+     [46]
+     0x40 colour block
+     [16]
+     0x8C u16 dash_count, dash_count × u16
+```
+
+The width used to be found by scanning for `01 00 00 00 82 00 00 00`, which
+silently reports "no width" whenever a byte of that pattern differs —
+`leftMark.cdr`'s crop-mark hairline (762 = 0.216 pt) is one. Walking the tag
+chain cannot drift.
+
+### 7.2 `Bitmaps.dat` — embedded rasters
 
 Verified on `btm01` … `btm06` (10×10 red, 64×64 red, 256×256 red, 2000×1500
 red, 64×64 checker).

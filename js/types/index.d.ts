@@ -483,6 +483,65 @@ export declare const INK_TARGETS: Readonly<InkTargets>;
  */
 export declare function inkTargetsFor(profileName: string | null | undefined): Readonly<InkTargets>;
 export declare function parseColorString(text: string): CmykColor | RgbColor | null;
+
+/**
+ * Colour models Corel writes in front of a binary colour block.
+ *
+ * | model  | meaning                        |
+ * |--------|--------------------------------|
+ * | `0x00` | Pantone (CDR 1)                |
+ * | `0x01` | CMYK, channels 0..100          |
+ * | `0x02` | CMYK, channels 0..100          |
+ * | `0x03` | CMYK, channels 0..255          |
+ * | `0x04` | CMY                            |
+ * | `0x05` | RGB, stored blue-first         |
+ * | `0x06` | HSB                            |
+ * | `0x07` | HLS                            |
+ * | `0x08` | black & white                  |
+ * | `0x09` | greyscale                      |
+ * | `0x0b` | YIQ 255                        |
+ * | `0x0c` | CIELab                         |
+ * | `0x11` | CMYK, channels 0..255          |
+ * | `0x12` | CIELab, `a`/`b` biased by 0x80 |
+ * | `0x14` | registration grey, 0..100      |
+ * | `0x15` | CMYK, channels 0..100          |
+ * | `0x19` | spot colour: index + tint      |
+ */
+export declare const COLOR_MODEL: Readonly<{
+  PANTONE: 0;
+  CMYK100: 1;
+  CMYK100_X2: 2;
+  CMYK255: 3;
+  CMY: 4;
+  RGB: 5;
+  HSB: 6;
+  HLS: 7;
+  BW: 8;
+  GRAY: 9;
+  YIQ255: 11;
+  LAB: 12;
+  CMYK255_X11: 17;
+  LAB_X12: 18;
+  REGISTRATION: 20;
+  CMYK100_X15: 21;
+  SPOT: 25;
+}>;
+
+/** Size of a binary colour block: model, palette, four reserved bytes, value. */
+export declare const COLOR_BLOCK_SIZE: 12;
+
+export declare function colorModelName(model: number): string;
+
+export interface DecodedColor {
+  model: number;
+  palette: number;
+  value: number;
+  color: CmykColor | RgbColor | null;
+  spot: { index: number; tint: number } | null;
+}
+
+/** Decode the model-tagged colour block at `at`. */
+export declare function decodeColorBlock(bytes: Uint8Array, at: number): DecodedColor | null;
 export declare function extractUtf16Strings(bytes: Uint8Array, minLength?: number): string[];
 export declare function extractAsciiRuns(bytes: Uint8Array, minLength?: number): string[];
 export declare function hexPreview(bytes: Uint8Array, max?: number): string;
@@ -695,6 +754,16 @@ export declare function findGeometrySection(bytes: Uint8Array): number;
 /** Locate the geometry section through the payload directory (authoritative). */
 export declare function geometrySectionFromDirectory(bytes: Uint8Array): number;
 export declare function rectSizeMm(geometry: LodaGeometry): { width: number; height: number } | null;
+/**
+ * Local corner box of a rectangle / ellipse section in millimetres, keeping the
+ * sign the file stores (Corel writes the corner opposite the object origin).
+ */
+export declare function rectExtentsMm(
+  geometry: LodaGeometry,
+): { x0: number; x1: number; y0: number; y1: number } | null;
+export declare function ellipseExtentsMm(
+  geometry: LodaGeometry,
+): { x0: number; x1: number; y0: number; y1: number } | null;
 export declare function ellipseRadiiMm(geometry: LodaGeometry): { rx: number; ry: number } | null;
 export declare function lodaSummary(loda: DecodedLoda): Record<string, unknown>;
 

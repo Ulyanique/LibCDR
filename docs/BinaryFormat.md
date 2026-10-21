@@ -135,8 +135,8 @@ When a size-16 leaf points into a stream, typed decoders may interpret the slice
 | FourCC | Stream | Layout | Status |
 |--------|--------|--------|--------|
 | `font` | `data1.dat` | id, name slot, style, UTF-16LE family / script / PostScript | **Likely** |
-| `fild` | `data1.dat` | solid CMYK `u8×4` after `01 0C` color header; short records = none | **Likely** |
-| `outl` | `data1.dat` | width → pt; CMYK after `01 0C` (`re21` red) | **Likely** / color **Hypothesis** |
+| `fild` | `data1.dat` | tag chain → `u16 fillType` → colour block (`u16 model, u16 palette, [4], u32 value`); models `0x01/02/03/05/11/14/15`… decide the scale and the colour space (see §7.1 of the spec); short records = none | **Verified** |
+| `outl` | `data1.dat` | tag chain → `lineType, caps, join, i32 width, stretch, angle`, colour block, dash table; width is 1/254000 mm (1764 = 0.5 pt) | **Verified** |
 | `loda` outline JSON | `pageN.dat` | `"outline":{color,width}`; width units = `outl` | **Likely** |
 | `stlt` | `data1.dat` | font size `u32` @124 → pt (`12`/`36`) | **Likely** |
 | `trfd` | page / master | 6×`f64` @ `0x28`: `xx,xy,tx,yx,yy,ty`; angle=`atan2(yx,xx)` | **Likely** |

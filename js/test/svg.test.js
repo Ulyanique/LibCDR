@@ -305,3 +305,56 @@ test('svg: standalone exporter matches CdrDocument#toSVG', () => {
   assert.equal(documentToSvg(doc), doc.toSVG());
   assert.equal(documentToSvg(doc, { pageIndex: 1 }), doc.toSVG({ pageIndex: 1 }));
 });
+
+test('svg: a rectangle stored to the left of its origin is drawn there', () => {
+  // A bare document whose object list the exporter can walk. The geometry is
+  // what `colorBarR5.cdr` writes for every second colour patch: the local box
+  // starts at `-w`, not at `0`, so a renderer that ignores `localX` puts the
+  // patch on top of its neighbour.
+  const object = {
+    id: 1,
+    kind: 'shape',
+    name: 'Patch',
+    bbox: { x: -3.9, y: -1.95, width: 3.9, height: 3.9 },
+    geometry: {
+      type: 'rectangle',
+      localX: -3.9,
+      localY: -3.9,
+      localWidth: 3.9,
+      localHeight: 3.9,
+      width: 3.9,
+      height: 3.9,
+      cornerRadius: null,
+    },
+    transform: {
+      matrix: { xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 },
+      rotationDeg: 0,
+      scaleX: 1,
+      scaleY: 1,
+      txMm: 0,
+      tyMm: 0,
+    },
+    fill: { space: 'cmyk', c: 100, m: 0, y: 0, k: 0 },
+    fillGradient: null,
+    stroke: null,
+    text: null,
+    bitmap: null,
+    children: [],
+    unknown: [],
+    usdn: null,
+  };
+  const doc = {
+    pages: [{ index: 1, size: { width: 20, height: 10 }, layers: [{ objects: [object] }] }],
+    resources: { fonts: [] },
+    paintByUsdn: false,
+    pageSizeMm: () => ({ width: 20, height: 10 }),
+    metadata: {},
+  };
+  const rect = documentToSvg(/** @type {any} */ (doc))
+    .split('\n')
+    .find((line) => line.includes('<rect data-id="1"'));
+  assert.ok(rect, 'the object produced a <rect>');
+  assert.match(rect, /x="-3\.9"/);
+  assert.match(rect, /y="-3\.9"/);
+  assert.match(rect, /width="3\.9"/);
+});

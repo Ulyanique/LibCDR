@@ -155,6 +155,10 @@ export {
   readUtf16Slot,
   scaleCmyk100,
   hexPreview,
+  COLOR_MODEL,
+  COLOR_BLOCK_SIZE,
+  colorModelName,
+  decodeColorBlock,
 } from './payload/common.js';
 export {
   LODA_KIND,
@@ -173,6 +177,8 @@ export {
   geometrySectionFromDirectory,
   rectSizeMm,
   ellipseRadiiMm,
+  rectExtentsMm,
+  ellipseExtentsMm,
   lodaSummary,
   patchLodaFill,
   patchLodaOutlineWidth,

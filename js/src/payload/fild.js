@@ -1,72 +1,214 @@
 /**
  * `fild` — document-level **fill style** descriptor (shared resource).
  *
- * Layout (Verified on `re03` / `re04` / `re22` by differential analysis):
+ * X5 and later (`CoreVersion >= 1300`) write a *structured* record, which is
+ * what `CDRParser::readFild` walks:
  *
  * ```text
- * u32   fill_id
- * u32   type_tag        // 0x0960 on the corpus
- * u32   guid_size       // 0x10
- * [16]  guid
- * u32   marker          // 0x0514
- * …
- * 01 0C 00 00 | 00 11 00 05 00 00 00 00 00 | C M Y K | 07 10
+ * 0x00 u32 fill_id
+ * 0x04 u32 version     // 1300 on every sample and real file checked
+ * 0x08 u32 length      // payload bytes after this field
+ * 0x0C u16 fill_type   // 0 none, 1 solid, 2 fountain, 7 pattern
+ * 0x0E [13] reserved   // 1300 tag, a counter and a colour header
+ * 0x1B colour block    // 12 bytes: model, palette, 4 reserved, u32 value
  * ```
  *
- * `fild` records under `/doc/filt/filc/` are **style resources**, not the
- * appearance of an individual object. Per-object fills live inline in the
- * object's `loda` (see {@link import('./loda.js')}).
+ * The colour block is *model-tagged*, and the tag decides what the four value
+ * bytes mean — see {@link import('./common.js').COLOR_MODEL}. That detail is
+ * what makes colour bars read as cyan/40 % cyan instead of one muddy brown:
+ * the same bytes are 0..100 in one record and 0..255 in the next.
+ *
+ * A fountain fill (type 2) carries its stops inline, each one a colour block
+ * followed by its position:
+ *
+ * ```text
+ * 0x16 u8  gradient type   then 17 reserved bytes and i16 edge offset
+ *        i32 angle (π/180000000), i32 centre x, i32 centre y
+ *        u8 mode, u8 mid point %, u8 reserved, u16 stops, [3] reserved
+ *        per stop: [12] colour block, [5] reserved, u16 offset % (×100), [3]
+ * ```
  *
  * Pre-X5 (`CDRB`) files use the compact positional record instead: `u32 id`,
- * `u16 fill_type`, `u16 0`, then — for a solid fill — the colour block
- * `u16 model, u16 palette, u32 0, u32 value`. An 8-byte record is simply
- * `id + type 0` (no fill), which `targetMark.cdr` writes for all four marks.
+ * `u16 fill_type`, `u16 0`, then — for a solid fill — the colour block. An
+ * 8-byte record is simply `id + type 0` (no fill), which `targetMark.cdr`
+ * writes for all four marks.
  *
  * @module payload/fild
  */
 
 import { BinaryError } from '../errors.js';
-import { u16, u32 } from '../binary/reader.js';
-import { cmyk } from './common.js';
+import { i32, u16, u32 } from '../binary/reader.js';
+import { COLOR_BLOCK_SIZE, colorModelName, decodeColorBlock } from './common.js';
+
+/**
+ * @typedef {import('./common.js').CmykColor|{space: 'rgb', r: number, g: number, b: number}} Color
+ */
+
+/**
+ * @typedef {object} FildStop
+ * @property {number} offset 0..1
+ * @property {Color|null} color
+ */
+
+/**
+ * @typedef {object} FildGradient
+ * @property {number} type raw gradient type byte
+ * @property {number} angle degrees
+ * @property {number|null} edgeOffset
+ * @property {FildStop[]} stops
+ */
 
 /**
  * @typedef {object} FildPayload
  * @property {number} fillId
- * @property {number} typeTag
+ * @property {number} typeTag version word (1300 on X5+), `0` for short records
  * @property {Uint8Array|null} guid
- * @property {import('./common.js').CmykColor|null} color `null` = no fill
- * @property {boolean} isEmpty short record (`<= 48` bytes) = explicit none
+ * @property {Color|null} color `null` = no fill, or a model we cannot resolve
+ * @property {boolean} isEmpty short record or explicit "no fill"
+ * @property {number} [fillType] raw fill type (`0` none, `1` solid, `2` fountain, `7` pattern)
+ * @property {FildGradient|null} [gradient]
+ * @property {string|null} [model] colour model name of `color`
+ * @property {number|null} [spotIndex] palette index for a spot colour
+ * @property {number|null} [spotTint] tint percentage for a spot colour
  */
 
+/** First byte offset of the colour block in an X5 solid record. */
+const SOLID_COLOR_OFFSET = 0x1b;
+
 /**
- * Locate the solid CMYK block.
+ * Marker in front of every colour block: five bytes, `01 0C 00 00 00`.
+ *
+ * It once was the only way to find a colour; now it marks where a gradient
+ * stop begins, which is what makes the stop stride measurable instead of
+ * guessed.
+ */
+const COLOR_PREFIX = [0x01, 0x0c, 0x00, 0x00, 0x00];
+
+/**
+ * Gradient stop stride measured on every fountain fill in the corpus and in
+ * the real files (`colorBarR5`, `leftMark`, `tetris`…): the next stop starts
+ * 45 bytes after this one.
+ */
+const GRADIENT_STOP_SIZE = 45;
+
+/**
+ * Offsets of every {@link COLOR_PREFIX} at or after `from`.
  *
  * @param {Uint8Array} bytes
- * @returns {number} offset of the four channel bytes, or -1
+ * @param {number} from
+ * @returns {number[]}
  */
-function findSolidCmykOffset(bytes) {
-  const NEEDLE = [0x01, 0x0c, 0x00, 0x00];
-  for (let i = 0; i + NEEDLE.length + 9 + 4 <= bytes.length; i += 1) {
-    if (
-      bytes[i] === NEEDLE[0] &&
-      bytes[i + 1] === NEEDLE[1] &&
-      bytes[i + 2] === NEEDLE[2] &&
-      bytes[i + 3] === NEEDLE[3]
-    ) {
-      const colorAt = i + 4 + 9; // skip 00 11 00 05 00 00 00 00 00
-      if (colorAt + 6 <= bytes.length && bytes[colorAt + 4] === 0x07 && bytes[colorAt + 5] === 0x10) {
-        return colorAt;
+function findColorPrefixes(bytes, from) {
+  /** @type {number[]} */
+  const out = [];
+  for (let i = from; i + COLOR_PREFIX.length <= bytes.length; i += 1) {
+    let match = true;
+    for (let j = 0; j < COLOR_PREFIX.length; j += 1) {
+      if (bytes[i + j] !== COLOR_PREFIX[j]) {
+        match = false;
+        break;
       }
     }
+    if (match) out.push(i);
   }
-  return -1;
+  return out;
+}
+
+/**
+ * Structured fountain fill (type 2) of the X5+ layout.
+ *
+ * The header is walked the way `CDRParser::readFild` walks it, but the stops
+ * themselves are found by their colour prefix: Corel's own stop record is 45
+ * bytes long here, while libcdr assumes 22 for the whole 1300 family, so a
+ * fixed stride would read every second stop out of the middle of its
+ * predecessor. The stop position is the `u16` immediately before the next
+ * stop's prefix (0..100 %), which keeps the ramp correct either way.
+ *
+ * @param {Uint8Array} bytes payload
+ * @param {number} at offset of the gradient type byte
+ * @returns {FildGradient|null}
+ */
+function decodeGradient(bytes, at) {
+  if (at + 24 > bytes.length) return null;
+  const type = bytes[at];
+  let pos = at + 1;
+  pos += 17;
+  const edgeOffset = (u16(bytes, pos) << 16) >> 16;
+  pos += 2;
+  const angle = i32(bytes, pos) / 1_000_000;
+  pos += 4;
+  pos += 8; // centre offsets: not used by the preview renderer
+  pos += 2;
+  pos += 4; // mode
+  pos += 1; // mid point
+  pos += 1;
+  const stopCount = u16(bytes, pos);
+  pos += 2;
+  pos += 1;
+
+  const prefixes = findColorPrefixes(bytes, at);
+  /** @type {number[]} */
+  const starts = [];
+  if (prefixes.length >= 2) {
+    const stride = prefixes[1] - prefixes[0];
+    const regular = prefixes.every((value, index) => index === 0 || value - prefixes[index - 1] === stride);
+    if (regular && stride >= 12 && stride <= 128) {
+      for (const prefix of prefixes) starts.push(prefix + COLOR_PREFIX.length);
+    }
+  }
+  if (starts.length === 0) {
+    // Fall back to the stride libcdr assumes for this version family.
+    const stride = 22;
+    const strideStarts = [];
+    for (let i = 0; i < stopCount; i += 1) strideStarts.push(pos + i * stride);
+    for (const start of strideStarts) {
+      if (start + 12 > bytes.length) break;
+      starts.push(start);
+    }
+  }
+  if (starts.length === 0) return null;
+  const stride = starts.length >= 2 ? starts[1] - starts[0] : GRADIENT_STOP_SIZE;
+
+  /** @type {FildStop[]} */
+  const stops = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i];
+    const decoded = decodeColorBlock(bytes, start);
+    if (!decoded) continue;
+    const percent = readStopPercent(bytes, start, stride);
+    stops.push({ offset: Math.max(0, Math.min(1, percent / 100)), color: decoded.color });
+  }
+  if (stops.length === 0) return null;
+  return { type, angle, edgeOffset, stops };
+}
+
+/**
+ * Position of a gradient stop, in percent.
+ *
+ * Corel writes it in the tail of the stop record; the two candidate offsets
+ * are the measured one (`stride - 7`) and the one libcdr reads (`+17`). The
+ * first candidate that lands on a plausible percentage wins.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} start offset of the stop's colour block
+ * @param {number} stride distance to the next stop
+ * @returns {number}
+ */
+function readStopPercent(bytes, start, stride) {
+  for (const delta of [stride - 7, 17]) {
+    const at = start + delta;
+    if (at < 0 || at + 2 > bytes.length) continue;
+    const percent = u16(bytes, at);
+    if (percent <= 100) return percent;
+  }
+  return 0;
 }
 
 /**
  * Positional solid fill of the pre-X5 layout.
  *
  * @param {Uint8Array} bytes
- * @returns {{fillType: number, color: import('./common.js').CmykColor}|null}
+ * @returns {{fillType: number, color: Color|null}|null}
  */
 function decodeLegacySolid(bytes) {
   if (bytes.length < 20) return null;
@@ -74,13 +216,105 @@ function decodeLegacySolid(bytes) {
   if (fillType !== 1) return null;
   if (u16(bytes, 6) !== 0) return null;
   if (u32(bytes, 12) !== 0) return null;
-  const at = 16;
-  const channels = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
-  if (!channels.every((c) => c === 0 || c === 255)) return null;
-  return {
-    fillType,
-    color: cmyk(.../** @type {[number,number,number,number]} */ (channels)),
-  };
+  const decoded = decodeColorBlock(bytes, 16);
+  if (!decoded) return null;
+  // Legacy records only ever carry flat ink; refuse a model that would need a
+  // lookup table so the modern path stays the one that reads spot colours.
+  if (!decoded.color) return null;
+  return { fillType, color: decoded.color };
+}
+
+/**
+ * Offset of the colour block inside an X5+ solid record.
+ *
+ * The block sits behind its `01 0C 00 00 00` marker, and the marker is not
+ * always at the same distance: records written with a style id in front of the
+ * ink (`leftMark.cdr`'s registration fill) carry five extra bytes, which is why
+ * the fixed `0x1B` libcdr uses lands on a model of `356` there.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number} offset of the `u16` model
+ */
+function solidColorOffset(bytes) {
+  const prefixes = findColorPrefixes(bytes, 14);
+  if (prefixes.length > 0) return prefixes[0] + COLOR_PREFIX.length;
+  return SOLID_COLOR_OFFSET;
+}
+
+/**
+ * Locate the X5+ header: `u32 version (1300), u32 length, u16 fill_type`.
+ *
+ * The header does not always start at offset 4. Records written by the X6/X7
+ * style table put a `2400` type tag, a 16-byte GUID and only then the version
+ * word in front of it (`Лист А4 … версия файла 15.cdr` has both spellings in
+ * one file), so the header is searched for and accepted only when the length
+ * and fill type behind it make sense.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{version: number, fillType: number, body: number}|null}
+ */
+function findModernHeader(bytes) {
+  for (let at = 4; at + 10 <= bytes.length; at += 1) {
+    const version = u32(bytes, at);
+    if (version < 1300 || version > 2400) continue;
+    const length = u32(bytes, at + 4);
+    if (length > bytes.length - (at + 8)) continue;
+    const fillType = u16(bytes, at + 8);
+    if (fillType > 8) continue;
+    return { version, fillType, body: at + 10 };
+  }
+  return null;
+}
+
+/**
+ * Structured record of the X5+ layout.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {FildPayload|null} `null` when the record does not follow the layout
+ */
+function decodeModern(bytes) {
+  const header = findModernHeader(bytes);
+  if (!header) return null;
+  const fillId = u32(bytes, 0);
+  const { version, fillType, body } = header;
+  if (fillType === 0) {
+    return { fillId, typeTag: version, guid: null, color: null, isEmpty: true, fillType, gradient: null };
+  }
+  if (fillType === 1) {
+    const prefixes = findColorPrefixes(bytes, body);
+    if (prefixes.length === 0) return null;
+    const decoded = decodeColorBlock(bytes, prefixes[0] + COLOR_PREFIX.length);
+    if (!decoded) return null;
+    return {
+      fillId,
+      typeTag: version,
+      guid: null,
+      color: decoded.color,
+      isEmpty: false,
+      fillType,
+      gradient: null,
+      model: colorModelName(decoded.model),
+      spotIndex: decoded.spot ? decoded.spot.index : null,
+      spotTint: decoded.spot ? decoded.spot.tint : null,
+    };
+  }
+  if (fillType === 2) {
+    const gradient = decodeGradient(bytes, body + 8);
+    if (!gradient) return null;
+    return {
+      fillId,
+      typeTag: version,
+      guid: null,
+      color: gradient.stops[0]?.color ?? null,
+      isEmpty: false,
+      fillType,
+      gradient,
+      model: null,
+    };
+  }
+  // Pattern and the remaining types keep their type so the caller can report
+  // them, but carry no colour this decoder understands.
+  return { fillId, typeTag: version, guid: null, color: null, isEmpty: true, fillType, gradient: null };
 }
 
 /**
@@ -96,36 +330,96 @@ export function decodeFild(bytes) {
     // `id + u16 type + u16 pad`: an explicit "no fill" style.
     return { fillId, typeTag: 0, guid: null, color: null, isEmpty: true };
   }
+  const modern = decodeModern(bytes);
+  if (modern) return modern;
+
   const typeTag = u32(bytes, 4);
   const guidSize = u32(bytes, 8);
   const guid = guidSize === 16 && bytes.length >= 28 ? bytes.slice(12, 28) : null;
 
   const legacy = decodeLegacySolid(bytes);
-  if (legacy) return { fillId, typeTag: legacy.fillType, guid: null, color: legacy.color, isEmpty: false };
+  if (legacy) {
+    return { fillId, typeTag: legacy.fillType, guid: null, color: legacy.color, isEmpty: false };
+  }
   if (bytes.length <= 48) {
     return { fillId, typeTag, guid, color: null, isEmpty: true };
   }
-  const at = findSolidCmykOffset(bytes);
+  // Last resort for records whose header sits elsewhere: the oldest layout
+  // puts the colour block right after a `01 0C 00 00` marker.
+  const at = findSolidColorOffset(bytes);
+  const decoded = at >= 0 ? decodeColorBlock(bytes, at) : null;
   return {
     fillId,
     typeTag,
     guid,
-    color: at >= 0 ? cmyk(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]) : null,
+    color: decoded ? decoded.color : null,
     isEmpty: false,
+    model: decoded ? colorModelName(decoded.model) : null,
   };
 }
 
 /**
- * Patch the solid CMYK channel bytes of a `fild` blob in place.
+ * Locate a colour block by its `01 0C 00 00` marker.
  *
- * Only the four channel bytes change; GUID, header and tail are preserved, so
- * the record round-trips byte-identically apart from the colour.
+ * Only a fallback: the structured walk above knows where the block is. This
+ * survives for records written by Corel versions whose header the structured
+ * walk rejects (old `fild` variants keep the marker in front of the colour).
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number} offset of the `u16` model, or -1
+ */
+function findSolidColorOffset(bytes) {
+  const NEEDLE = [0x01, 0x0c, 0x00, 0x00];
+  for (let i = 0; i + NEEDLE.length + 1 + COLOR_BLOCK_SIZE <= bytes.length; i += 1) {
+    if (
+      bytes[i] === NEEDLE[0] &&
+      bytes[i + 1] === NEEDLE[1] &&
+      bytes[i + 2] === NEEDLE[2] &&
+      bytes[i + 3] === NEEDLE[3]
+    ) {
+      const decoded = decodeColorBlock(bytes, i + 5);
+      if (decoded && colorModelName(decoded.model) !== `model-${decoded.model}`) return i + 5;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Patch the colour of a `fild` blob in place.
+ *
+ * Only the four value bytes change; the model, GUID, header and any gradient
+ * stops are preserved, so the record round-trips byte-identically apart from
+ * the colour. `channels` are 0..255 and are written back in whatever scale the
+ * record already uses: a `CMYK100` record keeps 0..100, a `CMYK255` record
+ * keeps 0..255.
  *
  * @param {Uint8Array} bytes
  * @param {[number, number, number, number]} channels
  */
 export function patchFildCmyk(bytes, channels) {
-  const at = findSolidCmykOffset(bytes);
-  if (at < 0) throw new BinaryError('no solid CMYK block found in fild payload');
-  bytes.set(channels, at);
+  const at = solidColorOffsetForPatch(bytes);
+  if (at < 0) throw new BinaryError('no solid colour block found in fild payload');
+  const decoded = decodeColorBlock(bytes, at);
+  const model = decoded ? decoded.model : 3;
+  const scale = model === 1 || model === 2 || model === 0x15 ? 100 / 255 : 1;
+  const value = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const packed =
+    Math.round(channels[0] * scale) |
+    (Math.round(channels[1] * scale) << 8) |
+    (Math.round(channels[2] * scale) << 16) |
+    (Math.round(channels[3] * scale) << 24);
+  value.setUint32(at + 8, packed >>> 0, true);
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {number} offset of the colour block that {@link patchFildCmyk} may rewrite
+ */
+function solidColorOffsetForPatch(bytes) {
+  if (bytes.length >= 0x0e && u32(bytes, 4) >= 1300 && u16(bytes, 12) === 1) {
+    const at = solidColorOffset(bytes);
+    if (at + COLOR_BLOCK_SIZE <= bytes.length) return at;
+  }
+  if (bytes.length >= 28 && u16(bytes, 4) === 1 && u16(bytes, 6) === 0) return 16;
+  return findSolidColorOffset(bytes);
 }

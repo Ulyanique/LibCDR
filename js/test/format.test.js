@@ -29,6 +29,9 @@ import {
   decodeSpriteId,
   decodeFlags,
   decodeVersion,
+  decodeColorBlock,
+  colorModelName,
+  COLOR_MODEL,
   formTypeForCoreVersion,
   coreVersionForFormType,
   FORMAT_VERSIONS,
@@ -42,6 +45,8 @@ import {
   matrixDecomposition,
   decodeX7Riff,
   isX7CompressedRiff,
+  rectExtentsMm,
+  ellipseExtentsMm,
   xmlAttributes,
   xmlColorProfile,
 } from '../src/index.js';
@@ -289,13 +294,24 @@ test('payload: outl widths 0.5pt / 4pt and red stroke', () => {
       .map((entry) => decodeOutl(entry.bytes))
       .filter((outl) => outl.widthRaw !== null);
 
-  const re02 = widths('re02_rect.cdr');
-  assert.equal(re02.at(-1).widthRaw, 1764);
-  assert.ok(Math.abs(re02.at(-1).widthPt - 0.5) < 1e-3);
+  /** The thickest line in a file — the one the drawing is about. */
+  const widest = (name) => widths(name).reduce((a, b) => (b.widthRaw > a.widthRaw ? b : a));
 
-  const re15 = widths('re15_outline_thick.cdr');
-  assert.equal(re15.at(-1).widthRaw, 14111);
-  assert.ok(Math.abs(re15.at(-1).widthPt - 4) < 1e-3);
+  const re02 = widest('re02_rect.cdr');
+  assert.equal(re02.widthRaw, 1764);
+  assert.ok(Math.abs(re02.widthPt - 0.5) < 1e-3);
+
+  // The same file also holds two stub records that store a 1-unit hairline
+  // (0.0003 pt). They are readable, and reading them is the point: the old
+  // byte-pattern scan reported "no width" for both.
+  const stubs = widths('re02_rect.cdr').filter((outl) => outl.widthRaw === 1);
+  assert.equal(stubs.length, 2);
+  assert.equal(stubs[0].layout, 'modern');
+  assert.deepEqual(stubs[0].color, { space: 'rgb', r: 0, g: 100, b: 0 });
+
+  const re15 = widest('re15_outline_thick.cdr');
+  assert.equal(re15.widthRaw, 14111);
+  assert.ok(Math.abs(re15.widthPt - 4) < 1e-3);
 
   const red = payloadOfStream(CdrArchive.open(read('re21_outline_red.cdr')), 'outl')
     .map((entry) => decodeOutl(entry.bytes))
@@ -540,4 +556,91 @@ test('payload: polygon objects are rebuilt from one side plus a rotation', () =>
   assert.ok(Math.abs(width - triangle.bbox.width) < 0.01, `width ${width}`);
   assert.ok(Math.abs(height - triangle.bbox.height) < 0.01, `height ${height}`);
   assert.equal(triangle.geometry.type, 'path');
+});
+
+test('format: rectangle and ellipse sections keep the sign of their local corner', () => {
+  // Corel stores the local corner **opposite** the object origin and writes
+  // either sign: the corpus rectangle is `+87.19 / -87.19`, while the colour
+  // patches of `colorBarR5.cdr` are `-3.9 / -3.9`. Dropping the sign piles
+  // every other patch on its neighbour, which is exactly how that file
+  // rendered before this was pinned.
+  const positive = rectExtentsMm({ kind: 'rectangle', v0: 871938, v1: -871938 });
+  assert.deepEqual(positive, { x0: 0, x1: 87.1938, y0: -87.1938, y1: 0 });
+  const negative = rectExtentsMm({ kind: 'rectangle', v0: -39000, v1: -39000 });
+  assert.deepEqual(negative, { x0: -3.9, x1: 0, y0: -3.9, y1: 0 });
+  assert.equal(rectExtentsMm({ kind: 'path' }), null);
+
+  const ellipse = ellipseExtentsMm({ kind: 'ellipse', a: 484239, b: -484239 });
+  assert.deepEqual(ellipse, { x0: 0, x1: 48.4239, y0: -48.4239, y1: 0 });
+  assert.equal(ellipseExtentsMm({ kind: 'rectangle' }), null);
+});
+
+test('payload: a colour block is read through its model, not as raw CMYK', () => {
+  /** Build a 12-byte block: model, palette, four reserved bytes, value. */
+  const block = (model, bytes) => {
+    const out = new Uint8Array(12);
+    const view = new DataView(out.buffer);
+    view.setUint16(0, model, true);
+    view.setUint16(2, 5, true);
+    for (let i = 0; i < 4; i += 1) out[8 + i] = bytes[i] ?? 0;
+    return out;
+  };
+
+  // CMYK100 stores 0..100 and has to be scaled: 100 % cyan is `(100, 0, 0, 0)`,
+  // which read as 0..255 bytes would be a 39 % tint.
+  assert.deepEqual(decodeColorBlock(block(COLOR_MODEL.CMYK100_X2, [100, 0, 0, 0]), 0).color, {
+    space: 'cmyk', c: 255, m: 0, y: 0, k: 0,
+  });
+  // CMYK255 keeps its bytes.
+  assert.deepEqual(decodeColorBlock(block(COLOR_MODEL.CMYK255_X11, [0, 102, 0, 0]), 0).color, {
+    space: 'cmyk', c: 0, m: 102, y: 0, k: 0,
+  });
+  // Model 5 is RGB, stored blue-first.
+  assert.deepEqual(decodeColorBlock(block(COLOR_MODEL.RGB, [154, 0, 102, 0]), 0).color, {
+    space: 'rgb', r: 102, g: 0, b: 154,
+  });
+  // Registration grey is a percentage too.
+  assert.deepEqual(decodeColorBlock(block(COLOR_MODEL.REGISTRATION, [100, 0, 0, 0]), 0).color, {
+    space: 'rgb', r: 255, g: 255, b: 255,
+  });
+  // Spot colours need the document palette: the block reports the index and
+  // tint instead of inventing a colour.
+  const spot = decodeColorBlock(block(COLOR_MODEL.SPOT, [7, 0, 40, 0]), 0);
+  assert.equal(spot.color, null);
+  assert.deepEqual(spot.spot, { index: 7, tint: 40 });
+  assert.equal(colorModelName(COLOR_MODEL.HLS), 'hls');
+});
+
+test('payload: a fountain fill style keeps its own stop positions', () => {
+  // `colorBarR5.cdr`-style record: blue → 50 % white → blue over 45-byte stops.
+  /** @type {[number, number[], number][]} */
+  const stops = [
+    [COLOR_MODEL.RGB, [201, 102, 3, 0], 0],
+    [COLOR_MODEL.CMYK100_X2, [0, 0, 0, 0], 50],
+    [COLOR_MODEL.RGB, [201, 102, 3, 0], 100],
+  ];
+  // Same overall size as the real record: header, then one 45-byte block per
+  // stop, then the record's trailing padding.
+  const bytes = new Uint8Array(69 + stops.length * 45 + 11);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 42, true); // fill id
+  view.setUint32(4, 1300, true); // version
+  view.setUint32(8, bytes.length - 12, true); // length
+  view.setUint16(12, 2, true); // fountain
+  bytes[22] = 1; // linear
+  stops.forEach(([model, channels, percent], index) => {
+    const at = 69 + index * 45;
+    bytes.set([0x01, 0x0c, 0x00, 0x00, 0x00], at - 5);
+    view.setUint16(at, model, true);
+    view.setUint16(at + 2, 5, true);
+    bytes.set(channels, at + 8);
+    view.setUint16(at + 38, percent, true);
+  });
+  const decoded = decodeFild(bytes);
+  assert.equal(decoded.fillType, 2);
+  assert.deepEqual(
+    decoded.gradient.stops.map((stop) => [stop.offset, stop.color.space]),
+    [[0, 'rgb'], [0.5, 'cmyk'], [1, 'rgb']],
+  );
+  assert.deepEqual(decoded.gradient.stops[0].color, { space: 'rgb', r: 3, g: 102, b: 201 });
 });

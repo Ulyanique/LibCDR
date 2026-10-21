@@ -938,7 +938,15 @@ function showInk(object) {
   const targets = inkTargetsFor(state.doc?.metadata?.colorProfile);
   /** @type {Array<[string, any, string|null]>} */
   const entries = [];
-  if (object.fillGradient?.from) {
+  if (object.fillGradient?.stops?.length > 2) {
+    // A three-stop ramp (a colour bar's tile is blue → white → blue) has no
+    // "two ends" to show; list every stop with the position the file stores.
+    object.fillGradient.stops.forEach((stop, index) => {
+      if (!stop.color) return;
+      const note = `${Math.round(stop.offset * 100)} %`;
+      entries.push([index === 0 ? 'Заливка' : '', stop.color, index === 0 ? `фонтан, ${note}` : note]);
+    });
+  } else if (object.fillGradient?.from) {
     // A fountain has no single ink; show the ramp's two ends.
     entries.push(['Заливка', object.fillGradient.from, 'фонтан']);
     if (object.fillGradient.to) entries.push(['', object.fillGradient.to, '']);

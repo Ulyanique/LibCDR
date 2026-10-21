@@ -4,7 +4,7 @@
  * @module payload/common
  */
 
-import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
+import { decodeLatin1, decodeUtf16le, u16, u32 } from '../binary/reader.js';
 
 /**
  * Page units per millimetre. One page unit = 0.1 µm.
@@ -251,6 +251,254 @@ export function cmykToRgb(color, targets = INK_TARGETS) {
 export function cmykToCss(color, targets = INK_TARGETS) {
   const { r, g, b } = cmykToRgb(color, targets);
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * Colour models Corel writes as the `u16` in front of a binary colour block.
+ *
+ * The numbers are shared by every binary context (`fild`, `outl`, filled
+ * `loda` sections, palette entries) and are the ones `CDRCollector.cpp` in
+ * libcdr switches on — that file is the reference for both the byte order
+ * inside `m_colorValue` and for what each model means:
+ *
+ * | model  | meaning            | stored value                            |
+ * |--------|--------------------|-----------------------------------------|
+ * | `0x00` | Pantone (CDR 1)    | index into a fixed table                |
+ * | `0x01` | CMYK 100           | `c, m, y, k` as **0..100**              |
+ * | `0x02` | CMYK 100           | same (the common one in `fild`)         |
+ * | `0x03` | CMYK 255           | `c, m, y, k` as 0..255                  |
+ * | `0x04` | CMY                | `c, m, y` (no black)                    |
+ * | `0x05` | RGB                | `b, g, r` — **reversed**, and RGBA-free |
+ * | `0x06` | HSB                | `h(lo), h(hi), s, b`                    |
+ * | `0x07` | HLS                | `h(lo), h(hi), l, s`                    |
+ * | `0x08` | black & white      | 0 = white, anything else = black        |
+ * | `0x09` | greyscale          | one channel, also used as r = g = b     |
+ * | `0x0b` | YIQ 255            | `y, i, q`                               |
+ * | `0x0c` | CIELab             | `L*100/255`, `a`, `b` (signed bytes)    |
+ * | `0x11` | CMYK 255           | same as `0x03`                          |
+ * | `0x12` | CIELab             | `a`/`b` stored biased by `0x80`         |
+ * | `0x14` | registration       | one grey channel, 0..100                |
+ * | `0x15` | CMYK 100           | same as `0x01`                          |
+ * | `0x19` | spot / palette     | `index | tint << 16`                    |
+ *
+ * Treating every model as CMYK is what made the colour bars render wrong:
+ * `0x05` paints `102, 0, 154` as the **RGB** `#9a0066`, not as 40 % cyan +
+ * 60 % yellow, and the 0..100 models are twice as dark as they should be.
+ */
+export const COLOR_MODEL = Object.freeze({
+  PANTONE: 0x00,
+  CMYK100: 0x01,
+  CMYK100_X2: 0x02,
+  CMYK255: 0x03,
+  CMY: 0x04,
+  RGB: 0x05,
+  HSB: 0x06,
+  HLS: 0x07,
+  BW: 0x08,
+  GRAY: 0x09,
+  YIQ255: 0x0b,
+  LAB: 0x0c,
+  CMYK255_X11: 0x11,
+  LAB_X12: 0x12,
+  REGISTRATION: 0x14,
+  CMYK100_X15: 0x15,
+  SPOT: 0x19,
+});
+
+/**
+ * Size of a binary colour block: `u16 model`, `u16 palette`, 4 reserved
+ * bytes, `u32 value`.
+ */
+export const COLOR_BLOCK_SIZE = 12;
+
+/**
+ * @typedef {object} DecodedColor
+ * @property {number} model raw colour model
+ * @property {number} palette raw palette id
+ * @property {number} value raw `u32`
+ * @property {CmykColor|{space: 'rgb', r: number, g: number, b: number}|null} color
+ *   resolved colour, or `null` when the model needs data the file does not
+ *   carry in the block itself (spot colours, CDR 1 Pantone)
+ * @property {{index: number, tint: number}|null} spot palette entry for `0x19`
+ */
+
+/**
+ * Decode one binary colour block.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} at offset of the `u16` model
+ * @returns {DecodedColor|null} `null` when the block does not fit
+ */
+export function decodeColorBlock(bytes, at) {
+  if (at < 0 || at + COLOR_BLOCK_SIZE > bytes.length) return null;
+  const model = u16(bytes, at);
+  const palette = u16(bytes, at + 2);
+  const value = u32(bytes, at + 8);
+  const col0 = value & 0xff;
+  const col1 = (value >>> 8) & 0xff;
+  const col2 = (value >>> 16) & 0xff;
+  const col3 = (value >>> 24) & 0xff;
+  /** @type {DecodedColor['color']} */
+  let color = null;
+  /** @type {DecodedColor['spot']} */
+  let spot = null;
+  switch (model) {
+    case COLOR_MODEL.CMYK100:
+    case COLOR_MODEL.CMYK100_X2:
+    case COLOR_MODEL.CMYK100_X15:
+      color = cmyk((col0 * 255) / 100, (col1 * 255) / 100, (col2 * 255) / 100, (col3 * 255) / 100);
+      break;
+    case COLOR_MODEL.CMYK255:
+    case COLOR_MODEL.CMYK255_X11:
+      color = cmyk(col0, col1, col2, col3);
+      break;
+    case COLOR_MODEL.CMY:
+      color = cmyk(col0, col1, col2, 0);
+      break;
+    case COLOR_MODEL.RGB:
+      // Corel stores blue first.
+      color = { space: 'rgb', r: col2, g: col1, b: col0 };
+      break;
+    case COLOR_MODEL.HSB: {
+      const hue = (col0 | (col1 << 8)) % 360;
+      color = hsvToRgb(hue, col2 / 255, col3 / 255);
+      break;
+    }
+    case COLOR_MODEL.HLS: {
+      const hue = (col0 | (col1 << 8)) % 360;
+      color = hslToRgb(hue, col3 / 255, col2 / 255);
+      break;
+    }
+    case COLOR_MODEL.BW:
+      color = { space: 'rgb', r: col0 ? 0 : 255, g: col0 ? 0 : 255, b: col0 ? 0 : 255 };
+      break;
+    case COLOR_MODEL.GRAY:
+      color = { space: 'rgb', r: col0, g: col0, b: col0 };
+      break;
+    case COLOR_MODEL.LAB:
+      color = labToRgb((col0 * 100) / 255, (col1 << 24) >> 24, (col2 << 24) >> 24);
+      break;
+    case COLOR_MODEL.LAB_X12:
+      color = labToRgb((col0 * 100) / 255, ((col1 - 0x80) << 24) >> 24, ((col2 - 0x80) << 24) >> 24);
+      break;
+    case COLOR_MODEL.REGISTRATION: {
+      // The registration colour: one grey channel in percent. It is what the
+      // printer's marks are drawn in, so it must not fall through to "no fill".
+      const grey = Math.round((col0 * 255) / 100);
+      color = { space: 'rgb', r: grey, g: grey, b: grey };
+      break;
+    }
+    case COLOR_MODEL.SPOT:
+      // `index | tint << 16`; the document palette holds the actual ink.
+      spot = { index: value & 0xffff, tint: (value >>> 16) & 0xffff };
+      break;
+    default:
+      break;
+  }
+  return { model, palette, value, color, spot };
+}
+
+/**
+ * HSV → sRGB. `hue` in degrees, `s`/`v` in 0..1.
+ *
+ * @param {number} hue
+ * @param {number} s
+ * @param {number} v
+ * @returns {{space: 'rgb', r: number, g: number, b: number}}
+ */
+function hsvToRgb(hue, s, v) {
+  const channel = (n) => {
+    const k = (n + hue / 60) % 6;
+    return Math.round(255 * v * (1 - s * Math.max(0, Math.min(k, 4 - k, 1))));
+  };
+  return { space: 'rgb', r: channel(5), g: channel(3), b: channel(1) };
+}
+
+/**
+ * HSL → sRGB. `hue` in degrees, `s`/`l` in 0..1.
+ *
+ * @param {number} hue
+ * @param {number} s
+ * @param {number} l
+ * @returns {{space: 'rgb', r: number, g: number, b: number}}
+ */
+function hslToRgb(hue, s, l) {
+  const channel = (n) => {
+    const k = (n + hue / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return { space: 'rgb', r: channel(0), g: channel(8), b: channel(4) };
+}
+
+/**
+ * CIE L\*a\*b\* (D50, the reference Corel and littleCMS use) → sRGB.
+ *
+ * @param {number} L 0..100
+ * @param {number} a
+ * @param {number} b
+ * @returns {{space: 'rgb', r: number, g: number, b: number}}
+ */
+function labToRgb(L, a, b) {
+  // Lab → XYZ (D50), then Bradford-adapt to D65 before the sRGB matrix.
+  const fy = (L + 16) / 116;
+  const fx = fy + a / 500;
+  const fz = fy - b / 200;
+  const finv = (t) => (t ** 3 > 0.008856 ? t ** 3 : (t - 16 / 116) / 7.787);
+  const X = 0.96422 * finv(fx);
+  const Y = 1.0 * finv(fy);
+  const Z = 0.82521 * finv(fz);
+  const xd = 0.9555766 * X + -0.0230393 * Y + 0.0631636 * Z;
+  const yd = -0.0282895 * X + 1.0099416 * Y + 0.0210077 * Z;
+  const zd = 0.0122982 * X + -0.020483 * Y + 1.3299098 * Z;
+  const linear = [
+    3.2404542 * xd + -1.5371385 * yd + -0.4985314 * zd,
+    -0.969266 * xd + 1.8760108 * yd + 0.041556 * zd,
+    0.0556434 * xd + -0.2040259 * yd + 1.0572252 * zd,
+  ];
+  const gamma = linear.map((channel) => {
+    const v = Math.max(0, Math.min(1, channel));
+    return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+  });
+  return { space: 'rgb', r: gamma[0], g: gamma[1], b: gamma[2] };
+}
+
+/** Name of a colour model, for diagnostics. */
+export function colorModelName(model) {
+  switch (model) {
+    case COLOR_MODEL.PANTONE:
+      return 'pantone';
+    case COLOR_MODEL.CMYK100:
+    case COLOR_MODEL.CMYK100_X2:
+    case COLOR_MODEL.CMYK100_X15:
+      return 'cmyk100';
+    case COLOR_MODEL.CMYK255:
+    case COLOR_MODEL.CMYK255_X11:
+      return 'cmyk255';
+    case COLOR_MODEL.CMY:
+      return 'cmy';
+    case COLOR_MODEL.RGB:
+      return 'rgb';
+    case COLOR_MODEL.HSB:
+      return 'hsb';
+    case COLOR_MODEL.HLS:
+      return 'hls';
+    case COLOR_MODEL.BW:
+      return 'bw';
+    case COLOR_MODEL.GRAY:
+      return 'gray';
+    case COLOR_MODEL.YIQ255:
+      return 'yiq';
+    case COLOR_MODEL.LAB:
+    case COLOR_MODEL.LAB_X12:
+      return 'lab';
+    case COLOR_MODEL.REGISTRATION:
+      return 'registration';
+    case COLOR_MODEL.SPOT:
+      return 'spot';
+    default:
+      return `model-${model}`;
+  }
 }
 
 /**

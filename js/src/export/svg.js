@@ -181,26 +181,35 @@ function renderObject(object, options, out, defs, rasters) {
     return;
   }
   if (geometry?.type === 'rectangle') {
-    // Local size: the object's transform carries the scale.
+    // Local box: the object's transform carries the scale, `localX`/`localY`
+    // the corner the box starts at. Corel stores the corner **opposite** the
+    // object origin, so the box starts at `w` on one object and at `-w` on the
+    // next (`colorBarR5.cdr`'s colour patches); without the offset half of the
+    // patches would land on their neighbours.
     const w = geometry.localWidth ?? geometry.width;
     const h = geometry.localHeight ?? geometry.height;
+    const x = geometry.localX ?? 0;
+    const y = geometry.localY ?? -h;
     const rx = geometry.cornerRadius ? geometry.cornerRadius * Math.min(w, h) * 0.5 : 0;
     const fill =
-      gradientFill(object, defs, { x: 0, y: -h, width: w, height: h }, options.inkTargets) ?? flatFill;
+      gradientFill(object, defs, { x, y, width: w, height: h }, options.inkTargets) ?? flatFill;
     out.push(
-      `        <rect${id} x="0" y="${fmt(-h, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
+      `        <rect${id} x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
   if (geometry?.type === 'ellipse') {
-    // The local ellipse fills the box (0,0)…(a,b); `b` is negative, so the
-    // centre sits at (rx, -ry) with `y` growing downwards.
+    // The local ellipse fills the box `localX … localX + 2 rx`, and `localY` is
+    // negative, so the centre sits at `(localX + rx, localY + ry)` with `y`
+    // growing downwards.
     const rx = geometry.localRx ?? geometry.rx;
     const ry = geometry.localRy ?? geometry.ry;
+    const x = geometry.localX ?? 0;
+    const y = geometry.localY ?? -2 * ry;
     const fill =
-      gradientFill(object, defs, { x: 0, y: -2 * ry, width: 2 * rx, height: 2 * ry }, options.inkTargets) ?? flatFill;
+      gradientFill(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options.inkTargets) ?? flatFill;
     out.push(
-      `        <ellipse${id} cx="${fmt(rx, 4)}" cy="${fmt(-ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
+      `        <ellipse${id} cx="${fmt(x + rx, 4)}" cy="${fmt(y + ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
     return;
   }
@@ -479,11 +488,18 @@ function pathBox(geometry) {
  * samples the ramp in CMYK — eleven stops keep the error under two levels of
  * 255, and two stops are emitted when the ends are plain RGB.
  *
- * @param {{from: any, to: any}} gradient
+ * @param {{from: any, to: any, stops?: {offset: number, color: any}[]}} gradient
  * @param {typeof import('../payload/common.js').INK_TARGETS} targets press to render through
  * @returns {[number, string][]}
  */
 function gradientStops(gradient, targets) {
+  // A style-record fountain carries its own stops (a colour bar's tile is
+  // blue → white → blue, which two ends cannot express), so they win.
+  if (Array.isArray(gradient.stops) && gradient.stops.length > 2) {
+    return gradient.stops
+      .filter((stop) => stop.color)
+      .map((stop) => [Math.max(0, Math.min(1, stop.offset)), colorToCss(stop.color, targets)]);
+  }
   const from = gradient.from;
   const to = gradient.to;
   if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
