@@ -430,7 +430,10 @@ no build step and no duplicated parser.
   `regionStats()` scores each object's own box, so the list shows which shape
   is off (the plate's raster: ~95 %, its text: ~30 % on a font-less machine)
   instead of one number for the whole page. JSON export and per-page/all-page
-  downloads stay where they were.
+  downloads stay where they were. Each page uses its own `page.size`, and the
+  raster strip prints through the document's press with `bitmapThumbnail`
+  (ink-space averaging: one CMYK look-up per output pixel, ~50 ms instead of
+  ~1.5 s for `test.cdr`'s 2097 × 1107 plate).
 * **SVG → CDR has two paths.** The default is the vector writer from §14:
   `parseSvg()` turns `rect`/`circle`/`ellipse`/`path`/`polygon`/`polyline`/`line`
   into `ShapeSpec`s (rotation as an angle, curves and arcs flattened to segments,

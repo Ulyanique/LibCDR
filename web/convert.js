@@ -9,6 +9,7 @@
 
 import {
   CdrDocument,
+  bitmapThumbnail,
   bitmapToRgb,
   encodePng,
 } from '../js/src/index.js';
@@ -69,10 +70,13 @@ export function describe(doc) {
     colorProfile: doc.metadata?.colorProfile ?? null,
     bitmaps,
     warnings: summary.warnings,
+    // Each page carries its own size: a CorelDRAW document may mix A4 and A3,
+    // and the viewer has to know which millimetres this page is.
     pageList: doc.pages.map((page) => ({
       index: page.index,
       objects: page.layers.reduce((sum, layer) => sum + layer.objects.length, 0),
       layers: page.layers.length,
+      sizeMm: { width: page.size?.width ?? 0, height: page.size?.height ?? 0 },
     })),
   };
 }
@@ -135,8 +139,13 @@ export function chunkTree(doc, options = {}) {
 }
 
 /**
- * Downscale a bitmap with a box filter and encode it as PNG (for previews and
- * downloads — the full-size PNG of a 2000 × 1500 raster is ~9 MB).
+ * Downscale a bitmap and encode it as PNG (for previews and downloads — the
+ * full-size PNG of a 2000 × 1500 raster is ~9 MB).
+ *
+ * The downsampling is delegated to `bitmapThumbnail`, which averages *ink*
+ * rather than light: the press model runs once per output pixel, so a
+ * 2097 × 1107 plate takes ~40 ms instead of converting all 2.3 M source pixels
+ * (~1.5 s) and averaging the result.
  *
  * @param {import('../js/src/bitmap/bitmaps.js').CdrBitmap} bitmap
  * @param {number} [maxSize] longest edge in pixels
@@ -145,44 +154,18 @@ export function chunkTree(doc, options = {}) {
  * @returns {{width: number, height: number, png: Uint8Array, scale: number}}
  */
 export function bitmapPreview(bitmap, maxSize = 640, inkTargets) {
-  const rgb = bitmapToRgb(bitmap, { inkTargets });
-  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-
-  if (width === bitmap.width && height === bitmap.height) {
-    return { width, height, png: encodePng({ width, height, pixels: rgb, channels: 3 }), scale };
-  }
-
-  const out = new Uint8Array(width * height * 3);
-  const xRatio = bitmap.width / width;
-  const yRatio = bitmap.height / height;
-  for (let y = 0; y < height; y += 1) {
-    const y0 = Math.floor(y * yRatio);
-    const y1 = Math.max(y0 + 1, Math.floor((y + 1) * yRatio));
-    for (let x = 0; x < width; x += 1) {
-      const x0 = Math.floor(x * xRatio);
-      const x1 = Math.max(x0 + 1, Math.floor((x + 1) * xRatio));
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let count = 0;
-      for (let sy = y0; sy < y1; sy += 1) {
-        for (let sx = x0; sx < x1; sx += 1) {
-          const at = (sy * bitmap.width + sx) * 3;
-          r += rgb[at];
-          g += rgb[at + 1];
-          b += rgb[at + 2];
-          count += 1;
-        }
-      }
-      const at = (y * width + x) * 3;
-      out[at] = Math.round(r / count);
-      out[at + 1] = Math.round(g / count);
-      out[at + 2] = Math.round(b / count);
-    }
-  }
-  return { width, height, png: encodePng({ width, height, pixels: out, channels: 3 }), scale };
+  const thumb = bitmapThumbnail(bitmap, maxSize, inkTargets);
+  return {
+    width: thumb.width,
+    height: thumb.height,
+    png: encodePng({
+      width: thumb.width,
+      height: thumb.height,
+      pixels: thumb.pixels,
+      channels: 3,
+    }),
+    scale: Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height)),
+  };
 }
 
 /**

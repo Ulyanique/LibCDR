@@ -115,7 +115,7 @@ const state = {
   info: null,
   /** @type {string[]} */
   objectUrls: [],
-  /** @type {{page: number, svg: string}[]} */
+  /** @type {{page: number, svg: string, sizeMm: {width: number, height: number}}[]} */
   pages: [],
   /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
   sourceSvgUrl: null,
@@ -371,7 +371,11 @@ async function loadCdr(file) {
   state.doc = doc;
   state.info = info;
   state.fileName = file.name;
-  state.pages = doc.pages.map((page) => ({ page: page.index, svg: pageSvg(doc, page.index) }));
+  state.pages = doc.pages.map((page) => ({
+    page: page.index,
+    svg: pageSvg(doc, page.index),
+    sizeMm: { width: page.size?.width ?? 0, height: page.size?.height ?? 0 },
+  }));
   state.page = state.pages[0]?.page ?? 1;
 
   const { base } = splitName(file.name);
@@ -934,7 +938,8 @@ function selectPage(page) {
   }
   const svgUrl = svgImageUrl(entry.svg);
   viewer.pageUrl = svgUrl;
-  const { width, height } = state.info?.pageSizeMm ?? { width: 0, height: 0 };
+  // Use this page's own millimetres, not the document's first page.
+  const { width, height } = entry.sizeMm ?? state.info?.pageSizeMm ?? { width: 0, height: 0 };
   showPageImage(svgUrl, `Страница ${page}`, { width, height }, 1);
   ui.caption.textContent = `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
   viewer.corelUrl = null;
@@ -953,7 +958,7 @@ function selectPage(page) {
   ui.fidelity.textContent = '';
   state.fidelity = null;
   const token = (state.fidelityToken += 1);
-  void measureFidelity(page, svgUrl, token).catch(() => {
+  void measureFidelity(page, svgUrl, token, { width, height }).catch(() => {
     /* the score is a bonus: never let it break the preview */
   });
 }
@@ -971,7 +976,7 @@ function selectPage(page) {
  * @param {number} token guards against a page switch during the work
  * @returns {Promise<void>}
  */
-async function measureFidelity(page, svgUrl, token) {
+async function measureFidelity(page, svgUrl, token, pageMm) {
   const doc = state.doc;
   if (!doc) return;
   const preview = previewPng(doc, page);
@@ -984,7 +989,7 @@ async function measureFidelity(page, svgUrl, token) {
   ui.corelView.disabled = false;
   const scored = await score(svgUrl, previewUrl, size.width, size.height, token);
   if (!scored) return;
-  showScore(scored, svgUrl, 'превью Corel');
+  showScore(scored, svgUrl, 'превью Corel', pageMm);
 }
 
 /**
@@ -1084,10 +1089,10 @@ async function score(oursUrl, referenceUrl, width, height, token) {
  * @param {Uint8ClampedArray} actual our render, whole thumbnail
  * @param {Uint8ClampedArray} expected Corel's thumbnail, same size
  * @param {number} width thumbnail width in pixels
+ * @param {{width: number, height: number}} page this page's size in millimetres
  */
-function scoreObjects(actual, expected, width) {
-  const page = state.info?.pageSizeMm;
-  if (!page) return;
+function scoreObjects(actual, expected, width, page) {
+  if (!page?.width) return;
   for (const button of ui.objectList.querySelectorAll('.object-row')) {
     if (!(button instanceof HTMLElement)) continue;
     const object = viewer.objects.get(Number(button.dataset.id));
@@ -1111,13 +1116,13 @@ function scoreObjects(actual, expected, width) {
  * @param {string} svgUrl what the toggle should restore
  * @param {string} reference what we compared against, for the label
  */
-function showScore(scored, svgUrl, reference) {
+function showScore(scored, svgUrl, reference, pageMm = null) {
   const check = verdict(scored.stats, reference);
   ui.fidelity.textContent = check.label;
   ui.fidelity.dataset.tone = check.tone;
   ui.tools.hidden = false;
-  if (scored.actual && scored.expected && state.doc) {
-    scoreObjects(scored.actual, scored.expected, scored.width);
+  if (scored.actual && scored.expected && state.doc && pageMm) {
+    scoreObjects(scored.actual, scored.expected, scored.width, pageMm);
   }
   if (!scored.diffUrl) {
     state.fidelity = null;

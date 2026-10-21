@@ -59,7 +59,10 @@ test('web: describe() summarises a document for the UI', () => {
   assert.deepEqual(info.pageSizeMm, { width: 210, height: 297 });
   assert.deepEqual(info.bitmaps, []);
   assert.deepEqual(info.warnings, []);
-  assert.deepEqual(info.pageList, [{ index: 1, objects: 1, layers: 5 }]);
+  // Every page reports its own millimetres: a document may mix page sizes.
+  assert.deepEqual(info.pageList, [
+    { index: 1, objects: 1, layers: 5, sizeMm: { width: 210, height: 297 } },
+  ]);
   assert.equal(info.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
 });
 
