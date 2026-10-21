@@ -15,7 +15,7 @@ import { decodeTrfd } from './trfd.js';
 import { decodeFild } from './fild.js';
 import { decodeOutl } from './outl.js';
 import { decodeFont } from './font.js';
-import { decodeStlt } from './stlt.js';
+import { decodeStlt, decodeObjectStyleTable } from './stlt.js';
 import { decodeTxsm } from './txsm.js';
 import { decodeLoda } from './loda.js';
 import {
@@ -143,6 +143,7 @@ export {
   decodeOutl,
   decodeFont,
   decodeStlt,
+  decodeObjectStyleTable,
   decodeTxsm,
   decodeLoda,
   decodeTxtj,

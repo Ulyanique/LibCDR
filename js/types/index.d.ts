@@ -680,6 +680,10 @@ export declare function decodeStlt(bytes: Uint8Array): {
   fontSizePt: number | null;
   objectId: number;
 };
+export declare function decodeObjectStyleTable(bytes: Uint8Array): Map<
+  number,
+  { name: string | null; fillId: number | null; outlineId: number | null }
+>;
 export interface TxsmString {
   offset: number;
   length: number;

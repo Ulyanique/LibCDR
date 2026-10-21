@@ -23,6 +23,7 @@ import {
   decodeOutl,
   decodeFont,
   decodeStlt,
+  decodeObjectStyleTable,
   decodeTxsm,
   decodeLoda,
   kindFromCode,
@@ -421,6 +422,66 @@ test('payload: an object styleId is kept and checked against the stlt table', ()
   assert.equal(styles.resolved, 1);
   assert.equal(styles.unresolved, 1);
   assert.deepEqual(styles.missing, [515151]);
+});
+
+test('payload: an object with no fill/outline of its own is painted by its object style', () => {
+  // `tests3.cdr` rectangles carry only a styleId; the style supplies the
+  // (empty) fill and the hairline outline. Before the `stlt` table was
+  // decoded, the renderer invented a default stroke for them.
+  const doc = CdrDocument.open(read('re02_rect.cdr'));
+  const anyDoc = /** @type {any} */ (doc);
+  doc.resources.fillStylesById.set(111, { color: { space: 'rgb', r: 1, g: 2, b: 3 }, gradient: null });
+  doc.resources.outlineStylesById.set(222, {
+    widthRaw: 762,
+    widthPt: 0.216,
+    color: { space: 'rgb', r: 0, g: 0, b: 0 },
+    caps: 0,
+    join: 0,
+    miterLimit: null,
+  });
+  doc.resources.objectStylesById.set(424242, { name: 'S', fillId: 111, outlineId: 222 });
+  const object = { fill: null, stroke: null, styleRefs: null };
+  anyDoc._applyStyleIds(object, {
+    inlineJson: null,
+    styleIds: { fillId: null, outlineId: null, styleId: 424242 },
+  });
+  assert.deepEqual(object.fill, { space: 'rgb', r: 1, g: 2, b: 3 });
+  assert.equal(object.stroke.widthPt, 0.216);
+  assert.deepEqual(object.styleRefs, { styleId: 424242, styleFillId: 111, styleOutlineId: 222 });
+});
+
+test('payload: the object-style table resolves a style to its fill and outline records', () => {
+  // Layout reverse-engineered from `tests3.cdr`: two record tables
+  // (recordId → fillId / outlineId), then named styles and child styles
+  // that point into them. A style-only rectangle there resolves to the
+  // empty fill plus a 0.216 pt black outline.
+  // Assemble a byte-exact table with a DataView.
+  const name = 'Style A';
+  const size = 12 + 60 + 4 + 12 + 20 + name.length * 2 + 8 + 32;
+  const buf = new Uint8Array(size);
+  const view = new DataView(buf.buffer);
+  const set = (at, v) => view.setUint32(at, v, true);
+  buf.set([0x73, 0x74, 0x6c, 0x74], 0); // 'stlt'
+  set(8, 1); // countA
+  set(12, 7001); set(20, 8001); // A record: id → fillId
+  set(72, 1); // countB
+  set(76, 7002); set(84, 8002); // B record: id → outlineId
+  let at = 88;
+  set(at, 9001); set(at + 4, 0); set(at + 8, 1); set(at + 12, 1); set(at + 16, name.length);
+  for (let k = 0; k < name.length; k += 1) view.setUint16(at + 20 + k * 2, name.charCodeAt(k), true);
+  set(at + 20 + name.length * 2, 7001); // fill record
+  set(at + 24 + name.length * 2, 7002); // outline record
+  at += 28 + name.length * 2;
+  // Child style: [1, childId, parentId, 0, 0, 0, fillRecord, outlineRecord]
+  set(at, 1); set(at + 4, 9002); set(at + 8, 9001); set(at + 24, 0); set(at + 28, 7002);
+  const styles = decodeObjectStyleTable(buf);
+  assert.deepEqual(styles.get(9001), { name: 'Style A', fillId: 8001, outlineId: 8002 });
+  assert.deepEqual(
+    styles.get(9002),
+    { name: 'Style A', fillId: 8001, outlineId: 8002 },
+    'a child inherits the fill it does not override',
+  );
+  assert.equal(decodeObjectStyleTable(new Uint8Array(4)).size, 0, 'garbage decodes to nothing');
 });
 
 test('payload: loda inline appearance (fill / outline / font)', () => {

@@ -127,10 +127,15 @@ consumed — the shopping list for the next decoder. It also reports how every
 appearance reference resolved (`styles.fill` / `styles.outline` /
 `styles.style`, each `{resolved, empty, unresolved, missing}`): an X7 object
 names a `fild`, an `outl` and an object style in the `stlt` table, and a
-reference that misses is an object we can draw but cannot paint. The `stlt`
-records themselves are not decoded yet, so a style reference counts as
-resolved when the id occurs in the table — the reference is accounted for,
-its effect is not. Guides are counted on their
+reference that misses is an object we can draw but cannot paint. The
+object-style table is decoded (`decodeObjectStyleTable`): a style names its
+`fild`/`outl` records through two record tables in the `LIST stlt` body,
+child styles inherit from a parent and override either side, and an object
+with no fill/outline reference of its own is painted by its style
+(`styleRefs.styleFillId` / `styleOutlineId` keep the provenance). A second
+style class (52-byte records marked `2`, used for text) is not decoded; its
+objects all carry direct references, and the style ids are still accounted
+for by `styles.style`. Guides are counted on their
 own line (`guides`): Corel keeps them as hairline objects of chunk type 22 on a
 `Guides` layer, they never print, and they must not inflate `unsupported`.
 Master-page objects are counted separately for the same reason:

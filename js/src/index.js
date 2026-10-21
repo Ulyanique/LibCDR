@@ -124,6 +124,7 @@ export {
   decodeOutl,
   decodeFont,
   decodeStlt,
+  decodeObjectStyleTable,
   decodeTxsm,
   decodeLoda,
   decodeTxtj,

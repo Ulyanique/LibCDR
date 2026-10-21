@@ -35,7 +35,7 @@ import {
   rectExtentsMm,
   rectSizeMm,
 } from '../payload/loda.js';
-import { decodeStlt } from '../payload/stlt.js';
+import { decodeStlt, decodeObjectStyleTable } from '../payload/stlt.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont } from '../payload/font.js';
 import { decodeFild } from '../payload/fild.js';
@@ -191,7 +191,7 @@ export class CdrObject {
     /**
      * Document style ids this object resolved its appearance from
      * (`fild` / `outl` records — the X7/X8 layout stores no inline colours).
-     * @type {{fillId?: number, outlineId?: number, styleId?: number}|null}
+     * @type {{fillId?: number, outlineId?: number, styleId?: number, styleFillId?: number, styleOutlineId?: number}|null}
      */
     this.styleRefs = init.styleRefs ?? null;
     /** @type {object[]} untyped leaf metadata */
@@ -413,7 +413,7 @@ export class CdrDocument {
     /**
      * @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null,
      *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>,
-     *   styleIds: Set<number>}}
+     *   styleIds: Set<number>, objectStylesById: Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>}}
      */
     this.resources = {
       fonts: [],
@@ -424,6 +424,8 @@ export class CdrDocument {
       outlineStylesById: new Map(),
       /** ids named by any record inside the `LIST stlt` object-style table */
       styleIds: new Set(),
+      /** object styles decoded from the `LIST stlt` table, by style id */
+      objectStylesById: new Map(),
     };
     /** @type {object|null} */
     this.rootRiff = null;
@@ -1355,18 +1357,30 @@ export class CdrDocument {
     // The X7 object-style table (`LIST stlt`) is not chunk-structured: its body
     // is a sequence of style records (named styles such as
     // `CorelDefaultID_5008`, inheritance links and fill/outline references).
-    // We do not decode those records yet, but an object's `styleId` can at
-    // least be checked against the table instead of being dropped: collect
-    // every aligned word so membership can be tested while objects are lowered.
+    // Collect every aligned word so an object's `styleId` can be checked
+    // against the table while objects are lowered, and decode the table
+    // itself (`decodeObjectStyleTable`) so a style-only object can be painted
+    // the way Corel paints it.
     for (const chunk of riff.root.walk()) {
       if (!chunk.isList || chunk.form !== 'stlt') continue;
       const bytes = riff.bytes;
       if (!bytes) continue;
       const start = chunk.dataOffset ?? 0;
-      const end = Math.min(bytes.length, start + Math.max(0, (chunk.size ?? 0) - 8));
+      // `dataOffset` points at the `stlt` form word, and `size` spans the
+      // form plus the body, so the table ends exactly at start + size (the
+      // next chunk starts there). Cutting at size - 8 would truncate the
+      // last child-style record, which ends flush with the table.
+      const end = Math.min(bytes.length, start + Math.max(0, chunk.size ?? 0));
       for (let at = start; at + 4 <= end; at += 4) {
         const id = u32(bytes, at);
         if (id) this.resources.styleIds.add(id);
+      }
+      try {
+        for (const [id, style] of decodeObjectStyleTable(bytes.subarray(start, end))) {
+          this.resources.objectStylesById.set(id, style);
+        }
+      } catch {
+        /* a malformed style table must not abort the open */
       }
     }
     for (const chunk of riff.root.walk()) {
@@ -2119,50 +2133,95 @@ export class CdrDocument {
       );
     }
     if (object.fill == null && ids.fillId) {
-      const style = this.resources.fillStylesById.get(ids.fillId);
-      if (style?.color || style?.gradient) {
-        if (style.gradient) {
-          // A fountain fill lives in the same style record: draw the ramp and
-          // keep its first stop as the flat colour for exporters that cannot.
-          const stops = style.gradient.stops;
-          object.fillGradient = {
-            angle: style.gradient.angle,
-            from: stops[0]?.color ?? null,
-            to: stops[stops.length - 1]?.color ?? null,
-            stops: stops.map((stop) => ({ offset: stop.offset, color: stop.color })),
-          };
-          object.fill = object.fillGradient.from ?? { ...style.color };
-        } else {
-          object.fill = { ...style.color };
-        }
-        object.styleRefs = { ...object.styleRefs, fillId: ids.fillId };
-        noteStyle(this._styles.fill, ids.fillId, 'resolved');
-      } else if (style) {
-        // A record that exists but declares "no fill": not a loss.
-        noteStyle(this._styles.fill, ids.fillId, 'empty');
-      } else {
-        noteStyle(this._styles.fill, ids.fillId, 'unresolved');
-      }
+      const outcome = this._applyFillRef(object, ids.fillId, 'fillId');
+      noteStyle(this._styles.fill, ids.fillId, outcome);
     }
     if (!object.stroke && ids.outlineId) {
-      const style = this.resources.outlineStylesById.get(ids.outlineId);
-      if (style?.widthRaw) {
-        object.stroke = {
-          color: style.color ?? null,
-          widthPt: style.widthPt,
-          widthMm: style.widthPt !== null ? (style.widthPt * 25.4) / 72 : null,
-          caps: style.caps ?? null,
-          join: style.join ?? null,
-          miterLimit: style.miterLimit ?? null,
-        };
-        object.styleRefs = { ...object.styleRefs, outlineId: ids.outlineId };
-        noteStyle(this._styles.outline, ids.outlineId, 'resolved');
-      } else if (style) {
-        noteStyle(this._styles.outline, ids.outlineId, 'empty');
-      } else {
-        noteStyle(this._styles.outline, ids.outlineId, 'unresolved');
+      const outcome = this._applyOutlineRef(object, ids.outlineId, 'outlineId');
+      noteStyle(this._styles.outline, ids.outlineId, outcome);
+    }
+    // No direct fill/outline reference: the object style (`stlt` table) is
+    // the appearance of last resort. This is how Corel paints the style-only
+    // rectangles in `tests3.cdr` — no fill, 0.216 pt black outline — where we
+    // used to invent a default stroke and could not tell “styled” from “lost”.
+    const style = ids.styleId ? this.resources.objectStylesById.get(ids.styleId) : undefined;
+    if (style) {
+      if (object.fill == null && !ids.fillId && style.fillId) {
+        this._applyFillRef(object, style.fillId, 'styleFillId');
+      }
+      if (!object.stroke && !ids.outlineId && style.outlineId) {
+        this._applyOutlineRef(object, style.outlineId, 'styleOutlineId');
       }
     }
+  }
+
+  /**
+   * Paint an object from a `fild` record, whether the reference came from
+   * the object itself (`fillId`) or from its object style (`styleFillId`).
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {number} fillId
+   * @param {'fillId'|'styleFillId'} refKey provenance recorded in `styleRefs`
+   * @returns {'resolved'|'empty'|'unresolved'}
+   */
+  _applyFillRef(object, fillId, refKey) {
+    const style = this.resources.fillStylesById.get(fillId);
+    if (style?.color || style?.gradient) {
+      if (style.gradient) {
+        // A fountain fill lives in the same style record: draw the ramp and
+        // keep its first stop as the flat colour for exporters that cannot.
+        const stops = style.gradient.stops;
+        object.fillGradient = {
+          angle: style.gradient.angle,
+          from: stops[0]?.color ?? null,
+          to: stops[stops.length - 1]?.color ?? null,
+          stops: stops.map((stop) => ({ offset: stop.offset, color: stop.color })),
+        };
+        object.fill = object.fillGradient.from ?? { ...style.color };
+      } else {
+        object.fill = { ...style.color };
+      }
+      object.styleRefs = { ...object.styleRefs, [refKey]: fillId };
+      return 'resolved';
+    }
+    // A record that exists but declares "no fill": not a loss.
+    if (style) {
+      object.styleRefs = { ...object.styleRefs, [refKey]: fillId };
+      return 'empty';
+    }
+    return 'unresolved';
+  }
+
+  /**
+   * Give an object its outline from an `outl` record (`outlineId` on the
+   * object itself, `styleOutlineId` through its object style).
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {number} outlineId
+   * @param {'outlineId'|'styleOutlineId'} refKey provenance recorded in `styleRefs`
+   * @returns {'resolved'|'empty'|'unresolved'}
+   */
+  _applyOutlineRef(object, outlineId, refKey) {
+    const style = this.resources.outlineStylesById.get(outlineId);
+    if (style?.widthRaw) {
+      object.stroke = {
+        color: style.color ?? null,
+        widthPt: style.widthPt,
+        widthMm: style.widthPt !== null ? (style.widthPt * 25.4) / 72 : null,
+        caps: style.caps ?? null,
+        join: style.join ?? null,
+        miterLimit: style.miterLimit ?? null,
+      };
+      object.styleRefs = { ...object.styleRefs, [refKey]: outlineId };
+      return 'resolved';
+    }
+    if (style) {
+      object.styleRefs = { ...object.styleRefs, [refKey]: outlineId };
+      return 'empty';
+    }
+    return 'unresolved';
   }
 
   /**
