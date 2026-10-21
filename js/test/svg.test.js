@@ -159,6 +159,17 @@ test('svg: multi-page export and page selection', () => {
   assert.throws(() => doc.toSVG({ pageIndex: 5 }), /page 5 not found/);
 });
 
+test('svg: content frame widens the viewBox past the sheet', () => {
+  const doc = open('re03_rect_fill_c100');
+  // Everything sits on the sheet here, so both frames agree.
+  assert.equal(doc.pageFrame(1), 'page');
+  const box = doc.contentBox(1);
+  assert.ok(box && box.width >= 50 && box.height >= 30, JSON.stringify(box));
+  const framed = doc.toSVG({ frame: 'content' });
+  assert.match(framed, /viewBox="0 0 210 297"/);
+  assert.equal(doc.diagnostics().outsidePage, 0);
+});
+
 test('svg: options (origin, background, title, default stroke)', () => {
   const doc = open('re02_rect');
   const bottomLeft = doc.toSVG({ origin: 'bottom-left' });

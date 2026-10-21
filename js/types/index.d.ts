@@ -1046,6 +1046,10 @@ export interface DocumentDiagnostics {
   salvaged: number;
   types: Record<string, number>;
   kinds: Record<string, number>;
+  /** Drawable objects that fall entirely outside their sheet. */
+  outsidePage: number;
+  /** Union box (mm) of everything drawable in the document, or `null`. */
+  contentBox: { x: number; y: number; width: number; height: number } | null;
   master: { objects: number; drawable: number; chunks: number };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1075,6 +1079,11 @@ export interface SvgOptions {
     g: number;
     b: number;
   }) | null;
+  /**
+   * `'page'` (default) frames the sheet; `'content'` widens the viewBox to
+   * the union of the sheet and everything drawn on the pasteboard around it.
+   */
+  frame?: 'page' | 'content';
 }
 
 export declare function iccCmykTransform(bytes: Uint8Array): ((color: {
@@ -1113,6 +1122,10 @@ export declare class CdrDocument {
   readonly objectCount: number;
 
   pageSizeMm(): { width: number; height: number };
+  /** Union box (mm, page coordinates) of everything drawable, or `null`. */
+  contentBox(pageIndex?: number | null): { x: number; y: number; width: number; height: number } | null;
+  /** `'content'` when a page's drawing lives entirely off the sheet. */
+  pageFrame(pageIndex: number): 'page' | 'content';
   bitmaps(): CdrBitmap[];
   objects(): Generator<CdrObject>;
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;

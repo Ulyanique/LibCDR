@@ -498,6 +498,73 @@ export class CdrDocument {
     return { width: 210, height: 297 };
   }
 
+  /**
+   * Union box (mm, page coordinates) of everything drawable on one page —
+   * or on all pages when `pageIndex` is omitted — or `null` when nothing
+   * drawable has a box. Guides are furniture, not content, and groups add
+   * nothing beyond their children.
+   *
+   * Modern files can keep the whole drawing **off the page**: Corel itself
+   * renders `fruit_poster.cdr` (2026) as a blank A4 sheet with the poster
+   * on the pasteboard to the left, and its `previews/page1.png` is white
+   * while `previews/thumbnail.png` shows the poster. The box is how a
+   * viewer can still show that content instead of an empty sheet.
+   *
+   * @param {number} [pageIndex] 1-based page index
+   * @returns {{x: number, y: number, width: number, height: number}|null}
+   */
+  contentBox(pageIndex = null) {
+    /** @type {{x: number, y: number, width: number, height: number}|null} */
+    let box = null;
+    /** @param {CdrObject} object */
+    const visit = (object) => {
+      if (object.kind !== 'group' && object.kind !== 'guide' && object.bbox) {
+        if (object.geometry || object.bitmap || object.text) {
+          if (!box) {
+            box = { ...object.bbox };
+          } else {
+            const x1 = Math.max(box.x + box.width, object.bbox.x + object.bbox.width);
+            const y1 = Math.max(box.y + box.height, object.bbox.y + object.bbox.height);
+            box.x = Math.min(box.x, object.bbox.x);
+            box.y = Math.min(box.y, object.bbox.y);
+            box.width = x1 - box.x;
+            box.height = y1 - box.y;
+          }
+        }
+      }
+      for (const child of object.children ?? []) visit(child);
+    };
+    for (const page of this.pages) {
+      if (pageIndex !== null && page.index !== pageIndex) continue;
+      for (const layer of page.layers) {
+        for (const object of layer.objects) visit(object);
+      }
+    }
+    return box;
+  }
+
+  /**
+   * Which frame shows this page truthfully: `'page'` normally, `'content'`
+   * when the page carries drawable objects but **none of them touches the
+   * sheet** — the drawing lives entirely on the pasteboard, and framing the
+   * page would show a blank sheet for a file that is full of content.
+   *
+   * @param {number} pageIndex 1-based page index
+   * @returns {'page'|'content'}
+   */
+  pageFrame(pageIndex) {
+    const page = this.pages.find((candidate) => candidate.index === pageIndex);
+    if (!page?.size) return 'page';
+    const box = this.contentBox(pageIndex);
+    if (!box) return 'page';
+    const intersects =
+      box.x < page.size.width / 2 &&
+      box.x + box.width > -page.size.width / 2 &&
+      box.y < page.size.height / 2 &&
+      box.y + box.height > -page.size.height / 2;
+    return intersects ? 'page' : 'content';
+  }
+
   /** Total object count on content pages. */
   get objectCount() {
     return this.pages.reduce(
@@ -576,7 +643,8 @@ export class CdrDocument {
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
-   *   kinds: Record<string, number>, guides: number,
+   *   kinds: Record<string, number>, guides: number, outsidePage: number,
+   *   contentBox: {x: number, y: number, width: number, height: number}|null,
    *   master: {objects: number, drawable: number, chunks: number},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
@@ -598,6 +666,8 @@ export class CdrDocument {
       salvaged: 0,
       types: {},
       kinds: {},
+      outsidePage: 0,
+      contentBox: null,
       master: { objects: 0, drawable: 0, chunks: 0 },
       styles: {
         fill: summarizeStyles(this._styles.fill),
@@ -675,6 +745,34 @@ export class CdrDocument {
       }
       report.master.chunks += (this.masterPage.unknown ?? []).length;
     }
+    // Drawable objects that fall outside their sheet entirely (the whole
+    // drawing can live on the pasteboard in modern files): decoded and
+    // drawable, just not where a page-framed viewer would look.
+    for (const page of this.pages) {
+      const size = page.size ?? this.pageSizeMm();
+      /** @param {CdrObject} object */
+      const visitOutside = (object) => {
+        if (
+          object.kind !== 'group' &&
+          object.kind !== 'guide' &&
+          object.bbox &&
+          (object.geometry || object.bitmap || object.text)
+        ) {
+          const box = object.bbox;
+          const intersects =
+            box.x < size.width / 2 &&
+            box.x + box.width > -size.width / 2 &&
+            box.y < size.height / 2 &&
+            box.y + box.height > -size.height / 2;
+          if (!intersects) report.outsidePage += 1;
+        }
+        for (const child of object.children ?? []) visitOutside(child);
+      };
+      for (const layer of page.layers) {
+        for (const object of layer.objects) visitOutside(object);
+      }
+    }
+    report.contentBox = this.contentBox();
     report.unknownChunks = [...chunks.values()].sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name),
     );

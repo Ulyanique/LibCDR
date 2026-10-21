@@ -116,7 +116,7 @@ const state = {
   info: null,
   /** @type {string[]} */
   objectUrls: [],
-  /** @type {{page: number, svg: string|null, sizeMm: {width: number, height: number}}[]} */
+  /** @type {{page: number, svg: string|null, sizeMm: {width: number, height: number}, frame?: 'page'|'content'}[]} */
   pages: [],
   /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
   sourceSvgUrl: null,
@@ -377,11 +377,24 @@ async function loadCdr(file) {
   state.fileName = file.name;
   // Pages are exported on first use: a ten-page document with rasters would
   // otherwise pay for all ten SVGs before the first one is on screen.
-  state.pages = doc.pages.map((page) => ({
-    page: page.index,
-    svg: null,
-    sizeMm: { width: page.size?.width ?? 0, height: page.size?.height ?? 0 },
-  }));
+  state.pages = doc.pages.map((page) => {
+    // A page whose drawing lives entirely on the pasteboard (modern Corel
+    // files do this) would open as a blank sheet: frame the content instead
+    // and size the stage by the framed area, not the sheet.
+    const frame = doc.pageFrame(page.index);
+    let sizeMm = { width: page.size?.width ?? 0, height: page.size?.height ?? 0 };
+    if (frame === 'content') {
+      const box = doc.contentBox(page.index);
+      if (box) {
+        const { width: w, height: h } = sizeMm;
+        sizeMm = {
+          width: Math.max(w / 2, box.x + box.width) - Math.min(-w / 2, box.x),
+          height: Math.max(h / 2, box.y + box.height) - Math.min(-h / 2, box.y),
+        };
+      }
+    }
+    return { page: page.index, svg: null, sizeMm, frame };
+  });
   state.page = state.pages[0]?.page ?? 1;
 
   const { base } = splitName(file.name);
@@ -414,6 +427,12 @@ async function loadCdr(file) {
   const salvaged = info.diagnostics?.salvaged ?? 0;
   if (salvaged > 0) {
     ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
+  }
+  const outsidePage = info.diagnostics?.outsidePage ?? 0;
+  if (outsidePage > 0) {
+    // Decoded and drawable, just not on the sheet: the viewer frames the
+    // content so it is seen, and this fact says why the frame is not the page.
+    ui.facts.append(fact('Вне листа', String(outsidePage), 'warn'));
   }
   if (info.bitmaps.length > 0) {
     ui.facts.append(
@@ -1094,11 +1113,11 @@ function handleStageClick(event) {
 /**
  * The SVG for one page, exported on first use and cached afterwards.
  *
- * @param {{page: number, svg: string|null}} entry
+ * @param {{page: number, svg: string|null, frame?: 'page'|'content'}} entry
  * @returns {string}
  */
 function svgForPage(entry) {
-  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page);
+  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame });
   return entry.svg;
 }
 
@@ -1145,7 +1164,10 @@ function selectPage(page) {
   // Use this page's own millimetres, not the document's first page.
   const { width, height } = entry.sizeMm ?? state.info?.pageSizeMm ?? { width: 0, height: 0 };
   showPageImage(svgUrl, `Страница ${page}`, { width, height }, 1);
-  ui.caption.textContent = `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
+  ui.caption.textContent =
+    entry.frame === 'content'
+      ? `Страница ${page} · содержимое вне листа · кадр ${round(width)} × ${round(height)} мм · SVG`
+      : `Страница ${page} · ${round(width)} × ${round(height)} мм · SVG`;
   viewer.corelUrl = null;
   viewer.showingCorel = false;
   ui.corelView.disabled = true;

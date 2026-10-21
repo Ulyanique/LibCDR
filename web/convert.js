@@ -38,7 +38,7 @@ export function openDocument(input) {
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
  *   diagnostics: {unsupported: number, guides: number, salvaged: number,
- *     objects: number, types: Record<string, number>,
+ *     outsidePage: number, objects: number, types: Record<string, number>,
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]},
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
@@ -76,6 +76,7 @@ export function describe(doc) {
           unsupported: report.unsupported,
           guides: report.guides,
           salvaged: report.salvaged,
+          outsidePage: report.outsidePage ?? 0,
           objects: report.objects,
           types: report.types,
           // A file that draws nothing should name what it does contain: the
@@ -83,7 +84,7 @@ export function describe(doc) {
           unknownChunks: report.unknownChunks.slice(0, 8),
         };
       } catch {
-        return { unsupported: 0, guides: 0, salvaged: 0, objects: 0, types: {}, unknownChunks: [] };
+        return { unsupported: 0, guides: 0, salvaged: 0, outsidePage: 0, objects: 0, types: {}, unknownChunks: [] };
       }
     })(),
     pageSizeMm: summary.pageSizeMm,
@@ -122,8 +123,10 @@ export function pageObjects(doc, pageIndex) {
  *
  * @param {CdrDocument} doc
  * @param {number} pageIndex
- * @param {{background?: string|null}} [options] `background: null` keeps the
- *   page transparent; the default paints it white like Corel's canvas
+ * @param {{background?: string|null, frame?: 'page'|'content'}} [options]
+ *   `background: null` keeps the page transparent; the default paints it
+ *   white like Corel's canvas. `frame: 'content'` widens the viewBox to
+ *   include drawing content that lives off the sheet.
  * @returns {string}
  */
 export function pageSvg(doc, pageIndex, options = {}) {
@@ -131,6 +134,7 @@ export function pageSvg(doc, pageIndex, options = {}) {
     pageIndex,
     background: options.background === null ? undefined : (options.background ?? '#ffffff'),
     title: doc.metadata.title || undefined,
+    frame: options.frame,
   });
 }
 
