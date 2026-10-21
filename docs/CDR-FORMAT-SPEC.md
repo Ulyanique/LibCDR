@@ -934,9 +934,12 @@ Verified by rendering the corpus and comparing against Corel's own
 * Text is counter-flipped (`scale(1 -1)`) and sized in millimetres
   (12 pt → 4.2333 mm).
 * Colours come from the normalised CMYK through a Neugebauer mix of the eight
-  ink combinations (§11.1), calibrated on Corel's own previews. No ICC profile
-  is applied: a document that embeds one (`embed/embedding*`) renders through
-  the same table.
+  ink combinations (§11.1), calibrated on Corel's own previews — unless the
+  document embeds its CMYK profile (`color/profiles/cmyk/*.icc`), in which
+  case the profile's `A2B0` LUT is evaluated instead (`iccCmykTransform`:
+  `mft1`/`mft2`, Lab or XYZ PCS, Bradford D50 → D65), the way CorelDRAW
+  renders its own previews. On `tests3.cdr` (Coated FOGRA39) that halves the
+  mean pixel error against the stored thumbnail (20.0 → 10.2).
 * A bitmap object is drawn as `<image>` inside a locally Y-flipped group, filling
   its page box; the PNG is a 512-px box-filtered thumbnail embedded as a
   `data:` URI (`{ bitmaps: false }` turns the raster off, `maxBitmapPx` sizes it).

@@ -86,7 +86,7 @@ done
 node /path/to/LibCDR/tools/render/check.mjs /tmp/real
 ```
 
-Среднее по 11 обычным файлам из `saniainf/CorelDraw` — **96.36 %**, худший
+Среднее по 11 обычным файлам из `saniainf/CorelDraw` — **96.42 %**, худший
 `leftMark.cdr` 93.27 %; ещё 6 полос помечены `~` и в среднее не входят, но
 печатаются отдельной строкой:
 
@@ -105,7 +105,7 @@ coarse thumbnails only: colorBarR5 68.8, colorBarR7BodyPart 46.1,
 | `leftMark.cdr` | 93.28 % | наша линия рвётся на штрихи, у Corel — сплошная |
 | `colorBarR7BodyPart.cdr` | ~46.1 % | 384 объекта на месте, но плашек по 2 px в превью — счёт идёт по колонкам |
 | `tests2.cdr` | 98.57 % | 40 объектов `chunkType 0x16` — направляющие на слое `Guides`: `diagnostics().guides` = 40, `unsupported` = 0 |
-| `colorbar test.cdr`, `test2`, `test3`, `snake.cdr`, `SizeSort.cdr`, `test PrintMarks.cdr` | 92.96–99.27 % | ещё 6 файлов из того же репозитория: все открываются, `unsupported` = 0, среднее по набору 97.17 % |
+| `colorbar test.cdr`, `test2`, `test3`, `snake.cdr`, `SizeSort.cdr`, `test PrintMarks.cdr` | 92.96–99.27 % | ещё 6 файлов из того же репозитория: все открываются, `unsupported` = 0, среднее по набору 97.40 % |
 | `colorBarR7.cdr` (собранная шкала целиком) | ~29.7 % | 454 объекта на месте; превью 256×2 px, плашки по ~1 px — колонки честно помечены `~` как слишком грубые |
 
 То есть инструмент сразу показывает, что осталось: не «файл не открылся», а

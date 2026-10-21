@@ -1069,7 +1069,20 @@ export interface SvgOptions {
   maxBitmapPx?: number;
   /** Order objects by `usdn` (default true; `false` draws in stored order). */
   sortByUsdn?: boolean;
+  /** CMYK → sRGB through an ICC profile; defaults to the document's embedded one. */
+  cmykTransform?: ((color: { c: number; m: number; y: number; k: number }) => {
+    r: number;
+    g: number;
+    b: number;
+  }) | null;
 }
+
+export declare function iccCmykTransform(bytes: Uint8Array): ((color: {
+  c: number;
+  m: number;
+  y: number;
+  k: number;
+}) => { r: number; g: number; b: number }) | null;
 
 export interface CdrDocumentOptions extends CdrArchiveOptions {
   enrich?: boolean;
@@ -1105,6 +1118,11 @@ export declare class CdrDocument {
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
   summary(): DocumentSummary;
   diagnostics(): DocumentDiagnostics;
+  cmykTransform(): ((color: { c: number; m: number; y: number; k: number }) => {
+    r: number;
+    g: number;
+    b: number;
+  }) | null;
   toJSON(): Record<string, unknown>;
   toSVG(options?: SvgOptions): string;
   write(options?: {

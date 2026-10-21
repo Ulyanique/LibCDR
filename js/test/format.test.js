@@ -24,6 +24,7 @@ import {
   decodeFont,
   decodeStlt,
   decodeObjectStyleTable,
+  iccCmykTransform,
   decodeTxsm,
   decodeLoda,
   kindFromCode,
@@ -482,6 +483,46 @@ test('payload: the object-style table resolves a style to its fill and outline r
     'a child inherits the fill it does not override',
   );
   assert.equal(decodeObjectStyleTable(new Uint8Array(4)).size, 0, 'garbage decodes to nothing');
+});
+
+test('color: an embedded ICC profile turns CMYK into the sRGB Corel previews with', () => {
+  // Verified on real data: `tests3.cdr` embeds Coated FOGRA39 and its stored
+  // thumbnail shows (0, 152, 71) for a full cyan+yellow patch; evaluating
+  // that profile's A2B0 table gives (0, 150, 65). Here the same machinery is
+  // exercised on a synthetic identity-ish profile with a 2-point CLUT.
+  const lutAt = 144;
+  const size = lutAt + 52 + 4 * 2 * 2 + 16 * 3 * 2 + 3 * 2 * 2;
+  const buf = new Uint8Array(size);
+  const view = new DataView(buf.buffer);
+  const set32 = (at, v) => view.setUint32(at, v, false);
+  const set16 = (at, v) => view.setUint16(at, v, false);
+  buf.set([0x43, 0x4d, 0x59, 0x4b], 16); // data colour space 'CMYK'
+  buf.set([0x4c, 0x61, 0x62, 0x20], 20); // PCS 'Lab '
+  set32(128, 1); // one tag
+  buf.set([0x41, 0x32, 0x42, 0x30], 132); // 'A2B0'
+  set32(136, lutAt);
+  set32(140, size - lutAt);
+  buf.set([0x6d, 0x66, 0x74, 0x32], lutAt); // 'mft2'
+  buf[lutAt + 8] = 4; buf[lutAt + 9] = 3; buf[lutAt + 10] = 2; // channels, grid
+  set16(lutAt + 48, 2); set16(lutAt + 50, 2); // curve entries
+  let at = lutAt + 52;
+  for (let c = 0; c < 4; c += 1) { set16(at, 0); set16(at + 2, 65535); at += 4; } // input curves
+  // CLUT: paper white (Lab 100, 0, 0) at the origin corner, black elsewhere.
+  for (let p = 0; p < 16; p += 1) {
+    const white = p === 0;
+    set16(at, white ? 65535 : 0);
+    set16(at + 2, white ? 32896 : 32896);
+    set16(at + 4, white ? 32896 : 32896);
+    at += 6;
+  }
+  for (let c = 0; c < 3; c += 1) { set16(at, 0); set16(at + 2, 65535); at += 4; } // output curves
+  const transform = iccCmykTransform(buf);
+  assert.ok(transform);
+  const paper = transform({ c: 0, m: 0, y: 0, k: 0 });
+  assert.ok(paper.r > 245 && paper.g > 245 && paper.b > 245, `paper white, got ${JSON.stringify(paper)}`);
+  const inked = transform({ c: 255, m: 255, y: 255, k: 255 });
+  assert.ok(inked.r < 60 && inked.g < 60 && inked.b < 60, `full ink is dark, got ${JSON.stringify(inked)}`);
+  assert.equal(iccCmykTransform(new Uint8Array(200)), null, 'a non-ICC buffer is not a profile');
 });
 
 test('payload: loda inline appearance (fill / outline / font)', () => {

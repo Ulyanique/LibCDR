@@ -36,6 +36,7 @@ import {
   rectSizeMm,
 } from '../payload/loda.js';
 import { decodeStlt, decodeObjectStyleTable } from '../payload/stlt.js';
+import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont } from '../payload/font.js';
 import { decodeFild } from '../payload/fild.js';
@@ -431,6 +432,8 @@ export class CdrDocument {
     this.rootRiff = null;
     /** @type {string[]} */
     this.warnings = [];
+    /** @type {(((color: {c: number, m: number, y: number, k: number}) => {r: number, g: number, b: number})|null|undefined)} cached embedded-ICC CMYK transform */
+    this._cmykTransform = undefined;
     /**
      * Whether `usdn` can be trusted as the painting order.
      *
@@ -724,7 +727,35 @@ export class CdrDocument {
   toSVG(options = {}) {
     // X7 documents are painted by their stored order, not by `usdn` — see
     // `paintByUsdn`.
-    return documentToSvg(this, { sortByUsdn: this.paintByUsdn, ...options });
+    return documentToSvg(this, {
+      sortByUsdn: this.paintByUsdn,
+      cmykTransform: this.cmykTransform() ?? undefined,
+      ...options,
+    });
+  }
+
+  /**
+   * CMYK → sRGB through the ICC profile embedded in the file
+   * (`color/profiles/cmyk/*.icc`), the way CorelDRAW renders its previews.
+   * Parsed lazily and cached; null when the file embeds no readable profile.
+   *
+   * @returns {((color: {c: number, m: number, y: number, k: number}) => {r: number, g: number, b: number})|null}
+   */
+  cmykTransform() {
+    if (this._cmykTransform === undefined) {
+      this._cmykTransform = null;
+      try {
+        const entry = (this.archive.entries ?? []).find((e) =>
+          /^color\/profiles\/cmyk\/.+\.icc$/i.test(e.name ?? ''),
+        );
+        if (entry) {
+          this._cmykTransform = iccCmykTransform(this.archive.read(entry.name));
+        }
+      } catch {
+        /* an unreadable profile falls back to the ink simulation */
+      }
+    }
+    return this._cmykTransform;
   }
 
   /**

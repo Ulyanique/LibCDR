@@ -53,6 +53,7 @@ export {
   lastIndexOfBytes,
 } from './binary/reader.js';
 export { ByteWriter, encodeUtf16le, encodeLatin1 } from './binary/writer.js';
+export { iccCmykTransform } from './color/icc.js';
 
 // ZIP layer
 export { ZipArchive, ZipEntry, METHOD_STORED, METHOD_DEFLATE } from './zip/reader.js';

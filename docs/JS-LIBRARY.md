@@ -227,7 +227,18 @@ cmykToCss({ c: 255, m: 0, y: 0, k: 0 },
 `inkTargetsFor(name)` accepts the profile string or `null`/`undefined`
 (→ SWOP v2) and always returns the same frozen object per profile, so the
 tables can be compared by identity. `doc.toSVG()` picks the document's own
-profile automatically; pass `inkTargets` to override. CMYK rasters are ink too,
+profile automatically; pass `inkTargets` to override.
+
+When the file **embeds** its CMYK profile (`color/profiles/cmyk/*.icc`, as
+X7 files do), that wins over the press model entirely: `doc.cmykTransform()`
+evaluates the profile's `A2B0` table (`iccCmykTransform`, a small ICC
+LUT reader with Lab/XYZ PCS, Bradford-adapted to sRGB) and `toSVG()` uses
+it by default — this is how CorelDRAW itself renders previews. On
+`tests3.cdr` (Coated FOGRA39 embedded) the mean pixel error against Corel's
+thumbnail halves compared with the press model; pass
+`cmykTransform: null` in the SVG options to go back to `inkTargets`.
+
+CMYK rasters are ink too,
 so `bitmapToRgb(bitmap, { inkTargets })` / `bitmapThumbnail(bitmap, size,
 targets)` take the same table — otherwise a plate would be printed through a
 different press than the vector art around it. Eight ink corners are

@@ -36,6 +36,9 @@ import { escapeXml } from '../xml.js';
  *   (default 512: the preview carries the PNG inline, so full resolution would
  *   cost megabytes of base64)
  * @property {typeof import('../payload/common.js').INK_TARGETS} [inkTargets]
+ * @property {((color: {c: number, m: number, y: number, k: number}) => {r: number, g: number, b: number})} [cmykTransform]
+ *   CMYK → sRGB through the document's embedded ICC profile; wins over
+ *   `inkTargets` when present
  * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
  *   documents pass `false` because their `usdn` contradicts the stored order)
  *   press to render CMYK through; defaults to the document's own profile
@@ -175,10 +178,10 @@ function renderObject(object, options, out, defs, rasters) {
   const id = ` data-id="${object.id}"`;
 
   const geometry = object.geometry;
-  const flatFill = object.fill ? colorToCss(object.fill, options.inkTargets) : 'none';
+  const flatFill = object.fill ? colorToCss(object.fill, options.inkTargets, options.cmykTransform) : 'none';
   if (geometry?.type === 'path' && geometry.commands?.length) {
     const d = pathData(geometry.commands, geometry.closed);
-    const fill = gradientFill(object, defs, pathBox(geometry), options.inkTargets) ?? flatFill;
+    const fill = gradientFill(object, defs, pathBox(geometry), options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
       `        <path${id} d="${d}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -196,7 +199,7 @@ function renderObject(object, options, out, defs, rasters) {
     const y = geometry.localY ?? -h;
     const rx = geometry.cornerRadius ? geometry.cornerRadius * Math.min(w, h) * 0.5 : 0;
     const fill =
-      gradientFill(object, defs, { x, y, width: w, height: h }, options.inkTargets) ?? flatFill;
+      gradientFill(object, defs, { x, y, width: w, height: h }, options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
       `        <rect${id} x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -211,7 +214,7 @@ function renderObject(object, options, out, defs, rasters) {
     const x = geometry.localX ?? 0;
     const y = geometry.localY ?? -2 * ry;
     const fill =
-      gradientFill(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options.inkTargets) ?? flatFill;
+      gradientFill(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options.inkTargets, options.cmykTransform) ?? flatFill;
     out.push(
       `        <ellipse${id} cx="${fmt(x + rx, 4)}" cy="${fmt(y + ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -231,6 +234,7 @@ function renderObject(object, options, out, defs, rasters) {
           height: object.bbox.height,
         },
         options.inkTargets,
+        options.cmykTransform,
       ) ?? flatFill;
     out.push(
       `        <rect${id} x="${fmt(object.bbox.x, 4)}" y="${fmt(object.bbox.y, 4)}" width="${fmt(object.bbox.width, 4)}" height="${fmt(object.bbox.height, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"/>`,
@@ -310,7 +314,7 @@ export function fontStack(family) {
  */
 function renderText(object, options, out) {
   const text = object.text;
-  const fill = object.fill ? colorToCss(object.fill, options.inkTargets) : '#000000';
+  const fill = object.fill ? colorToCss(object.fill, options.inkTargets, options.cmykTransform) : '#000000';
   const sizeMm = text.fontSizePt ? (text.fontSizePt * 25.4) / 72 : (12 * 25.4) / 72;
   const family = fontStack(text.fontFamily);
   // A CDR text block stores newlines as-is; SVG needs a tspan per line, and
@@ -496,21 +500,21 @@ function pathBox(geometry) {
  * @param {typeof import('../payload/common.js').INK_TARGETS} targets press to render through
  * @returns {[number, string][]}
  */
-function gradientStops(gradient, targets) {
+function gradientStops(gradient, targets, transform) {
   // A style-record fountain carries its own stops (a colour bar's tile is
   // blue → white → blue, which two ends cannot express), so they win.
   if (Array.isArray(gradient.stops) && gradient.stops.length > 2) {
     return gradient.stops
       .filter((stop) => stop.color)
-      .map((stop) => [Math.max(0, Math.min(1, stop.offset)), colorToCss(stop.color, targets)]);
+      .map((stop) => [Math.max(0, Math.min(1, stop.offset)), colorToCss(stop.color, targets, transform)]);
   }
   const from = gradient.from;
   const to = gradient.to;
   if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
   if (from.space !== 'cmyk' || to.space !== 'cmyk') {
     return [
-      [0, colorToCss(from, targets)],
-      [1, colorToCss(to, targets)],
+      [0, colorToCss(from, targets, transform)],
+      [1, colorToCss(to, targets, transform)],
     ];
   }
   /** @type {[number, string][]} */
@@ -520,7 +524,7 @@ function gradientStops(gradient, targets) {
     const t = i / count;
     stops.push([
       t,
-      cmykToCss(
+      colorToCss(
         {
           space: 'cmyk',
           c: from.c + (to.c - from.c) * t,
@@ -529,6 +533,7 @@ function gradientStops(gradient, targets) {
           k: from.k + (to.k - from.k) * t,
         },
         targets,
+        transform,
       ),
     ]);
   }
@@ -558,7 +563,7 @@ function gradientStops(gradient, targets) {
  * @param {typeof import('../payload/common.js').INK_TARGETS} targets press to render through
  * @returns {string|null}
  */
-function gradientFill(object, defs, box, targets) {
+function gradientFill(object, defs, box, targets, transform) {
   const gradient = object.fillGradient;
   if (!gradient || !box || box.width <= 0 || box.height <= 0) return null;
   const angle = (gradient.angle * Math.PI) / 180;
@@ -588,7 +593,7 @@ function gradientFill(object, defs, box, targets) {
       `x1="${fmt(cx + min * ux, 4)}" y1="${fmt(cy + min * uy, 4)}" ` +
       `x2="${fmt(cx + max * ux, 4)}" y2="${fmt(cy + max * uy, 4)}">`,
   );
-  for (const [offset, colour] of gradientStops(gradient, targets)) {
+  for (const [offset, colour] of gradientStops(gradient, targets, transform)) {
     defs.push(`      <stop offset="${fmt(offset, 4)}" stop-color="${colour}"/>`);
   }
   defs.push('    </linearGradient>');
@@ -606,7 +611,7 @@ function strokePaint(object, fillIsNone, options) {
   if (stroke && stroke.widthMm !== null && stroke.widthMm !== undefined) {
     if (stroke.widthMm > 0) {
       return {
-        color: stroke.color ? colorToCss(stroke.color, options.inkTargets) : '#000000',
+        color: stroke.color ? colorToCss(stroke.color, options.inkTargets, options.cmykTransform) : '#000000',
         width: stroke.widthMm,
         attrs: strokeAttrs(stroke),
       };
@@ -644,11 +649,18 @@ function strokeAttrs(stroke) {
 /**
  * @param {object} color
  * @param {typeof import('../payload/common.js').INK_TARGETS} [targets] press to render through
+ * @param {Function} [transform] embedded-ICC CMYK → sRGB, when the file carries one
  * @returns {string}
  */
-function colorToCss(color, targets) {
+function colorToCss(color, targets, transform) {
   if (!color) return 'none';
-  if (color.space === 'cmyk') return cmykToCss(color, targets);
+  if (color.space === 'cmyk') {
+    if (transform) {
+      const { r, g, b } = transform(color);
+      return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+    }
+    return cmykToCss(color, targets);
+  }
   if (color.space === 'rgb') {
     return `#${[color.r, color.g, color.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
   }
