@@ -35,11 +35,15 @@ import {
   UNITS_PER_POINT,
   parseColorString,
   cmykToRgb,
+  cmykToCss,
   INK_TARGETS,
+  inkTargetsFor,
   transformProperties,
   matrixDecomposition,
   decodeX7Riff,
   isX7CompressedRiff,
+  xmlAttributes,
+  xmlColorProfile,
 } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -432,11 +436,11 @@ test('geometry: page units are 0.1 µm (10 000 per mm)', () => {
 test('payload: CMYK conversion is calibrated on Corel previews', () => {
   const solid = (c, m, y, k) => cmykToRgb({ space: 'cmyk', c, m, y, k });
   // A solid 100 % patch lands exactly on the colour Corel prints for it.
-  assert.deepEqual(solid(255, 0, 0, 0), { r: 0, g: 160, b: 227 }, 'cyan');
+  assert.deepEqual(solid(255, 0, 0, 0), { r: 0, g: 175, b: 239 }, 'cyan');
   assert.deepEqual(solid(0, 255, 0, 0), { r: 236, g: 38, b: 143 }, 'magenta');
   assert.deepEqual(solid(0, 0, 0, 255), { r: 55, g: 52, b: 53 }, 'black');
   assert.deepEqual(solid(0, 0, 0, 0), { r: 255, g: 255, b: 255 }, 'paper');
-  assert.deepEqual(INK_TARGETS.c, [0, 160, 227]);
+  assert.deepEqual(INK_TARGETS.c, [0, 175, 239]);
 
   // The ramp is not linear: the black → white fountain of `samples/test.cdr`
   // measures 233 / 153 / 75 at 20 / 50 / 80 % ink.
@@ -456,6 +460,61 @@ test('payload: CMYK conversion is calibrated on Corel previews', () => {
   // ...and CMYK mixes stay inside the ink cube.
   const mixed = solid(255, 255, 0, 128);
   assert.ok(mixed.r <= 75 && mixed.g <= 93 && mixed.b <= 136);
+});
+
+test('xml: colour-management attributes are read from a self-closing element', () => {
+  const xml = `<rdf:Description>
+      <cdr:ClipRect rect:bottom="-399917" />
+      <cdrinfo:ColorInfo inClr:CmykProfileName="ISO Coated v2 (ECI)" inClr:ColorMode="1"
+        inClr:GrayscaleProfileName="Dot Gain 15%" inClr:RenderingIntent="1"
+        inClr:RgbProfileName="sRGB IEC61966-2.1" xmlns:inClr="http://x/" />
+    </rdf:Description>`;
+  assert.deepEqual(xmlAttributes(xml, 'ColorInfo'), {
+    CmykProfileName: 'ISO Coated v2 (ECI)',
+    ColorMode: '1',
+    GrayscaleProfileName: 'Dot Gain 15%',
+    RenderingIntent: '1',
+    RgbProfileName: 'sRGB IEC61966-2.1',
+  });
+  assert.equal(xmlAttributes(xml, 'Missing'), null);
+  const profile = xmlColorProfile(xml);
+  assert.deepEqual(profile, {
+    cmyk: 'ISO Coated v2 (ECI)',
+    rgb: 'sRGB IEC61966-2.1',
+    grayscale: 'Dot Gain 15%',
+    mode: 1,
+    intent: 1,
+  });
+  assert.equal(xmlColorProfile('<x/>'), null);
+  // Entities are decoded, so an `&amp;` in a profile name survives.
+  assert.equal(
+    xmlColorProfile('<ColorInfo c:CmykProfileName="A &amp; B"/>').cmyk,
+    'A & B',
+  );
+});
+
+test('payload: the ISO Coated press prints differently from SWOP', () => {
+  // Corel stores the active profile name in `metadata.xml`; the same ink
+  // numbers land on different pixels under the two presses (`re13` vs `re04`).
+  const swop = inkTargetsFor('U.S. Web Coated (SWOP) v2');
+  const iso = inkTargetsFor('ISO Coated v2 (ECI)');
+  assert.equal(swop, INK_TARGETS, 'SWOP is the calibrated default');
+  assert.deepEqual(iso.c, [0, 160, 227]);
+  assert.deepEqual(iso.m, [229, 9, 127]);
+  assert.deepEqual(iso.k, [43, 42, 41]);
+  assert.equal(iso.y, INK_TARGETS.y, 'unmeasured inks fall back to the shared table');
+
+  assert.deepEqual(cmykToRgb({ space: 'cmyk', c: 0, m: 255, y: 0, k: 0 }, iso), { r: 229, g: 9, b: 127 });
+  assert.deepEqual(cmykToRgb({ space: 'cmyk', c: 0, m: 255, y: 0, k: 0 }, swop), { r: 236, g: 38, b: 143 });
+  assert.equal(cmykToCss({ space: 'cmyk', c: 0, m: 0, y: 0, k: 255 }, iso), '#2b2a29');
+
+  // Names are matched case-insensitively and by prefix; unknown presses — and
+  // documents that name none at all — get the calibrated default.
+  assert.equal(inkTargetsFor('iso coated v2 (eci)'), iso);
+  assert.equal(inkTargetsFor('ISO Coated v2'), iso);
+  assert.equal(inkTargetsFor('Japan Color 2001 Coated'), INK_TARGETS);
+  assert.equal(inkTargetsFor(null), INK_TARGETS);
+  assert.equal(inkTargetsFor(undefined), INK_TARGETS);
 });
 
 test('payload: polygon objects are rebuilt from one side plus a rotation', () => {

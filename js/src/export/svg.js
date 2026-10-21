@@ -16,7 +16,7 @@
  * @module export/svg
  */
 
-import { cmykToCss, UNITS_PER_MM } from '../payload/common.js';
+import { cmykToCss, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
 import { bitmapThumbnail } from '../bitmap/bitmaps.js';
 import { encodePng } from '../bitmap/png.js';
 import { base64Encode } from '../bitmap/base64.js';
@@ -35,6 +35,8 @@ import { escapeXml } from '../xml.js';
  * @property {number} [maxBitmapPx] longest edge of an embedded raster in pixels
  *   (default 512: the preview carries the PNG inline, so full resolution would
  *   cost megabytes of base64)
+ * @property {typeof import('../payload/common.js').INK_TARGETS} [inkTargets]
+ *   press to render CMYK through; defaults to the document's own profile
  */
 
 /** @type {Required<Pick<SvgOptions, 'defaultStroke'|'defaultStrokeWidth'|'includeMasterPage'|'origin'|'bitmaps'|'maxBitmapPx'>>} */
@@ -55,7 +57,14 @@ const DEFAULTS = {
  * @returns {string}
  */
 export function documentToSvg(doc, options = {}) {
-  const opts = { ...DEFAULTS, ...options };
+  // CMYK is rendered through the press the document was saved for: Corel
+  // records the profile name in `metadata.xml` and previews with it, so the
+  // same ink numbers land on different pixels under ISO Coated and SWOP.
+  const opts = {
+    ...DEFAULTS,
+    inkTargets: inkTargetsFor(doc.metadata?.colorProfile?.cmyk),
+    ...options,
+  };
   const { width, height } = doc.pageSizeMm();
   const body = [];
   /** @type {string[]} gradient definitions, gathered while rendering */
@@ -159,10 +168,10 @@ function renderObject(object, options, out, defs, rasters) {
   const id = ` data-id="${object.id}"`;
 
   const geometry = object.geometry;
-  const flatFill = object.fill ? colorToCss(object.fill) : 'none';
+  const flatFill = object.fill ? colorToCss(object.fill, options.inkTargets) : 'none';
   if (geometry?.type === 'path' && geometry.commands?.length) {
     const d = pathData(geometry.commands, geometry.closed);
-    const fill = gradientFill(object, defs, pathBox(geometry)) ?? flatFill;
+    const fill = gradientFill(object, defs, pathBox(geometry), options.inkTargets) ?? flatFill;
     out.push(
       `        <path${id} d="${d}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -174,7 +183,7 @@ function renderObject(object, options, out, defs, rasters) {
     const h = geometry.localHeight ?? geometry.height;
     const rx = geometry.cornerRadius ? geometry.cornerRadius * Math.min(w, h) * 0.5 : 0;
     const fill =
-      gradientFill(object, defs, { x: 0, y: -h, width: w, height: h }) ?? flatFill;
+      gradientFill(object, defs, { x: 0, y: -h, width: w, height: h }, options.inkTargets) ?? flatFill;
     out.push(
       `        <rect${id} x="0" y="${fmt(-h, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -186,7 +195,7 @@ function renderObject(object, options, out, defs, rasters) {
     const rx = geometry.localRx ?? geometry.rx;
     const ry = geometry.localRy ?? geometry.ry;
     const fill =
-      gradientFill(object, defs, { x: 0, y: -2 * ry, width: 2 * rx, height: 2 * ry }) ?? flatFill;
+      gradientFill(object, defs, { x: 0, y: -2 * ry, width: 2 * rx, height: 2 * ry }, options.inkTargets) ?? flatFill;
     out.push(
       `        <ellipse${id} cx="${fmt(rx, 4)}" cy="${fmt(-ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -196,12 +205,17 @@ function renderObject(object, options, out, defs, rasters) {
     // No decodable geometry: the object is shown as its bounding box, so the
     // gradient axis is computed in page coordinates.
     const fill =
-      gradientFill(object, defs, {
-        x: object.bbox.x,
-        y: object.bbox.y,
-        width: object.bbox.width,
-        height: object.bbox.height,
-      }) ?? flatFill;
+      gradientFill(
+        object,
+        defs,
+        {
+          x: object.bbox.x,
+          y: object.bbox.y,
+          width: object.bbox.width,
+          height: object.bbox.height,
+        },
+        options.inkTargets,
+      ) ?? flatFill;
     out.push(
       `        <rect${id} x="${fmt(object.bbox.x, 4)}" y="${fmt(object.bbox.y, 4)}" width="${fmt(object.bbox.width, 4)}" height="${fmt(object.bbox.height, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"/>`,
     );
@@ -215,7 +229,7 @@ function renderObject(object, options, out, defs, rasters) {
  */
 function renderText(object, options, out) {
   const text = object.text;
-  const fill = object.fill ? colorToCss(object.fill) : '#000000';
+  const fill = object.fill ? colorToCss(object.fill, options.inkTargets) : '#000000';
   const sizeMm = text.fontSizePt ? (text.fontSizePt * 25.4) / 72 : (12 * 25.4) / 72;
   const family = text.fontFamily ?? 'Arial';
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
@@ -379,16 +393,17 @@ function pathBox(geometry) {
  * 255, and two stops are emitted when the ends are plain RGB.
  *
  * @param {{from: any, to: any}} gradient
+ * @param {typeof import('../payload/common.js').INK_TARGETS} targets press to render through
  * @returns {[number, string][]}
  */
-function gradientStops(gradient) {
+function gradientStops(gradient, targets) {
   const from = gradient.from;
   const to = gradient.to;
   if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
   if (from.space !== 'cmyk' || to.space !== 'cmyk') {
     return [
-      [0, colorToCss(from)],
-      [1, colorToCss(to)],
+      [0, colorToCss(from, targets)],
+      [1, colorToCss(to, targets)],
     ];
   }
   /** @type {[number, string][]} */
@@ -398,13 +413,16 @@ function gradientStops(gradient) {
     const t = i / count;
     stops.push([
       t,
-      cmykToCss({
-        space: 'cmyk',
-        c: from.c + (to.c - from.c) * t,
-        m: from.m + (to.m - from.m) * t,
-        y: from.y + (to.y - from.y) * t,
-        k: from.k + (to.k - from.k) * t,
-      }),
+      cmykToCss(
+        {
+          space: 'cmyk',
+          c: from.c + (to.c - from.c) * t,
+          m: from.m + (to.m - from.m) * t,
+          y: from.y + (to.y - from.y) * t,
+          k: from.k + (to.k - from.k) * t,
+        },
+        targets,
+      ),
     ]);
   }
   return stops;
@@ -414,24 +432,37 @@ function gradientStops(gradient) {
  * Emit a `<linearGradient>` for an object's fountain fill and return the
  * `url(#…)` reference, or `null` when the object has no gradient.
  *
- * Corel stores the fill angle in degrees counter-clockwise from +X in page
- * space (verified against `samples/test.cdr` and its rendered preview), and the
- * gradient runs from `primaryColor` to `secondaryColor`. The SVG gradient line
- * is the projection of the local box onto that direction, so the object matrix
- * (rotation, scale) carries it along unchanged.
+ * Corel stores the fill angle in degrees counter-clockwise from +X **in the
+ * object's normalised box space**, i.e. the rotation is applied before the box
+ * is scaled to its millimetre size. Because a box of `W × H` scales the axes
+ * unevenly, a stored angle `a` reaches the page as
+ * `atan2(sin a · W, cos a · H)`; the direction below is derived that way.
+ * (Fitting the preview of `samples/test.cdr`, whose rects are 85.35 × 59.14 mm,
+ * gives 117.0° on Corel's side against 126.4° for the raw angle — exactly the
+ * 1.44 aspect factor.)
+ *
+ * The gradient runs from `primaryColor` to `secondaryColor`, and the SVG
+ * gradient line is the projection of the local box onto that direction, so the
+ * object matrix (rotation, scale) carries it along unchanged.
  *
  * @param {import('../model/document.js').CdrObject} object
  * @param {string[]} defs
  * @param {{x: number, y: number, width: number, height: number}|null} box local mm
+ * @param {typeof import('../payload/common.js').INK_TARGETS} targets press to render through
  * @returns {string|null}
  */
-function gradientFill(object, defs, box) {
+function gradientFill(object, defs, box, targets) {
   const gradient = object.fillGradient;
   if (!gradient || !box || box.width <= 0 || box.height <= 0) return null;
   const angle = (gradient.angle * Math.PI) / 180;
-  const dx = Math.cos(angle);
-  const dy = Math.sin(angle);
+  // Rotate in normalised box space: the axis scale below is what turns the
+  // stored angle into the angle that reaches the page.
+  const dx = Math.cos(angle) * box.height;
+  const dy = Math.sin(angle) * box.width;
   if (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12) return null;
+  const scale = Math.hypot(dx, dy);
+  const ux = dx / scale;
+  const uy = dy / scale;
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
   const corners = [
@@ -440,17 +471,17 @@ function gradientFill(object, defs, box) {
     [box.x, box.y + box.height],
     [box.x + box.width, box.y + box.height],
   ];
-  const projections = corners.map(([x, y]) => (x - cx) * dx + (y - cy) * dy);
+  const projections = corners.map(([x, y]) => (x - cx) * ux + (y - cy) * uy);
   const min = Math.min(...projections);
   const max = Math.max(...projections);
   if (!(max - min > 1e-9)) return null;
   const id = `grad-${object.id}`;
   defs.push(
     `    <linearGradient id="${escapeXml(id)}" gradientUnits="userSpaceOnUse" ` +
-      `x1="${fmt(cx + min * dx, 4)}" y1="${fmt(cy + min * dy, 4)}" ` +
-      `x2="${fmt(cx + max * dx, 4)}" y2="${fmt(cy + max * dy, 4)}">`,
+      `x1="${fmt(cx + min * ux, 4)}" y1="${fmt(cy + min * uy, 4)}" ` +
+      `x2="${fmt(cx + max * ux, 4)}" y2="${fmt(cy + max * uy, 4)}">`,
   );
-  for (const [offset, colour] of gradientStops(gradient)) {
+  for (const [offset, colour] of gradientStops(gradient, targets)) {
     defs.push(`      <stop offset="${fmt(offset, 4)}" stop-color="${colour}"/>`);
   }
   defs.push('    </linearGradient>');
@@ -468,7 +499,7 @@ function strokePaint(object, fillIsNone, options) {
   if (stroke && stroke.widthMm !== null && stroke.widthMm !== undefined) {
     if (stroke.widthMm > 0) {
       return {
-        color: stroke.color ? colorToCss(stroke.color) : '#000000',
+        color: stroke.color ? colorToCss(stroke.color, options.inkTargets) : '#000000',
         width: stroke.widthMm,
         attrs: strokeAttrs(stroke),
       };
@@ -505,11 +536,12 @@ function strokeAttrs(stroke) {
 
 /**
  * @param {object} color
+ * @param {typeof import('../payload/common.js').INK_TARGETS} [targets] press to render through
  * @returns {string}
  */
-function colorToCss(color) {
+function colorToCss(color, targets) {
   if (!color) return 'none';
-  if (color.space === 'cmyk') return cmykToCss(color);
+  if (color.space === 'cmyk') return cmykToCss(color, targets);
   if (color.space === 'rgb') {
     return `#${[color.r, color.g, color.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
   }

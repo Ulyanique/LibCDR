@@ -36,6 +36,7 @@ const read = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
  * @returns {Uint8Array}
  */
 function buildRiff(children) {
+  /** @type {Uint8Array[]} */
   const parts = [Uint8Array.from('RIFF', (c) => c.charCodeAt(0)), new Uint8Array(4), Uint8Array.from('CDRT', (c) => c.charCodeAt(0))];
   let total = 4;
   for (const [id, payload] of children) {

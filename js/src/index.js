@@ -107,6 +107,8 @@ export {
   xmlTexts,
   xmlNumber,
   xmlFields,
+  xmlAttributes,
+  xmlColorProfile,
   parseMetadata,
   pageSizeMm,
 } from './xml.js';
@@ -145,6 +147,7 @@ export {
   cmykToRgb,
   cmykToCss,
   INK_TARGETS,
+  inkTargetsFor,
   parseColorString,
   extractUtf16Strings,
   extractUtf16StringsAnyParity,

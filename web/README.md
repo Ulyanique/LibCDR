@@ -156,7 +156,7 @@ web/
 ## Проверки
 
 ```bash
-cd js && npm test              # 400 тестов, включая js/test/web.test.js
+cd js && npm test              # 404 теста, включая js/test/web.test.js
 cd js && ./node_modules/.bin/tsc -p ../web/jsconfig.json   # 0 ошибок
 ```
 

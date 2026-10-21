@@ -811,18 +811,32 @@ Verified by rendering the corpus and comparing against Corel's own
 
 ### 11.1 CMYK → sRGB, calibrated on the previews
 
-The corpus carries no ICC profile, so Corel's `previews/page1.png` thumbnails
-are the only ground truth for the press conversion. Measured patches:
+The corpus carries no ICC profile body, so Corel's `previews/page1.png`
+thumbnails are the only ground truth for the press conversion. They also show
+that the conversion is **not one table**: every document names a press in
+`color/color.xml` (`inClr:CmykProfileName`), and two of them print the same
+100 % magenta almost 30 levels apart — `re04` (SWOP) as `236,38,143`, `re13`
+(ISO Coated) as `229,9,127`.
 
-| patch | preview sRGB | sample |
-|-------|--------------|--------|
-| cyan 100 % | `0,160,227` | `re03_rect_fill_c100.cdr` |
-| magenta 100 % | `236,38,143` | `re04_rect_fill_m100.cdr` |
-| yellow 100 % | `255,242,0` | CorelDRAW's CMYK yellow |
-| cyan + yellow | `0,168,89` | plate of `test.cdr` |
-| magenta + yellow | `237,50,55` | plate of `test.cdr` |
-| black 100 % | `55,52,53` | `re05_ellipse.cdr` |
-| black 50 % | `154,153,153` | black → white tile of `test.cdr` |
+`parseMetadata()` therefore exposes `metadata.colorProfile` (`cmyk`, `rgb`,
+`grayscale`, `mode`, `intent`) and the ink tables are chosen per document
+(`inkTargetsFor(profile.cmyk)`), falling back to the overall default for files
+that name no press (X7/X8):
+
+| ink | ISO Coated v2 (ECI) | U.S. Web Coated (SWOP) v2 | sample |
+|-----|---------------------|---------------------------|--------|
+| cyan 100 % | `0,160,227` | `0,175,239` | `re03` (ISO), corel yellow model |
+| magenta 100 % | `229,9,127` | `236,38,143` | `re13`/`re24` (ISO), `re04` (SWOP) |
+| yellow 100 % | `255,242,0` | `255,242,0` | CorelDRAW's CMYK yellow |
+| black 100 % | `43,42,41` | `55,52,53` | `re05_ellipse.cdr` (SWOP) |
+| cyan + yellow | — | `0,168,89` | plate of `test.cdr` |
+| magenta + yellow | — | `237,50,55` | plate of `test.cdr` |
+| cyan + magenta | — | `75,93,136` | plate of `test.cdr` |
+
+39 of the 51 files are SWOP and 10 ISO Coated; 2 name no press at all (the X7
+and X8 samples, which predate the block) and keep the default. The same block
+also names the RGB profile (`sRGB IEC61966-2.1` everywhere) and the grayscale
+ramp (`Dot Gain 15 %` for ISO, `20 %` for SWOP).
 
 Two consequences:
 
@@ -832,14 +846,21 @@ Two consequences:
   curve).
 * **Overprint mixes, it does not subtract.** Cyan over yellow prints as a green
   `0,168,89`, while the textbook `255(1-c)(1-k)` model gives `0,255,255` for
-  cyan and `0,0,115` for the pair. `cmykToRgb()` therefore blends the eight ink
-  combinations (white, C, M, Y, CM, CY, MY, CMY) trilinearly and applies black
-  last as a darkening towards `55,52,53`.
+  cyan and `0,0,115` for the pair. `cmykToRgb(color, targets)` therefore blends
+  the eight ink combinations (white, C, M, Y, CM, CY, MY, CMY) trilinearly and
+  applies black last as a darkening towards the press's black.
 
-`CM` and `CMY` are not measured directly; they were fitted to 4 320 sampled
-pixels of the radial plate in `test.cdr`, and the whole table reproduces that
-plate to ≈6 levels of 255. Re-measuring is easy: compare `previews/page1.png`
-with `doc.toSVG()` for any sample.
+The `CM`/`CY`/`MY` corners of SWOP are measured from the three solid patches of
+`test.cdr`'s plate, and they reproduce that plate to 3.8 % of its pixels
+(±24 levels) — see the note below for why they are not fitted further. Without
+`targets`, `cmykToRgb` uses SWOP, the profile 39 of 51 documents use.
+
+> **Why the corners are measurements, not a fit.** Refitting `CM`/`CY`/`MY` to
+> the plate takes the residual from 3.8 % down to 0.5 %, but it breaks the
+> inverse: `rgbToCmyk255()` searches the same model, and a fitted corner turns
+> pure red into a three-ink recipe (see `docs/JS-LIBRARY.md`, "Colours").
+> Solid measurements keep `#ff0000` → `M 100 Y 100`, which is what Corel
+> writes.
 
 ### 11.2 Fidelity across the corpus — measured
 
@@ -850,14 +871,14 @@ channels are within 24/255. 51 documents:
 
 | match | files | what is left |
 |-------|-------|--------------|
-| 100.00 % | 23 | nothing — pixel-identical |
+| 100.00 % | 25 | nothing — pixel-identical |
 | 99.5 … 100 % | 18 | anti-aliasing of sub-pixel strokes, text hinting |
-| 99 … 99.5 % | 5 | hairlines: Corel snaps a 0.076 mm outline to one preview pixel, a resolution-independent SVG keeps it sub-pixel |
-| 98 … 99 % | 2 | same, for `re22`'s and `re18`'s 0.216 pt outline |
-| 97 … 98 % | 1 | `test.cdr`: the embedded CMYK photograph, rendered through a profile we do not have |
-| < 97 % | 2 | `re13`/`re24`: the machine that made the thumbnail used another CMYK profile (magenta `229,9,127` instead of `236,38,143`) |
+| 99 … 99.5 % | 7 | hairlines: Corel snaps a 0.076 mm outline to one preview pixel, a resolution-independent SVG keeps it sub-pixel (`re22`/`re18` add a 0.216 pt outline) |
+| 97 … 99 % | 1 | `test.cdr` (97.66 %): the embedded CMYK photograph and a bitmap, rendered through a profile we do not have |
 
-Mean 99.59 %, minimum 95.61 %. The X7 sample (`CDRF`, CoreVersion 1500) and its
+Mean 99.78 %, minimum 97.66 %. Reading `inClr:CmykProfileName` is what closed
+the last gap: `re13`/`re24` used to sit at 95.6 % because they were printed
+through SWOP's magenta. The X7 sample (`CDRF`, CoreVersion 1500) and its
 X8 sibling (`CDRG`, 1600) both land at 99.75 % after the style tables are read —
 before §2.4/§2.5 they rendered as an empty page.
 

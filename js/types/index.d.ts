@@ -388,6 +388,20 @@ export declare function payloadOf(
 // XML sidecars
 // ──────────────────────────────────────────────────────────────────────────────
 
+/** Active colour-management settings, as named in `metadata.xml`. */
+export interface CdrColorProfile {
+  /** `inClr:CmykProfileName`, e.g. `ISO Coated v2 (ECI)` */
+  cmyk: string | null;
+  /** `inClr:RgbProfileName` */
+  rgb: string | null;
+  /** `inClr:GrayscaleProfileName`, e.g. `Dot Gain 20%` */
+  grayscale: string | null;
+  /** `inClr:ColorMode` (1 = CMYK document) */
+  mode: number | null;
+  /** `inClr:RenderingIntent` */
+  intent: number | null;
+}
+
 export interface CdrMetadata {
   coreVersion: number | null;
   appVersion: string | null;
@@ -399,6 +413,7 @@ export interface CdrMetadata {
   revision: string | null;
   pageWidth: number | null;
   pageHeight: number | null;
+  colorProfile: CdrColorProfile | null;
   fields: Record<string, string>;
   raw: string;
 }
@@ -409,6 +424,9 @@ export declare function xmlText(xml: string, path: string): string | null;
 export declare function xmlTexts(xml: string, path: string): string[];
 export declare function xmlNumber(xml: string, path: string): number | null;
 export declare function xmlFields(xml: string): Record<string, string>;
+/** Attributes of the first element with this local name (self-closing included). */
+export declare function xmlAttributes(xml: string, localName: string): Record<string, string> | null;
+export declare function xmlColorProfile(xml: string): CdrColorProfile | null;
 export declare function parseMetadata(xml: string): CdrMetadata;
 export declare function pageSizeMm(metadata: CdrMetadata): { width: number; height: number } | null;
 
@@ -440,10 +458,11 @@ export declare function mmToUnits(mm: number): number;
 export declare function unitsToPt(units: number): number;
 export declare function ptToUnits(pt: number): number;
 export declare function cmyk(c: number, m: number, y: number, k: number): CmykColor;
-export declare function cmykToRgb(color: CmykColor): RgbColor;
-export declare function cmykToCss(color: CmykColor): string;
-/** sRGB each 100 % ink prints as, measured on Corel's previews. */
-export declare const INK_TARGETS: Readonly<{
+export declare function cmykToRgb(color: CmykColor, targets?: InkTargets): RgbColor;
+export declare function cmykToCss(color: CmykColor, targets?: InkTargets): string;
+
+/** sRGB each 100 % ink mix prints as, measured on Corel's previews. */
+export interface InkTargets {
   cmy: readonly [number, number, number];
   my: readonly [number, number, number];
   cy: readonly [number, number, number];
@@ -453,7 +472,16 @@ export declare const INK_TARGETS: Readonly<{
   y: readonly [number, number, number];
   k: readonly [number, number, number];
   white: readonly [number, number, number];
-}>;
+}
+
+/** The calibrated default press: U.S. Web Coated (SWOP) v2. */
+export declare const INK_TARGETS: Readonly<InkTargets>;
+
+/**
+ * Ink patches for the CMYK profile a document names
+ * (`inClr:CmykProfileName` in `metadata.xml`).
+ */
+export declare function inkTargetsFor(profileName: string | null | undefined): Readonly<InkTargets>;
 export declare function parseColorString(text: string): CmykColor | RgbColor | null;
 export declare function extractUtf16Strings(bytes: Uint8Array, minLength?: number): string[];
 export declare function extractAsciiRuns(bytes: Uint8Array, minLength?: number): string[];

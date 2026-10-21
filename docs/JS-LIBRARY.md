@@ -109,6 +109,10 @@ doc.toJSON();               // full document graph (pages → layers → objects
 objectTree(doc);            // compact ASCII tree (CLI `objects`)
 doc.archive.info();         // ZIP entries, layout, dataFileList, warnings
 doc.archive.riff().tree();  // RIFF skeleton
+
+doc.metadata.colorProfile;
+// { cmyk: 'U.S. Web Coated (SWOP) v2', rgb: 'sRGB IEC61966-2.1',
+//   grayscale: 'Dot Gain 20%', mode: 1, intent: 1 }   — or null for X7/X8
 ```
 
 ### 4.3 Objects
@@ -165,6 +169,32 @@ for (const bitmap of doc.bitmaps()) {
 bottom-up rows; `bitmapToPpm()` writes the same pixels as a binary PPM. The PNG
 encoder uses stored DEFLATE blocks, so it needs no compressor and no
 dependencies — files are larger than usual but pixel-exact.
+
+### 4.5.1 Colours
+
+CMYK is rendered through a measured press model, not through `255(1-c)(1-k)`,
+and the model is chosen per document by the press named in
+`color/color.xml`:
+
+```js
+import { cmykToCss, cmykToRgb, inkTargetsFor } from '@libcdr/cdr';
+
+const doc = CdrDocument.open(readFileSync('drawing.cdr'));
+const targets = inkTargetsFor(doc.metadata.colorProfile?.cmyk); // cached, frozen
+
+cmykToCss({ c: 255, m: 0, y: 0, k: 0 }, targets);   // '#00afef'  (SWOP cyan)
+cmykToCss({ c: 255, m: 0, y: 0, k: 0 });            // same — SWOP is the default
+cmykToCss({ c: 255, m: 0, y: 0, k: 0 },
+          inkTargetsFor('ISO Coated v2 (ECI)'));    // '#00a0e3'
+```
+
+`inkTargetsFor(name)` accepts the profile string or `null`/`undefined`
+(→ SWOP v2) and always returns the same frozen object per profile, so the
+tables can be compared by identity. `doc.toSVG()` picks the document's own
+profile automatically; pass `inkTargets` to override. Eight ink corners are
+tabulated — white, C, M, Y, K and the overprints CM, CY, MY, CMY — because ink
+on paper mixes rather than subtracts. `docs/CDR-FORMAT-SPEC.md` §11.1 has the
+measurements and why the overprint corners are measured rather than fitted.
 
 ### 4.6 Exports
 
@@ -266,7 +296,7 @@ Conventions:
 
 ```bash
 cd js
-npm test              # 400 tests, ~21 s
+npm test              # 404 tests, ~22 s
 npm run test:corpus   # corpus layer only
 npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 ```
@@ -275,8 +305,8 @@ npm run typecheck     # tsc --checkJs over src/, bin/ and test/
 |-------|-------|----------------|
 | `test/zip.test.js` | 208 | CRC-32/adler32 vectors, `inflateRaw` vs `node:zlib` across sample payloads, stored+deflate editing, byte-identical re-serialization |
 | `test/riff.test.js` | 13 | chunk grammar, pad bytes, truncated containers, tolerant walk of the stored X7 container, `parseIndexed` (size table), X7 tree reconstruction, descriptor resolution for every leaf of `test.cdr` |
-| `test/format.test.js` | 25 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
-| `test/model.test.js` | 14 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
+| `test/format.test.js` | 27 | every payload decoder against corpus facts (bbox, trfd, outl widths, fills, flags, X7 inflation), the calibrated CMYK conversion shows in §11.1, polygon reconstruction |
+| `test/model.test.js` | 16 | pages/layers/objects, master page, names, fills, text, geometry-vs-bbox consistency over the whole corpus, SVG, JSON, X7 lowering and its style-table resolution |
 | `test/edits.test.js` | 11 | differential pairs (`re02`→`re11`/`re12`/`re23`, `re13`→`re24`), fill/outline edits, in-place constraints |
 | `test/svg.test.js` | 14 | envelope, coordinate flip, primitives, rotation, text, multi-page, options, fountain fills as `<linearGradient>`, bitmap objects as `<image>`, paint order by `usdn` |
 | `test/bitmap.test.js` | 15 | `Bitmaps.dat` records, stride padding, BGR order, checker orientation, multi-record/32-bpp walks, CMYK vs BGRA detection, thumbnails, base64, PNG/PPM round-trip, stored DEFLATE, BMP thumbnails |
@@ -307,9 +337,10 @@ Rendering was validated separately by rasterising the SVG with `sharp` and
 comparing with `previews/page1.png` measurements (a 50 × 30 mm rectangle at
 x 18.56 mm, a 40 mm circle centred, a 100 × 100 mm rounded square), and then for
 the whole corpus: every page is compared with Corel's own thumbnail at the
-thumbnail's size and the match is reported in percent (mean 99.59 %, 23 files
-pixel-identical — the table is in `docs/CDR-FORMAT-SPEC.md` §11.2). The same
-comparison is what the web app shows under the preview (`web/fidelity.js`).
+thumbnail's size and the match is reported in percent (mean 99.78 %, 25 files
+pixel-identical, nothing below 97.66 % — the table is in
+`docs/CDR-FORMAT-SPEC.md` §11.2). The same comparison is what the web app shows
+under the preview (`web/fidelity.js`).
 
 ---
 

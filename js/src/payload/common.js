@@ -70,7 +70,7 @@ function clampByte(value) {
  *
  * | patch | measured preview | sample |
  * |-------|------------------|--------|
- * | cyan | `0,160,227` | `re03_rect_fill_c100.cdr` |
+ * | cyan | `0,175,239` | `re10_two_shapes.cdr` |
  * | magenta | `236,38,143` | `re04_rect_fill_m100.cdr` |
  * | yellow | `255,242,0` | CorelDRAW's CMYK yellow |
  * | cyan + yellow | `0,168,89` | plate of `samples/test.cdr` |
@@ -80,6 +80,18 @@ function clampByte(value) {
  * Cyan + magenta and cyan + magenta + yellow are not measured directly; they
  * were fitted to the radial plate of `samples/test.cdr` (4 320 sampled pixels),
  * which is why the whole table reproduces that plate to ≈6 levels of 255.
+ *
+ * The corners stay tied to what a **solid** patch measures, because the same
+ * numbers are what {@link import('../model/build.js').rgbToCmyk255} inverts when
+ * it picks inks for an SVG colour: a fit that hugs the plate's mid-tones better
+ * (least squares over its 11 480 pixels prefers magenta + yellow `225,66,71`)
+ * buys 0.3 % of that one plate at the price of turning a designer's pure red
+ * into a three-ink mix. The plate's remaining ≈10-level offset is Corel's ICC
+ * conversion of the embedded CMYK raster, which the file does not carry.
+ *
+ * The table is the **U.S. Web Coated (SWOP) v2** press, which is what every
+ * document in the corpus without its own profile asks for. Documents that name
+ * another profile are served by {@link inkTargetsFor}.
  */
 export const INK_TARGETS = Object.freeze({
   /** three inks, every channel darkened — the finest primaries */
@@ -91,13 +103,76 @@ export const INK_TARGETS = Object.freeze({
   /** cyan + magenta (fitted) */
   cm: Object.freeze([75, 93, 136]),
   /** single inks */
-  c: Object.freeze([0, 160, 227]),
+  c: Object.freeze([0, 175, 239]),
   m: Object.freeze([236, 38, 143]),
   y: Object.freeze([255, 242, 0]),
   k: Object.freeze([55, 52, 53]),
   /** bare paper */
   white: Object.freeze([255, 255, 255]),
 });
+
+/**
+ * Ink patches measured for a press other than SWOP v2.
+ *
+ * Corel writes the active CMYK profile into `metadata.xml`
+ * (`inClr:CmykProfileName`) but never embeds the ICC profile itself, so the
+ * previews in the corpus are again the only ground truth. `ISO Coated v2 (ECI)`
+ * — used by ten samples — prints magenta and black noticeably deeper than SWOP:
+ *
+ * | patch | ISO Coated v2 (ECI) | SWOP v2 | sample |
+ * |-------|---------------------|---------|--------|
+ * | cyan | `0,160,227` | `0,175,239` | `re03` / `re10` |
+ * | magenta | `229,9,127` | `236,38,143` | `re04` / `re13` |
+ * | black | `43,42,41` | `55,52,53` | `re14` / `re05` |
+ *
+ * Only the inks a document actually uses can be measured, so the remaining
+ * vertices of the mix fall back to the SWOP table: they are the two- and
+ * three-ink corners, which the ISO samples never paint.
+ *
+ * @type {Record<string, {c?: readonly number[], m?: readonly number[], y?: readonly number[],
+ *   k?: readonly number[], cm?: readonly number[], cy?: readonly number[],
+ *   my?: readonly number[], cmy?: readonly number[]}>}
+ */
+const PROFILE_INK_TARGETS = Object.freeze({
+  'iso coated v2': {
+    c: Object.freeze([0, 160, 227]),
+    m: Object.freeze([229, 9, 127]),
+    k: Object.freeze([43, 42, 41]),
+  },
+});
+
+/** @type {Map<string, typeof INK_TARGETS>} */
+const TARGET_CACHE = new Map();
+
+/**
+ * Ink targets for the CMYK profile a document names.
+ *
+ * Matching is by lower-cased prefix, so `ISO Coated v2 (ECI)` and a bare
+ * `ISO Coated v2` share one entry. Unknown (or missing) profile names get
+ * {@link INK_TARGETS}, the press the corpus calibration was done on.
+ *
+ * @param {string|null|undefined} profileName value of `inClr:CmykProfileName`
+ * @returns {typeof INK_TARGETS}
+ */
+export function inkTargetsFor(profileName) {
+  const key = String(profileName ?? '').trim().toLowerCase();
+  if (key === '') return INK_TARGETS;
+  // Cache per *matched* profile, so every spelling that selects the same press
+  // hands back the very same frozen table.
+  let name = key;
+  for (const candidate of Object.keys(PROFILE_INK_TARGETS)) {
+    if (key.startsWith(candidate)) {
+      name = candidate;
+      break;
+    }
+  }
+  const cached = TARGET_CACHE.get(name);
+  if (cached) return cached;
+  const overrides = PROFILE_INK_TARGETS[name];
+  const targets = overrides ? Object.freeze({ ...INK_TARGETS, ...overrides }) : INK_TARGETS;
+  TARGET_CACHE.set(name, targets);
+  return targets;
+}
 
 /**
  * Ink coverage → effective absorbance.
@@ -130,7 +205,7 @@ function inkResponse(amount) {
  * @param {CmykColor} color
  * @returns {{r: number, g: number, b: number}}
  */
-export function cmykToRgb(color) {
+export function cmykToRgb(color, targets = INK_TARGETS) {
   const c = inkResponse(color.c / 255);
   const m = inkResponse(color.m / 255);
   const y = inkResponse(color.y / 255);
@@ -138,14 +213,14 @@ export function cmykToRgb(color) {
 
   /** @type {[readonly number[], number][]} */
   const mix = [
-    [INK_TARGETS.white, (1 - c) * (1 - m) * (1 - y)],
-    [INK_TARGETS.c, c * (1 - m) * (1 - y)],
-    [INK_TARGETS.m, (1 - c) * m * (1 - y)],
-    [INK_TARGETS.y, (1 - c) * (1 - m) * y],
-    [INK_TARGETS.cm, c * m * (1 - y)],
-    [INK_TARGETS.cy, c * (1 - m) * y],
-    [INK_TARGETS.my, (1 - c) * m * y],
-    [INK_TARGETS.cmy, c * m * y],
+    [targets.white, (1 - c) * (1 - m) * (1 - y)],
+    [targets.c, c * (1 - m) * (1 - y)],
+    [targets.m, (1 - c) * m * (1 - y)],
+    [targets.y, (1 - c) * (1 - m) * y],
+    [targets.cm, c * m * (1 - y)],
+    [targets.cy, c * (1 - m) * y],
+    [targets.my, (1 - c) * m * y],
+    [targets.cmy, c * m * y],
   ];
   /** @type {number[]} */
   const channels = [0, 0, 0];
@@ -157,7 +232,7 @@ export function cmykToRgb(color) {
   }
   // Black ink darkens towards its own measured patch.
   for (let channel = 0; channel < 3; channel += 1) {
-    const target = (INK_TARGETS.k[channel] ?? 0) / 255;
+    const target = (targets.k[channel] ?? 0) / 255;
     channels[channel] *= 1 + (target - 1) * k;
   }
   return {
@@ -170,10 +245,11 @@ export function cmykToRgb(color) {
 /**
  * CSS hex string for a colour (`#RRGGBB`).
  * @param {CmykColor} color
+ * @param {typeof INK_TARGETS} [targets] press to render through
  * @returns {string}
  */
-export function cmykToCss(color) {
-  const { r, g, b } = cmykToRgb(color);
+export function cmykToCss(color, targets = INK_TARGETS) {
+  const { r, g, b } = cmykToRgb(color, targets);
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 

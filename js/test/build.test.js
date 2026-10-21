@@ -146,7 +146,7 @@ test('build: rgbToCmyk255 matches the corpus colour model', () => {
 
 test('build: rgbToCmyk255 inverts the press model, not just the device formula', () => {
   // In-gamut colours come back within a couple of levels of the request...
-  for (const rgb of [[0, 160, 227], [236, 38, 143], [255, 242, 0], [20, 160, 90], [200, 120, 30]]) {
+  for (const rgb of [[0, 175, 239], [236, 38, 143], [255, 242, 0], [20, 160, 90], [200, 120, 30]]) {
     const cmyk = rgbToCmyk255(rgb);
     assert.ok(channelError(cmyk, rgb) <= 4, `${rgb} → ${cmyk}`);
   }

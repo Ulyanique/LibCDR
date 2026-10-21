@@ -204,8 +204,10 @@ test('svg: objects are painted bottom-up by usdn', () => {
     ['cyan', 'magenta'],
     'children arrive top-first',
   );
+  // `re13` is saved for ISO Coated v2, so its magenta prints `#e5097f` rather
+  // than the SWOP `#ec268f` (see `inkTargetsFor`).
   const svg = doc.toSVG();
-  const magentaAt = svg.indexOf('fill="#ec268f"');
+  const magentaAt = svg.indexOf('fill="#e5097f"');
   const cyanAt = svg.indexOf('fill="#00a0e3"');
   assert.ok(magentaAt > 0 && cyanAt > 0);
   assert.ok(magentaAt < cyanAt, 'the square is painted before the circle');

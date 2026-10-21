@@ -105,6 +105,74 @@ export function xmlNumber(xml, localName) {
 }
 
 /**
+ * Attributes of the first element whose local name matches, keyed by local name.
+ *
+ * Self-closing elements (`<cdrinfo:ColorInfo inClr:… />`) carry no text, so they
+ * are invisible to {@link xmlFields}; this reads them directly.
+ *
+ * @param {string} xml
+ * @param {string} localName
+ * @returns {Record<string, string>|null}
+ */
+export function xmlAttributes(xml, localName) {
+  const tag = new RegExp(`<([A-Za-z_][\\w.-]*:)?${localName}\\b([^>]*)\\/?>`).exec(xml);
+  if (!tag) return null;
+  /** @type {Record<string, string>} */
+  const out = {};
+  const re = /([A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"/g;
+  for (const match of tag[2].matchAll(re)) {
+    // Namespace *declarations* (`xmlns`, `xmlns:inClr`) are plumbing, not data.
+    if (match[1] === 'xmlns:' || match[2] === 'xmlns') continue;
+    out[match[2]] = decodeEntities(match[3]);
+  }
+  return out;
+}
+
+/**
+ * Colour-management settings the document was saved with.
+ *
+ * Corel records the active profiles in a single self-closing `ColorInfo`
+ * element, e.g.
+ *
+ * ```xml
+ * <cdrinfo:ColorInfo inClr:CmykProfileName="ISO Coated v2 (ECI)"
+ *   inClr:ColorMode="1" inClr:GrayscaleProfileName="Dot Gain 15%"
+ *   inClr:RenderingIntent="1" inClr:RgbProfileName="sRGB IEC61966-2.1" />
+ * ```
+ *
+ * The ICC profiles themselves are **not** embedded, so the names are all the
+ * file carries; {@link import('./payload/common.js').inkTargetsFor} maps the
+ * CMYK one onto measured ink patches.
+ *
+ * @typedef {object} DocumentColorProfile
+ * @property {string|null} cmyk `inClr:CmykProfileName`
+ * @property {string|null} rgb `inClr:RgbProfileName`
+ * @property {string|null} grayscale `inClr:GrayscaleProfileName`
+ * @property {number|null} mode `inClr:ColorMode` (1 = CMYK document)
+ * @property {number|null} intent `inClr:RenderingIntent`
+ */
+
+/**
+ * @param {string} xml
+ * @returns {DocumentColorProfile|null}
+ */
+export function xmlColorProfile(xml) {
+  const attrs = xmlAttributes(xml, 'ColorInfo');
+  if (!attrs) return null;
+  const number = (name) => {
+    const value = Number(attrs[name]);
+    return Number.isFinite(value) ? value : null;
+  };
+  return {
+    cmyk: attrs.CmykProfileName ?? null,
+    rgb: attrs.RgbProfileName ?? null,
+    grayscale: attrs.GrayscaleProfileName ?? null,
+    mode: number('ColorMode'),
+    intent: number('RenderingIntent'),
+  };
+}
+
+/**
  * Read all simple leaf elements (`<name>text</name>`) as a flat map keyed by the
  * full tag name. Repeated names are collected into arrays.
  *
@@ -149,6 +217,7 @@ export function xmlFields(xml) {
  * @property {string[]} fontsUsed
  * @property {boolean|null} fontsEmbedded
  * @property {boolean|null} embeddedOleObjects
+ * @property {DocumentColorProfile|null} colorProfile active ICC profile names
  * @property {Record<string, string|string[]>} fields all leaf fields
  */
 
@@ -186,6 +255,7 @@ export function parseMetadata(xml) {
     fontsUsed: xmlTexts(xml, 'li').filter((t) => t.length > 0),
     fontsEmbedded: bool('FontsEmbedded'),
     embeddedOleObjects: bool('EmbeddedOleObjects'),
+    colorProfile: xmlColorProfile(xml),
     fields,
   };
 }

@@ -159,6 +159,43 @@ test('model: summary, JSON and tree exports', () => {
   assert.match(tree, /#9 shape/);
 });
 
+test('model: colour profile names are read from metadata', () => {
+  // Corel records the active ICC profile only by name; the profiles themselves
+  // are not embedded, so the name is all we can honour.
+  const iso = open('re13_group.cdr');
+  assert.deepEqual(iso.metadata.colorProfile, {
+    cmyk: 'ISO Coated v2 (ECI)',
+    rgb: 'sRGB IEC61966-2.1',
+    grayscale: 'Dot Gain 15%',
+    mode: 1,
+    intent: 1,
+  });
+  const swop = open('re02_rect.cdr');
+  assert.equal(swop.metadata.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
+  assert.equal(open('test.cdr').metadata.colorProfile.cmyk, 'U.S. Web Coated (SWOP) v2');
+  assert.equal(open('test.cdr').metadata.colorProfile.grayscale, 'Dot Gain 20%');
+  // X7 stores metadata under `metadata/metadata.xml`; that sidecar names no
+  // profile, so the calibrated default press applies.
+  assert.equal(
+    open('Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr')
+      .metadata.colorProfile,
+    null,
+  );
+
+  const json = JSON.parse(documentToJson(iso));
+  assert.equal(json.metadata.colorProfile.cmyk, 'ISO Coated v2 (ECI)');
+});
+
+test('model: the same inks render through each document’s own press', () => {
+  // `re13` (ISO Coated v2) and `re04` (SWOP v2) both store magenta 100 %; the
+  // previews differ, so the artwork must too.
+  assert.match(open('re13_group.cdr').toSVG(), /fill="#e5097f"/);
+  assert.match(open('re04_rect_fill_m100.cdr').toSVG(), /fill="#ec268f"/);
+  // A cyan document from either press keeps its own cyan.
+  assert.match(open('re03_rect_fill_c100.cdr').toSVG(), /fill="#00a0e3"/);
+  assert.match(open('re10_two_shapes.cdr').toSVG(), /fill="#00afef"/);
+});
+
 test('model: SVG preview renders geometry, fills and transforms', () => {
   const doc = open('re04_rect_fill_m100.cdr');
   const svg = doc.toSVG();

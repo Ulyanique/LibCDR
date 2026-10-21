@@ -432,6 +432,7 @@ export class CdrDocument {
         title: this.metadata.title,
         author: this.metadata.author,
         revision: this.metadata.revision,
+        colorProfile: this.metadata.colorProfile ?? null,
       },
       container: {
         mimetype: this.archive.mimetype,
