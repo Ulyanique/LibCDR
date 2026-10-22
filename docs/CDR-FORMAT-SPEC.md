@@ -134,6 +134,16 @@ The body is **headerless**: `LIST 'doc '` is followed by two sibling
 `LIST 'page'` chunks, so there is no `RIFF` wrapper to hang the tree on;
 `RiffFile.parseIndexed()` builds a synthetic root.
 
+**X5 variant — Verified** (`certificate.cdr`, an X5 install declaring
+CoreVersion 1500): the same container carries **four** frames, not two —
+a `LIST bmpt` bitmap-table frame (844 KB inflated: a 20-byte wrapper
+around a plain Bitmaps stream, §7.2, its sections not necessarily back
+to back), a 12-byte bookkeeping frame, the body and the table. A reader
+that assumes "body = everything but the table" opens such a file with
+zero objects, so the layout search tries contiguous runs of frames and
+keeps non-body frames available as `extraFrames`; `bitmaps()` falls
+back to them when no `Bitmaps.dat` stream exists.
+
 Verified invariants on the A4 sample (CoreVersion 1500):
 
 * 167 chunks, 167 distinct indices (`0…166`) — the table is exactly the chunk

@@ -30,6 +30,12 @@
  * Inflating every frame and concatenating the results yields the stored payload
  * (`LIST \0\0\0\0 'doc ' mcfg …`, 30 910 bytes from 5 280 stored bytes).
  *
+ * The X5 writer (Verified, `certificate.cdr`) parks more in the container:
+ * a `LIST bmpt` bitmap-table frame and a small bookkeeping frame ride
+ * beside the body, so the body is searched among contiguous frame runs
+ * rather than assumed to be "everything but the table", and the spare
+ * frames are reported as `extraFrames` for the model to mine.
+ *
  * ## Chunk sizes live in a side table (Verified)
  *
  * The last frame is **not** document data: it is a `u32[]` table of chunk sizes
@@ -82,6 +88,7 @@ const ZLIB_HEADER = [0x78, 0x9c];
  * @property {X7RiffBlock[]} blocks
  * @property {number} storedSize bytes of the original `riffData.cdr`
  * @property {string[]} warnings
+ * @property {Uint8Array[]} extraFrames inflated frames that are neither body nor size table
  */
 
 /**
@@ -117,6 +124,20 @@ export function decodeX7Riff(bytes) {
     warnings.push('could not locate an X7 chunk-size table; container sizes are unusable');
   }
 
+  // Frames that are neither body nor size table (the X5 writer's bitmap
+  // table rides in one) stay available to the model instead of being
+  // dropped on the floor.
+  /** @type {Uint8Array[]} */
+  const extraFrames = [];
+  if (layout) {
+    const used = new Set(layout.bodyBlocks);
+    blocks
+      .filter((block) => block.data.length > 0)
+      .forEach((block, index) => {
+        if (block !== layout.block && !used.has(index)) extraFrames.push(block.data);
+      });
+  }
+
   return {
     inflated,
     body: layout ? layout.body : inflated,
@@ -125,6 +146,7 @@ export function decodeX7Riff(bytes) {
     blocks: blocks.map(({ data, ...rest }) => rest),
     storedSize: bytes.length,
     warnings,
+    extraFrames,
   };
 }
 
@@ -141,12 +163,14 @@ export function buildX7Riff(payload, options = {}) {
   if (!payload.sizeTable || payload.sizeTable.length === 0) {
     throw new BinaryError('X7 payload has no chunk-size table');
   }
-  return RiffFile.parseIndexed(payload.body, payload.sizeTable, {
+  const riff = RiffFile.parseIndexed(payload.body, payload.sizeTable, {
     source: options.source,
     formType: options.formType,
     strict: options.strict ?? false,
     rootForm: 'LIST',
   });
+  riff.extraFrames = payload.extraFrames ?? [];
+  return riff;
 }
 
 /**
@@ -159,7 +183,7 @@ export function buildX7Riff(payload, options = {}) {
  * self-validating rather than positional.
  *
  * @param {(X7RiffBlock & {data: Uint8Array})[]} blocks
- * @returns {{body: Uint8Array, sizes: number[], block: X7RiffBlock}|null}
+ * @returns {{body: Uint8Array, sizes: number[], block: X7RiffBlock, bodyBlocks: number[]}|null}
  */
 function inferLayout(blocks) {
   const usable = blocks.filter((block) => block.data.length > 0);
@@ -168,9 +192,29 @@ function inferLayout(blocks) {
     const candidate = usable[index];
     if (candidate.data.length < 32 || candidate.data.length % 4 !== 0) continue;
     const sizes = readSizeTable(candidate.data);
-    const body = concat(usable.filter((_, at) => at !== index).map((block) => block.data));
-    if (!bodyIsWellFormed(body, sizes)) continue;
-    return { body, sizes, block: candidate };
+    const others = usable.filter((_, at) => at !== index);
+    // Writer generations disagree on what shares the container with the
+    // document body: X7 stores body + table and nothing else, while the
+    // X5 writer adds a whole `LIST bmpt` frame of bitmaps (and a small
+    // bookkeeping frame) beside them. The body is therefore searched
+    // among the contiguous runs of the remaining frames, longest first —
+    // the historical "everything but the table" run is tried before any
+    // shorter one, so X7 files resolve exactly as they used to.
+    /** @type {{bytes: Uint8Array, indices: number[]}[]} */
+    const bodies = [];
+    for (let start = 0; start < others.length; start += 1) {
+      for (let end = others.length; end > start; end -= 1) {
+        bodies.push({
+          bytes: concat(others.slice(start, end).map((block) => block.data)),
+          indices: others.slice(start, end).map((block) => usable.indexOf(block)),
+        });
+      }
+    }
+    bodies.sort((a, b) => b.bytes.length - a.bytes.length);
+    for (const body of bodies) {
+      if (!bodyIsWellFormed(body.bytes, sizes)) continue;
+      return { body: body.bytes, sizes, block: candidate, bodyBlocks: body.indices };
+    }
   }
   return null;
 }

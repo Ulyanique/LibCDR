@@ -48,7 +48,7 @@ import {
   parseBitmapsHeader,
 } from '../payload/misc.js';
 import { decodeTxtj } from '../payload/misc.js';
-import { parseBitmaps, detectColorSpace } from '../bitmap/bitmaps.js';
+import { parseBitmaps, detectColorSpace, findBitmapsStream } from '../bitmap/bitmaps.js';
 import { parseCompoundFile, extractOlePresentationBitmap } from '../container/cfb.js';
 import {
   UNITS_PER_MM,
@@ -606,7 +606,15 @@ export class CdrDocument {
    */
   bitmaps() {
     if (this._bitmaps) return this._bitmaps;
-    const bytes = this.archive.streamByBasename('Bitmaps.dat');
+    let bytes = this.archive.streamByBasename('Bitmaps.dat');
+    if (!bytes) {
+      // The X5 writer keeps the bitmap table in a spare compressed
+      // container frame (`LIST bmpt`) instead of a named stream.
+      for (const frame of this.rootRiff?.extraFrames ?? []) {
+        bytes = findBitmapsStream(frame);
+        if (bytes) break;
+      }
+    }
     if (!bytes) {
       this._bitmaps = [];
       return this._bitmaps;

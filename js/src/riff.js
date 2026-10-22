@@ -209,7 +209,7 @@ export class RiffFile {
   /**
    * @param {Uint8Array} bytes
    * @param {RiffChunk} root
-   * @param {{source?: string, warnings: string[], formType?: string, sizeTable?: number[]|null}} meta
+   * @param {{source?: string, warnings: string[], formType?: string, sizeTable?: number[]|null, extraFrames?: Uint8Array[]}} meta
    */
   constructor(bytes, root, meta = { warnings: [] }) {
     /** @type {Uint8Array} */
@@ -228,6 +228,12 @@ export class RiffFile {
     this.containerForm = meta.formType ?? null;
     /** @type {number[]|null} external chunk-size table (X7) */
     this.sizeTable = meta.sizeTable ?? null;
+    /**
+     * Inflated container frames that are neither the document body nor
+     * the size table (the X5 writer parks its bitmap table in one).
+     * @type {Uint8Array[]}
+     */
+    this.extraFrames = meta.extraFrames ?? [];
   }
 
   /**

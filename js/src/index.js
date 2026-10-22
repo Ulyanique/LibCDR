@@ -261,6 +261,7 @@ export {
 // Bitmaps
 export {
   parseBitmaps,
+  findBitmapsStream,
   bitmapToRgb,
   bitmapToRgba,
   bitmapToPng,

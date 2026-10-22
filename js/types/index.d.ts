@@ -227,6 +227,8 @@ export interface X7RiffPayload {
   blocks: { offset: number; compressedSize: number; uncompressedSize: number; tableSized: boolean }[];
   storedSize: number;
   warnings: string[];
+  /** Inflated frames that are neither the document body nor the size table (e.g. an X5 bitmap table). */
+  extraFrames: Uint8Array[];
 }
 
 export declare function decodeX7Riff(bytes: Uint8Array): X7RiffPayload;
@@ -289,6 +291,8 @@ export declare class RiffFile {
   readonly root: RiffChunk;
   readonly source: string | undefined;
   readonly warnings: string[];
+  /** Inflated container frames that are neither body nor size table. */
+  extraFrames: Uint8Array[];
   readonly formType: string;
   readonly size: number;
   readonly declaredSize: number;
@@ -879,6 +883,8 @@ export interface BitmapsFile {
 }
 
 export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
+/** Locate a Bitmaps stream inside a larger buffer (e.g. an X5 `bmpt` frame). */
+export declare function findBitmapsStream(bytes: Uint8Array): Uint8Array | null;
 /** Parse an OLE2 compound file into its streams, by full path. */
 export declare function parseCompoundFile(bytes: Uint8Array): Map<string, Uint8Array> | null;
 /** Carve the first plausible DIB out of an OLE presentation stream. */

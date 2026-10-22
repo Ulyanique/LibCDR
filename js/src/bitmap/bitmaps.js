@@ -106,6 +106,29 @@ const RECORD_MAGIC = 'RI';
  * @param {Uint8Array} bytes
  * @returns {BitmapsFile}
  */
+/**
+ * Locate a Bitmaps stream inside a larger buffer.
+ *
+ * The X5-era writer parks its bitmap table in a compressed container
+ * frame wrapped in a `LIST bmpt` header, so the section signature sits
+ * a few bytes in rather than at offset 0. Returns the subarray starting
+ * at the first plausible section header, or `null`.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array|null}
+ */
+export function findBitmapsStream(bytes) {
+  if (!bytes || bytes.length < 40) return null;
+  const limit = Math.min(bytes.length - 40, 8192);
+  for (let at = 0; at <= limit; at += 2) {
+    if (u32(bytes, at + 8) !== BITMAPS_SIGNATURE) continue;
+    const total = u32(bytes, at + 12);
+    if (total < 40 || at + 8 + total > bytes.length + 4096) continue;
+    return bytes.subarray(at);
+  }
+  return null;
+}
+
 export function parseBitmaps(bytes) {
   if (bytes.length < 40) throw new BinaryError(`Bitmaps.dat too small: ${bytes.length} bytes`);
   /** @type {string[]} */
@@ -130,7 +153,17 @@ export function parseBitmaps(bytes) {
   // stream, so the walk restarts at every section boundary.
   let sectionAt = 0;
   while (sectionAt + 40 <= bytes.length) {
-    if (u32(bytes, sectionAt + 8) !== BITMAPS_SIGNATURE) break;
+    if (u32(bytes, sectionAt + 8) !== BITMAPS_SIGNATURE) {
+      // Sections are not always back to back: the X5-era table parks a
+      // few bookkeeping bytes between them. Resynchronise on the next
+      // plausible header instead of abandoning the rest of the stream.
+      let next = -1;
+      for (let at = sectionAt + 2; at + 40 <= bytes.length && at <= sectionAt + 4096; at += 2) {
+        if (u32(bytes, at + 8) === BITMAPS_SIGNATURE) { next = at; break; }
+      }
+      if (next < 0) break;
+      sectionAt = next;
+    }
     sections += 1;
     const sectionEnd = Math.min(bytes.length, sectionAt + 8 + u32(bytes, sectionAt + 12));
     let at = sectionAt + 0x28;
