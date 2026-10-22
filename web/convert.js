@@ -137,7 +137,31 @@ export function pageSvg(doc, pageIndex, options = {}) {
     background: options.background === null ? undefined : (options.background ?? '#ffffff'),
     title: doc.metadata.title || undefined,
     frame: options.frame,
+    fontData: embeddedFontData(doc),
   });
+}
+
+// Decoded embedded fonts (Corel keeps the full faces in the file), mapped
+// by family so the SVG can carry them as @font-face. Cached per document:
+// decoding a 1 MB font on every page switch would show.
+const fontDataCache = new WeakMap();
+
+/** @type {(doc: CdrDocument) => Map<string, Uint8Array>} */
+function embeddedFontData(doc) {
+  let cached = fontDataCache.get(doc);
+  if (cached) return cached;
+  cached = new Map();
+  try {
+    for (const embedding of doc.embeddedFonts().embeddings) {
+      if (!embedding.family || cached.has(embedding.family)) continue;
+      const bytes = doc.embeddedFontBytes(embedding.entry);
+      if (bytes) cached.set(embedding.family, bytes);
+    }
+  } catch {
+    // No embeddings in this container: the SVG keeps the fallback stacks.
+  }
+  fontDataCache.set(doc, cached);
+  return cached;
 }
 
 /**

@@ -39,6 +39,7 @@ import { decodeStlt, decodeObjectStyleTable } from '../payload/stlt.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont, embeddedFontNames } from '../payload/font.js';
+import { decodeEmbeddedFont, extractEmbeddedFontData } from '../container/embedded-font.js';
 import { decodeFild } from '../payload/fild.js';
 import { decodeOutl } from '../payload/outl.js';
 import {
@@ -499,7 +500,7 @@ export class CdrDocument {
     };
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
     this._bitmaps = null;
-    /** @type {{families: string[], embeddings: {entry: string, size: number}[]}|null} */
+    /** @type {{families: string[], embeddings: {entry: string, size: number, format: string|null, family: string|null}[]}|null} */
     this._embeddedFonts = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
@@ -632,12 +633,14 @@ export class CdrDocument {
   /**
    * Fonts the document embeds for editing (modern layout).
    *
-   * `font/fontTable.dat` names the families; `embed/embeddingN` carries
-   * the payloads. The payload framing is not decoded yet, so the two
-   * lists are reported side by side rather than paired up — but an
-   * embedded font is never silently dropped from the model.
+   * `font/fontTable.dat` names the families the document uses;
+   * `embed/embeddingN` carries the font payloads themselves. Each
+   * payload is a complete sfnt under a one-byte XOR, so an embedding
+   * reports its own format and family from its `name` table — the two
+   * lists stay separate because the writer does not index them alike,
+   * but nothing embedded is silently dropped from the model.
    *
-   * @returns {{families: string[], embeddings: {entry: string, size: number}[]}}
+   * @returns {{families: string[], embeddings: {entry: string, size: number, format: string|null, family: string|null}[]}}
    */
   embeddedFonts() {
     if (this._embeddedFonts) return this._embeddedFonts;
@@ -651,9 +654,39 @@ export class CdrDocument {
     }
     const embeddings = (this.archive.entries ?? [])
       .filter((entry) => /^embed\/embedding\d+$/i.test(entry.name ?? ''))
-      .map((entry) => ({ entry: entry.name, size: entry.uncompressedSize ?? 0 }));
+      .map((entry) => {
+        /** @type {{entry: string, size: number, format: string|null, family: string|null}} */
+        const info = { entry: entry.name, size: entry.uncompressedSize ?? 0, format: null, family: null };
+        try {
+          const decoded = decodeEmbeddedFont(this.archive.read(entry.name));
+          if (decoded) {
+            info.format = decoded.format;
+            info.family = decoded.family;
+          }
+        } catch {
+          /* a payload that does not decode keeps its nulls */
+        }
+        return info;
+      });
     this._embeddedFonts = { families, embeddings };
     return this._embeddedFonts;
+  }
+
+  /**
+   * Decoded bytes of one embedded font, for consumers that can load
+   * fonts (the viewer registers them with the browser so document text
+   * renders in its real face).
+   *
+   * @param {string} entry archive path (`embed/embeddingN`)
+   * @returns {Uint8Array|null}
+   */
+  embeddedFontBytes(entry) {
+    try {
+      const payload = this.archive.read(entry);
+      return payload ? extractEmbeddedFontData(payload) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Depth-first search over every object on every page. */

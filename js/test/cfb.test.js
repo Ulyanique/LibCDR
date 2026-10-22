@@ -145,3 +145,51 @@ test('embeddedFontNames keeps families and drops style furniture', async () => {
   assert.deepEqual(embeddedFontNames(bytes), ['Vladimir Script', 'ArialMT', 'Exotc350 Bd BT']);
   assert.deepEqual(embeddedFontNames(new Uint8Array(0)), []);
 });
+
+test('embedded fonts: an XOR-obfuscated sfnt names itself', async () => {
+  const { decodeEmbeddedFont, extractEmbeddedFontData, EMBEDDED_FONT_XOR } = await import('../src/index.js');
+  // A one-table sfnt whose name table holds family 'Test Sans' (platform 3).
+  const family = 'Test Sans';
+  const nameTable = new Uint8Array(6 + 12 + family.length * 2);
+  const nv = new DataView(nameTable.buffer);
+  nv.setUint16(2, 1, true); // count (big-endian fields!)
+  // name table fields are big-endian; rewrite properly below
+  const be = (at, v) => { nameTable[at] = (v >> 8) & 0xff; nameTable[at + 1] = v & 0xff; };
+  be(0, 0); be(2, 1); be(4, 18);
+  be(6, 3); be(8, 1); be(10, 0x409); be(12, 1); be(14, family.length * 2); be(16, 0);
+  family.split('').forEach((ch, i) => be(18 + i * 2, ch.charCodeAt(0)));
+  const sfnt = new Uint8Array(12 + 16 + nameTable.length);
+  const sv = new DataView(sfnt.buffer);
+  sv.setUint32(0, 0x00010000);
+  sv.setUint16(4, 1);
+  sfnt.set([0x6e, 0x61, 0x6d, 0x65], 12); // 'name'
+  sv.setUint32(12 + 8, 28);
+  sv.setUint32(12 + 12, nameTable.length);
+  sfnt.set(nameTable, 28);
+  const payload = new Uint8Array(37 + sfnt.length);
+  payload.fill(0xaa, 0, 37);
+  sfnt.forEach((b, i) => { payload[37 + i] = b ^ EMBEDDED_FONT_XOR; });
+  const decoded = decodeEmbeddedFont(payload);
+  assert.ok(decoded);
+  assert.equal(decoded.format, 'truetype');
+  assert.equal(decoded.family, family);
+  assert.equal(decoded.headerLength, 37);
+  const data = extractEmbeddedFontData(payload);
+  assert.deepEqual([...data.subarray(0, 4)], [0, 1, 0, 0]);
+  assert.equal(decodeEmbeddedFont(new Uint8Array(64)), null);
+});
+
+test('embedded fonts: the sample documents carry a real Arial', async () => {
+  const { CdrDocument } = await import('../src/index.js');
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(here, '../../samples/re07_text_arial12.cdr'))));
+  const fonts = doc.embeddedFonts();
+  assert.equal(fonts.embeddings.length, 1);
+  assert.equal(fonts.embeddings[0].family, 'Arial');
+  const bytes = doc.embeddedFontBytes(fonts.embeddings[0].entry);
+  assert.ok(bytes);
+  assert.deepEqual([...bytes.subarray(0, 4)], [0, 1, 0, 0]);
+});

@@ -273,6 +273,12 @@ export {
 } from './bitmap/bitmaps.js';
 export { encodePng, zlibStore } from './bitmap/png.js';
 export { parseCompoundFile, extractOlePresentationBitmap } from './container/cfb.js';
+export {
+  decodeEmbeddedFont,
+  extractEmbeddedFontData,
+  locateEmbeddedFont,
+  EMBEDDED_FONT_XOR,
+} from './container/embedded-font.js';
 export { decodeBmp, bmpToPng } from './bitmap/bmp.js';
 export { base64Encode } from './bitmap/base64.js';
 

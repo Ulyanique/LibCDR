@@ -887,6 +887,20 @@ export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
 export declare function findBitmapsStream(bytes: Uint8Array): Uint8Array | null;
 /** Parse an OLE2 compound file into its streams, by full path. */
 export declare function parseCompoundFile(bytes: Uint8Array): Map<string, Uint8Array> | null;
+/** Decode one `embed/embeddingN` payload (an sfnt font XORed with 0x50). */
+export declare function decodeEmbeddedFont(bytes: Uint8Array): {
+  format: 'truetype' | 'opentype';
+  family: string | null;
+  fullName: string | null;
+  headerLength: number;
+  fontSize: number;
+} | null;
+/** XOR-decode the font portion of an embedding payload. */
+export declare function extractEmbeddedFontData(bytes: Uint8Array): Uint8Array | null;
+/** Locate the obfuscated sfnt inside an embedding payload. */
+export declare function locateEmbeddedFont(bytes: Uint8Array): { offset: number; xor: number } | null;
+/** Obfuscation byte Corel XORs embedded fonts with. */
+export declare const EMBEDDED_FONT_XOR: number;
 /** Carve the first plausible DIB out of an OLE presentation stream. */
 export declare function extractOlePresentationBitmap(bytes: Uint8Array): {
   width: number;
@@ -1167,8 +1181,13 @@ export declare class CdrDocument {
   /** `'content'` when a page's drawing lives entirely off the sheet. */
   pageFrame(pageIndex: number): 'page' | 'content';
   bitmaps(): CdrBitmap[];
-  /** Fonts embedded for editing: family names from `font/fontTable.dat` and the `embed/embeddingN` payloads. */
-  embeddedFonts(): { families: string[]; embeddings: { entry: string; size: number }[] };
+  /** Fonts embedded for editing: family names from `font/fontTable.dat` and the decoded `embed/embeddingN` payloads. */
+  embeddedFonts(): {
+    families: string[];
+    embeddings: { entry: string; size: number; format: string | null; family: string | null }[];
+  };
+  /** Decoded sfnt bytes of one embedded font (`embed/embeddingN`), or `null`. */
+  embeddedFontBytes(entry: string): Uint8Array | null;
   objects(): Generator<CdrObject>;
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
   summary(): DocumentSummary;

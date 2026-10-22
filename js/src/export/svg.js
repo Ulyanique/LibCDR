@@ -41,6 +41,10 @@ import { escapeXml } from '../xml.js';
  *   `inkTargets` when present
  * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
  *   documents pass `false` because their `usdn` contradicts the stored order)
+ * @property {Map<string, Uint8Array>} [fontData] decoded sfnt bytes by family
+ *   name (the document's own embedded fonts); families the page's text uses
+ *   are inlined as `@font-face` so the SVG renders in the document's faces
+ *   even where they are not installed
  *   press to render CMYK through; defaults to the document's own profile
  * @property {'page'|'content'} [frame] `'page'` (default) frames the sheet;
  *   `'content'` widens the viewBox to the union of the sheet and everything
@@ -149,6 +153,31 @@ export function documentToSvg(doc, options = {}) {
     viewY = originY - maxY;
     frameW = maxX - minX;
     frameH = maxY - minY;
+  }
+
+  // Embedded fonts: inline the faces this export's text actually uses.
+  // An SVG shown through <img> cannot reach the host's font registry,
+  // so the data has to travel inside the file.
+  if (opts.fontData && opts.fontData.size > 0) {
+    const byFamily = new Map([...opts.fontData.entries()].map(([name, bytes]) => [name.toLowerCase(), bytes]));
+    const used = new Set();
+    const collect = (objects) => {
+      for (const object of objects) {
+        if (object.text?.fontFamily) used.add(object.text.fontFamily);
+        collect(object.children ?? []);
+      }
+    };
+    for (const page of pages) for (const layer of page.layers) collect(layer.objects);
+    const rules = [];
+    for (const family of used) {
+      const bytes = byFamily.get(family.trim().toLowerCase());
+      if (!bytes) continue;
+      const opentype = bytes.length >= 4 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'OTTO';
+      rules.push(
+        `    @font-face { font-family: '${escapeXml(family.replace(/'/g, ''))}'; src: url(data:font/${opentype ? 'otf' : 'ttf'};base64,${base64Encode(bytes)}) format('${opentype ? 'opentype' : 'truetype'}'); }`,
+      );
+    }
+    if (rules.length > 0) defs.push('  <style>', ...rules, '  </style>');
   }
 
   const title = opts.title ?? doc.metadata.title ?? '';
