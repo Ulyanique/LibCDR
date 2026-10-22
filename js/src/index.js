@@ -124,6 +124,7 @@ export {
   decodeFild,
   decodeOutl,
   decodeFont,
+  embeddedFontNames,
   decodeStlt,
   decodeObjectStyleTable,
   decodeTxsm,

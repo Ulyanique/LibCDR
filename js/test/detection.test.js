@@ -170,7 +170,9 @@ test('detection: the diagnostics account for every object', () => {
   // The master page holds Corel's guides and desktop; counting them as
   // content would make every file look broken.
   assert.ok(report.master.objects > 0, 'the master page is reported separately');
-  assert.ok(report.unknownChunks.length > 0, 'and the unconsumed chunks are listed');
+  // Every chunk of this file is accounted for: the layer descriptor's
+  // `spnd` / `usdn` records are layer furniture, consumed as such.
+  assert.equal(report.unknownChunks.length, 0, 'and every chunk is accounted for');
 });
 
 test('detection: a drawable outside every page is salvaged onto page 1', () => {

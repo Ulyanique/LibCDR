@@ -54,8 +54,9 @@ Two layouts exist. The discriminator is the presence of `content/root.dat`.
 | `META-INF/container.xml` | OCF-style root file description |
 | `META-INF/textinfo.xml`, `META-INF/links.xml` | text statistics, linked resources |
 | `previews/page1.png`, `previews/thumbnail.png` | **stored** PNG previews (ground truth for rendering) |
-| `styles/document.cdss`, `color/*.xml`, `font/fontTable.dat` | style sheet, palettes, fonts (not yet decoded) |
-| `embed/embeddingN` | embedded objects (opaque) |
+| `styles/document.cdss`, `color/*.xml` | style sheet, palettes (not yet decoded) |
+| `font/fontTable.dat` | embedded-font table: a count of records built from `u32`-length-prefixed UTF-16LE strings (family, style, script, version, PostScript name). Family names are surfaced through `doc.embeddedFonts()`; the record framing is understood, the per-record numeric fields are not |
+| `embed/embeddingN` | embedded font payloads (one per embedded font, framed + obfuscated — the font binaries are not yet recovered). Named and sized by `doc.embeddedFonts()`, never silently ignored |
 
 `dataFileList.dat` example (`test.cdr`):
 

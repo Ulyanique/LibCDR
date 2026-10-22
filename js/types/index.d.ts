@@ -675,6 +675,8 @@ export interface DecodedFont {
 }
 
 export declare function decodeFont(bytes: Uint8Array): DecodedFont;
+/** Candidate font family names named by a `font/fontTable.dat`. */
+export declare function embeddedFontNames(bytes: Uint8Array): string[];
 export declare function decodeStlt(bytes: Uint8Array): {
   fontSizeRaw: number | null;
   fontSizePt: number | null;
@@ -1088,6 +1090,7 @@ export interface DocumentDiagnostics {
     style: { resolved: number; empty: number; unresolved: number; missing: number[] };
   };
   unknownChunks: { name: string; path: string; count: number; size: number }[];
+  embeddedFonts: { families: number; embeddings: number };
 }
 
 export interface SvgOptions {
@@ -1158,6 +1161,8 @@ export declare class CdrDocument {
   /** `'content'` when a page's drawing lives entirely off the sheet. */
   pageFrame(pageIndex: number): 'page' | 'content';
   bitmaps(): CdrBitmap[];
+  /** Fonts embedded for editing: family names from `font/fontTable.dat` and the `embed/embeddingN` payloads. */
+  embeddedFonts(): { families: string[]; embeddings: { entry: string; size: number }[] };
   objects(): Generator<CdrObject>;
   findObject(predicate: (object: CdrObject) => boolean): CdrObject | undefined;
   summary(): DocumentSummary;

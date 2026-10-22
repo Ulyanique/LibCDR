@@ -68,3 +68,65 @@ export function decodeFont(bytes) {
 
   return { fontId, nameSlotBytes, styleBytes, family, script, postscriptName, unknownTriad };
 }
+
+/**
+ * Font family names named by a modern `font/fontTable.dat`.
+ *
+ * The table is a counted set of records built from length-prefixed
+ * UTF-16LE strings (family, style, script, version, PostScript name).
+ * The record framing is only partly understood, so this reads the
+ * strings tolerantly and keeps the ones that look like families —
+ * style words (`Regular`), script names (`Western`) and version
+ * strings are furniture, not fonts. Pairing a name with one of the
+ * `embed/embeddingN` payloads is deliberately not claimed: the payload
+ * framing (and its obfuscation) is still undecoded.
+ *
+ * @param {Uint8Array} bytes raw `font/fontTable.dat`
+ * @returns {string[]} candidate family names, in table order
+ */
+export function embeddedFontNames(bytes) {
+  if (!bytes || bytes.length < 16) return [];
+  // The table is a sequence of fields; strings are `u32` unit counts
+  // (including the NUL) followed by that many UTF-16LE units, with plain
+  // `u32` fields in between. Walk the chain, sliding two bytes at a time
+  // whenever a field does not parse as a string, so a record whose
+  // framing is not understood yet cannot derail the rest of the table.
+  /** @type {string[]} */
+  const strings = [];
+  let at = 0;
+  while (at + 4 <= bytes.length) {
+    const count = u32(bytes, at);
+    if (count >= 2 && count <= 80 && at + 4 + count * 2 <= bytes.length) {
+      let printable = 0;
+      let text = '';
+      for (let i = 0; i < count; i += 1) {
+        const unit = bytes[at + 4 + i * 2] | (bytes[at + 5 + i * 2] << 8);
+        if (unit >= 0x20 && unit !== 0x7f) printable += 1;
+        text += String.fromCharCode(unit);
+      }
+      if (text.endsWith('\0') && printable >= count - 1) {
+        strings.push(text.slice(0, -1));
+        at += 4 + count * 2;
+        continue;
+      }
+    }
+    at += 2;
+  }
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {string[]} */
+  const names = [];
+  for (const raw of strings) {
+    const name = raw.trim();
+    if (name.length < 2 || name.length > 64) continue;
+    if (!/\p{L}/u.test(name)) continue;
+    if (/^(regular|bold|italic|oblique|western|eastern|arabic|hebrew|japanese|korean|version\b.*|updated\b.*)$/i.test(name)) continue;
+    // The same family appears spaced, hyphenated and as a PostScript
+    // name (`Arial Black` / `Arial-Black`) — keep the first spelling.
+    const key = name.toLowerCase().replace(/[\s-]+/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  return names;
+}

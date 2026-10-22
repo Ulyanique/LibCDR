@@ -129,3 +129,19 @@ test('extractOlePresentationBitmap returns null without a plausible DIB', () => 
   assert.equal(extractOlePresentationBitmap(new Uint8Array(256)), null);
   assert.equal(extractOlePresentationBitmap(new Uint8Array(0)), null);
 });
+
+test('embeddedFontNames keeps families and drops style furniture', async () => {
+  const { embeddedFontNames } = await import('../src/index.js');
+  const strings = ['Vladimir Script', 'Western', 'Regular', 'ArialMT', 'Version 7.00', 'ArialMT', 'Exotc350 Bd BT'];
+  const bytes = new Uint8Array(strings.reduce((n, s) => n + (s.length + 1) * 2 + 4, 0));
+  let at = 0;
+  const dv = new DataView(bytes.buffer);
+  for (const s of strings) {
+    dv.setUint32(at, s.length + 1, true);
+    at += 4;
+    for (const ch of s) { dv.setUint16(at, ch.codePointAt(0), true); at += 2; }
+    at += 2; // NUL
+  }
+  assert.deepEqual(embeddedFontNames(bytes), ['Vladimir Script', 'ArialMT', 'Exotc350 Bd BT']);
+  assert.deepEqual(embeddedFontNames(new Uint8Array(0)), []);
+});

@@ -38,7 +38,7 @@ import {
 import { decodeStlt, decodeObjectStyleTable } from '../payload/stlt.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
-import { decodeFont } from '../payload/font.js';
+import { decodeFont, embeddedFontNames } from '../payload/font.js';
 import { decodeFild } from '../payload/fild.js';
 import { decodeOutl } from '../payload/outl.js';
 import {
@@ -82,7 +82,10 @@ const OBJECT_CONSUMED = new Set([
  * `flgs` its visibility/lock flags. Everything else under a layer that is not a
  * drawable is still listed as not understood.
  */
-const LAYER_CONSUMED = new Set(['flgs', 'loda', 'txsm', 'mcfg', 'spid', 'bbox', 'obbx']);
+// `spnd` / `usdn` inside a layer's `lnkg` descriptor are layer-scope
+// bookkeeping (the same records objects carry for text style / order);
+// nothing paintable hides in them, so they are read as furniture here.
+const LAYER_CONSUMED = new Set(['flgs', 'loda', 'txsm', 'mcfg', 'spid', 'bbox', 'obbx', 'spnd', 'usdn']);
 
 /**
  * Page furniture, read or deliberately not: `flgs` are the page flags, `spid`
@@ -492,6 +495,8 @@ export class CdrDocument {
     };
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap[]|null} lazily parsed rasters */
     this._bitmaps = null;
+    /** @type {{families: string[], embeddings: {entry: string, size: number}[]}|null} */
+    this._embeddedFonts = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
     if (this._options.enrich !== false) {
@@ -612,6 +617,33 @@ export class CdrDocument {
     return this._bitmaps;
   }
 
+  /**
+   * Fonts the document embeds for editing (modern layout).
+   *
+   * `font/fontTable.dat` names the families; `embed/embeddingN` carries
+   * the payloads. The payload framing is not decoded yet, so the two
+   * lists are reported side by side rather than paired up — but an
+   * embedded font is never silently dropped from the model.
+   *
+   * @returns {{families: string[], embeddings: {entry: string, size: number}[]}}
+   */
+  embeddedFonts() {
+    if (this._embeddedFonts) return this._embeddedFonts;
+    /** @type {string[]} */
+    let families = [];
+    try {
+      const table = this.archive.read('font/fontTable.dat');
+      if (table) families = embeddedFontNames(table);
+    } catch {
+      /* an unreadable table just means no names to report */
+    }
+    const embeddings = (this.archive.entries ?? [])
+      .filter((entry) => /^embed\/embedding\d+$/i.test(entry.name ?? ''))
+      .map((entry) => ({ entry: entry.name, size: entry.uncompressedSize ?? 0 }));
+    this._embeddedFonts = { families, embeddings };
+    return this._embeddedFonts;
+  }
+
   /** Depth-first search over every object on every page. */
   *objects() {
     for (const page of this.pages) {
@@ -696,7 +728,10 @@ export class CdrDocument {
         style: summarizeStyles(this._styles.style),
       },
       unknownChunks: [],
+      embeddedFonts: { families: 0, embeddings: 0 },
     };
+    const embedded = this.embeddedFonts();
+    report.embeddedFonts = { families: embedded.families.length, embeddings: embedded.embeddings.length };
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
     const chunks = new Map();
     /** @param {any[]} unknown */
