@@ -48,7 +48,8 @@ import {
   parseBitmapsHeader,
 } from '../payload/misc.js';
 import { decodeTxtj } from '../payload/misc.js';
-import { parseBitmaps } from '../bitmap/bitmaps.js';
+import { parseBitmaps, detectColorSpace } from '../bitmap/bitmaps.js';
+import { parseCompoundFile, extractOlePresentationBitmap } from '../container/cfb.js';
 import {
   UNITS_PER_MM,
   extractUtf16StringsAnyParity,
@@ -73,6 +74,7 @@ const OBJECT_CONSUMED = new Set([
   'flgs',
   'usdn',
   'spid',
+  'olel',
 ]);
 
 /**
@@ -193,6 +195,11 @@ export class CdrObject {
     this.loda = init.loda ?? null;
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap|null} attached raster */
     this.bitmap = init.bitmap ?? null;
+    /**
+     * @type {{storage: string, native: string|null, presented: boolean}|null}
+     *   OLE embedding behind this object (`olel` → `ole2` compound file)
+     */
+    this.ole = init.ole ?? null;
     /** @type {{loda?: object, trfd?: object, bbox?: object}} payload locators */
     this.refs = init.refs ?? {};
     /**
@@ -420,7 +427,8 @@ export class CdrDocument {
     /**
      * @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null,
      *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>,
-     *   styleIds: Set<number>, objectStylesById: Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>}}
+     *   styleIds: Set<number>, objectStylesById: Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>,
+     *   oleEmbeddings: Map<number, {storage: string, native: string|null, bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}>}}
      */
     this.resources = {
       fonts: [],
@@ -433,6 +441,13 @@ export class CdrDocument {
       styleIds: new Set(),
       /** object styles decoded from the `LIST stlt` table, by style id */
       objectStylesById: new Map(),
+      /**
+       * OLE embeddings from `ole2` compound files, by embedding number:
+       * the storage name, the native format magic and the presentation
+       * raster Corel itself draws (when one could be carved out)
+       * @type {Map<number, {storage: string, native: string|null, bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}>}
+       */
+      oleEmbeddings: new Map(),
     };
     /** @type {object|null} */
     this.rootRiff = null;
@@ -1518,6 +1533,73 @@ export class CdrDocument {
         /* a malformed style table must not abort the open */
       }
     }
+    // Embedded OLE objects: the `ole2` chunk is a compound file whose
+    // `Embedding N` storages hold the native object plus the presentation
+    // Corel draws for it. Carve the presentations out up front; the objects
+    // themselves point here through their `olel` record.
+    for (const chunk of riff.root.walk()) {
+      if (chunk.isList || chunk.name !== 'ole2') continue;
+      const payload = payloadFor(chunk);
+      if (!payload) continue;
+      const streams = parseCompoundFile(payload);
+      if (!streams) continue;
+      /** @type {Map<string, {native: string|null, presentation: Uint8Array|null}>} */
+      const byStorage = new Map();
+      for (const [path, data] of streams) {
+        const slash = path.indexOf('/');
+        if (slash < 0) continue;
+        const storage = path.slice(0, slash);
+        if (!/^Embedding \d+$/.test(storage)) continue;
+        const name = path.slice(slash + 1);
+        const entry = byStorage.get(storage) ?? { native: null, presentation: null };
+        if (name === 'CONTENTS' && data.length >= 4) {
+          const magic = String.fromCharCode(...data.subarray(0, 4));
+          entry.native = /^[\x20-\x7e]{4}$/.test(magic) ? magic : null;
+        } else if (name.includes('OlePres')) {
+          entry.presentation = data;
+        }
+        byStorage.set(storage, entry);
+      }
+      for (const [storage, entry] of byStorage) {
+        const index = Number(storage.slice('Embedding '.length));
+        /** @type {import('../bitmap/bitmaps.js').CdrBitmap|null} */
+        let bitmap = null;
+        const dib = entry.presentation ? extractOlePresentationBitmap(entry.presentation) : null;
+        if (dib) {
+          let pixels = dib.pixels;
+          if (dib.topDown) {
+            // CdrBitmap rows are bottom-up; flip a top-down DIB once here.
+            pixels = new Uint8Array(dib.pixelBytes);
+            for (let y = 0; y < dib.height; y += 1) {
+              pixels.set(
+                dib.pixels.subarray(y * dib.stride, (y + 1) * dib.stride),
+                (dib.height - 1 - y) * dib.stride,
+              );
+            }
+          }
+          bitmap = {
+            index: -1,
+            offset: 0,
+            headerSize: 40,
+            width: dib.width,
+            height: dib.height,
+            bitsPerPixel: dib.bitsPerPixel,
+            colorSpace: detectColorSpace(dib.bitsPerPixel, dib.stride, dib.width, dib.height, pixels),
+            stride: dib.stride,
+            pixelBytes: dib.pixelBytes,
+            compression: 1,
+            planes: 1,
+            imageCount: 1,
+            resolutionX: 0,
+            resolutionY: 0,
+            pixels,
+            hasRowPadding: dib.stride !== Math.ceil((dib.width * dib.bitsPerPixel) / 8),
+            mask: null,
+          };
+        }
+        this.resources.oleEmbeddings.set(index, { storage, native: entry.native, bitmap });
+      }
+    }
     for (const chunk of riff.root.walk()) {
       if (chunk.kind !== 'leaf') continue;
       const payload = payloadFor(chunk);
@@ -1832,6 +1914,11 @@ export class CdrDocument {
       }
     }
 
+    // An OLE object carries no paintable payload of its own; its `olel`
+    // record names the embedding whose presentation stands in for it.
+    const olelChunk = ownChunks.find((c) => c.name === 'olel');
+    if (olelChunk) this._attachOle(object, olelChunk, helpers);
+
     // Text story + style. `txsm` / `stlt` / `txtj` may sit either inside `lgob`
     // or directly under `LIST obj` (verified on `re19`), so the object's own
     // chunk set is used — nested child objects of a group are excluded.
@@ -1962,6 +2049,37 @@ export class CdrDocument {
       if (hit) return hit;
     }
     return null;
+  }
+
+  /**
+   * Attach an OLE embedding to its object.
+   *
+   * The `olel` record names the embedding (`u32` index at +4 → the
+   * `Embedding N` storage of the document's `ole2` compound file). The
+   * native object (a PSD on the corpus) is not decoded, but the storage's
+   * presentation is what Corel draws in its place, so the object paints
+   * as a bitmap and says what it really is through `object.ole`.
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {import('../riff.js').RiffChunk} chunk
+   * @param {{payloadFor: Function}} helpers
+   */
+  _attachOle(object, chunk, helpers) {
+    const payload = helpers.payloadFor(chunk);
+    let entry;
+    if (payload && payload.length >= 8) {
+      entry = this.resources.oleEmbeddings.get(u32(payload, 4));
+    }
+    if (!entry && this.resources.oleEmbeddings.size === 1) {
+      entry = [...this.resources.oleEmbeddings.values()][0];
+    }
+    if (!entry) return;
+    object.ole = { storage: entry.storage, native: entry.native, presented: entry.bitmap !== null };
+    if (entry.bitmap) {
+      object.bitmap = entry.bitmap;
+      if (object.kind === 'unknown') object.kind = 'bitmap';
+    }
   }
 
   /**

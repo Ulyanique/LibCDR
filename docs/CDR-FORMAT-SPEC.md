@@ -436,6 +436,8 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `usdn` | immediate | sequential document-order id | Likely |
 | `ftil` | 48 B | fill transform, identity on corpus | Likely |
 | `Bitmaps.dat` | var | file header + `'RI'` bitmap records, BGR24 rows (see §7.2) | Verified |
+| `olel` | 18 B | OLE object link: `u32` embedding number at +4 → the `Embedding N` storage of the document's `ole2` compound file. The object itself is a `loda` type code 10 with no geometry; the storage's presentation is what Corel paints | Verified (X4 business cards) |
+| `ole2` | var | OLE2 compound file (MS-CFB): one `Embedding N` storage per embedded object, holding `CONTENTS` (the native object — a Photoshop `8BPS` stream on the corpus), `\x01Ole`, `\x01CompObj` and `\x02OlePres000` (a metafile envelope around the presentation DIB Corel draws, 900×500 BGR24 at 254 dpi on the corpus). The library carves that DIB and attaches it as the object's bitmap; `object.ole` names the storage, native magic and whether a presentation was found | Verified (X4 business cards) |
 
 ### 7.1 `fild` / `outl` — colour blocks and gradients (Verified on `colorBarR5`, `leftMark`)
 

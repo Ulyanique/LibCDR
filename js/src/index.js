@@ -270,6 +270,7 @@ export {
   BITMAP_RECORD_HEADER,
 } from './bitmap/bitmaps.js';
 export { encodePng, zlibStore } from './bitmap/png.js';
+export { parseCompoundFile, extractOlePresentationBitmap } from './container/cfb.js';
 export { decodeBmp, bmpToPng } from './bitmap/bmp.js';
 export { base64Encode } from './bitmap/base64.js';
 

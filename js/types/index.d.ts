@@ -877,6 +877,18 @@ export interface BitmapsFile {
 }
 
 export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
+/** Parse an OLE2 compound file into its streams, by full path. */
+export declare function parseCompoundFile(bytes: Uint8Array): Map<string, Uint8Array> | null;
+/** Carve the first plausible DIB out of an OLE presentation stream. */
+export declare function extractOlePresentationBitmap(bytes: Uint8Array): {
+  width: number;
+  height: number;
+  bitsPerPixel: number;
+  stride: number;
+  pixelBytes: number;
+  pixels: Uint8Array;
+  topDown: boolean;
+} | null;
 export declare function bitmapToRgb(
   bitmap: CdrBitmap,
   options?: { flipY?: boolean; inkTargets?: InkTargets },
@@ -982,6 +994,13 @@ export declare class CdrObject {
   opacity: number | null;
   /** Raster an object of `loda` type code 5 paints. */
   bitmap: CdrBitmap | null;
+  /**
+   * OLE embedding behind this object, when it has an `olel` record: the
+   * `Embedding N` storage of the document's `ole2` compound file, the
+   * native object's format magic (`8BPS` for a Photoshop image) and
+   * whether the presentation Corel draws was carved out into `bitmap`.
+   */
+  ole: { storage: string; native: string | null; presented: boolean } | null;
   stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null } | null;
   text: {
     content: string;
