@@ -16,7 +16,7 @@
  * @module export/svg
  */
 
-import { cmykToCss, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
+import { cmykToCss, cmykToRgb, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
 import { bitmapThumbnail } from '../bitmap/bitmaps.js';
 import { encodePng } from '../bitmap/png.js';
 import { base64Encode } from '../bitmap/base64.js';
@@ -244,7 +244,7 @@ function renderObject(object, options, out, defs, rasters) {
     typeof object.opacity === 'number' && object.opacity < 1 ? ` fill-opacity="${fmt(object.opacity, 3)}"` : '';
   if (geometry?.type === 'path' && geometry.commands?.length) {
     const d = pathData(geometry.commands, geometry.closed);
-    const fill = gradientFill(object, defs, pathBox(geometry), options.inkTargets, options.cmykTransform) ?? flatFill;
+    const fill = fillPaint(object, defs, pathBox(geometry), options, rasters) ?? flatFill;
     out.push(
       `        <path${id} d="${d}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -262,7 +262,7 @@ function renderObject(object, options, out, defs, rasters) {
     const y = geometry.localY ?? -h;
     const rx = geometry.cornerRadius ? geometry.cornerRadius * Math.min(w, h) * 0.5 : 0;
     const fill =
-      gradientFill(object, defs, { x, y, width: w, height: h }, options.inkTargets, options.cmykTransform) ?? flatFill;
+      fillPaint(object, defs, { x, y, width: w, height: h }, options, rasters) ?? flatFill;
     out.push(
       `        <rect${id} x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" rx="${fmt(rx, 4)}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -277,7 +277,7 @@ function renderObject(object, options, out, defs, rasters) {
     const x = geometry.localX ?? 0;
     const y = geometry.localY ?? -2 * ry;
     const fill =
-      gradientFill(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options.inkTargets, options.cmykTransform) ?? flatFill;
+      fillPaint(object, defs, { x, y, width: 2 * rx, height: 2 * ry }, options, rasters) ?? flatFill;
     out.push(
       `        <ellipse${id} cx="${fmt(x + rx, 4)}" cy="${fmt(y + ry, 4)}" rx="${fmt(rx, 4)}" ry="${fmt(ry, 4)}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${attrs}/>`,
     );
@@ -287,7 +287,7 @@ function renderObject(object, options, out, defs, rasters) {
     // No decodable geometry: the object is shown as its bounding box, so the
     // gradient axis is computed in page coordinates.
     const fill =
-      gradientFill(
+      fillPaint(
         object,
         defs,
         {
@@ -296,8 +296,8 @@ function renderObject(object, options, out, defs, rasters) {
           width: object.bbox.width,
           height: object.bbox.height,
         },
-        options.inkTargets,
-        options.cmykTransform,
+        options,
+        rasters,
       ) ?? flatFill;
     out.push(
       `        <rect${id} x="${fmt(object.bbox.x, 4)}" y="${fmt(object.bbox.y, 4)}" width="${fmt(object.bbox.width, 4)}" height="${fmt(object.bbox.height, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"/>`,
@@ -666,6 +666,113 @@ function gradientFill(object, defs, box, targets, transform) {
   }
   defs.push('    </linearGradient>');
   return `url(#${id})`;
+}
+
+/**
+ * Emit a `<pattern>` for an object's pattern fill and return the `url(#…)`
+ * reference, or `null` when the object has none. The tile travels inside the
+ * SVG as a PNG, the same way bitmap objects do: a two-colour tile is
+ * recoloured from its 1-bit rows (a set bit takes the background ink, a
+ * clear bit the foreground — the order Corel's own pattern generator uses),
+ * a bitmap tile is the document raster itself.
+ *
+ * Tile size is in the object's local millimetres (`userSpaceOnUse`), so the
+ * object's transform carries the tiling along.
+ *
+ * @param {import('../model/document.js').CdrObject} object
+ * @param {string[]} defs
+ * @param {SvgOptions} options
+ * @param {Map<unknown, string>} rasters encoded tiles, one data URI per tile object
+ * @returns {string|null}
+ */
+function patternFill(object, defs, options, rasters) {
+  const pattern = object.fillPattern;
+  if (!pattern || !(pattern.widthMm > 0) || !(pattern.heightMm > 0)) return null;
+  let href = rasters.get(pattern);
+  if (!href) {
+    /** @type {{width: number, height: number, pixels: Uint8Array, channels: number}|null} */
+    let tile = null;
+    if (pattern.tile) {
+      const { width, height, bits } = pattern.tile;
+      const foreground = colorToRgb(pattern.color1, options.inkTargets, options.cmykTransform);
+      const background = colorToRgb(pattern.color2, options.inkTargets, options.cmykTransform);
+      const rowBytes = Math.ceil(width / 8);
+      const pixels = new Uint8Array(width * height * 4);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const byte = bits[y * rowBytes + (x >> 3)] ?? 0;
+          const rgb = byte & (0x80 >> (x & 7)) ? background : foreground;
+          const at = (y * width + x) * 4;
+          pixels[at] = rgb[0];
+          pixels[at + 1] = rgb[1];
+          pixels[at + 2] = rgb[2];
+          pixels[at + 3] = 255;
+        }
+      }
+      tile = { width, height, pixels, channels: 4 };
+    } else if (pattern.bitmap) {
+      tile = bitmapThumbnail(pattern.bitmap, Math.max(pattern.bitmap.width, 1), options.inkTargets);
+    }
+    if (!tile) return null;
+    const png = encodePng({
+      width: tile.width,
+      height: tile.height,
+      pixels: tile.pixels,
+      channels: tile.channels ?? 3,
+    });
+    href = `data:image/png;base64,${base64Encode(png)}`;
+    rasters.set(pattern, href);
+  }
+  const id = `pat-${object.id}`;
+  defs.push(
+    `    <pattern id="${escapeXml(id)}" patternUnits="userSpaceOnUse" width="${fmt(pattern.widthMm, 4)}" height="${fmt(pattern.heightMm, 4)}">`,
+    `      <image width="${fmt(pattern.widthMm, 4)}" height="${fmt(pattern.heightMm, 4)}" preserveAspectRatio="none" href="${href}"/>`,
+    '    </pattern>',
+  );
+  return `url(#${id})`;
+}
+
+/**
+ * An object's fill paint: its pattern if it has one, else its fountain
+ * gradient, else `null` (the caller falls back to the flat colour).
+ *
+ * @param {import('../model/document.js').CdrObject} object
+ * @param {string[]} defs
+ * @param {{x: number, y: number, width: number, height: number}|null} box local mm
+ * @param {SvgOptions} options
+ * @param {Map<unknown, string>} rasters
+ * @returns {string|null}
+ */
+function fillPaint(object, defs, box, options, rasters) {
+  return (
+    patternFill(object, defs, options, rasters) ??
+    gradientFill(object, defs, box, options.inkTargets, options.cmykTransform)
+  );
+}
+
+/**
+ * A model colour as an `[r, g, b]` triplet, through the same ink targets /
+ * ICC transform the flat fills use.
+ *
+ * @param {object|null} color
+ * @param {typeof import('../payload/common.js').INK_TARGETS} targets
+ * @param {SvgOptions['cmykTransform']} transform
+ * @returns {[number, number, number]}
+ */
+function colorToRgb(color, targets, transform) {
+  if (!color) return [0, 0, 0];
+  if (color.space === 'rgb') return [color.r, color.g, color.b];
+  if (color.space === 'cmyk') {
+    if (transform) {
+      const { r, g, b } = transform(color);
+      return /** @type {[number, number, number]} */ (
+        [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))))
+      );
+    }
+    const { r, g, b } = cmykToRgb(color, targets);
+    return [r, g, b];
+  }
+  return [0, 0, 0];
 }
 
 /**

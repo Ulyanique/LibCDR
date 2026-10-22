@@ -122,6 +122,7 @@ export {
   decodeObbx,
   decodeTrfd,
   decodeFild,
+  decodeBmpf,
   decodeOutl,
   decodeFont,
   embeddedFontNames,

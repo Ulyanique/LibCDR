@@ -59,6 +59,20 @@ import { COLOR_BLOCK_SIZE, COLOR_MODEL, cmyk, colorModelName, decodeColorBlock }
  */
 
 /**
+ * @typedef {object} FildPattern
+ * @property {number} id pattern / bitmap identifier the tile data is stored under
+ * @property {'two-color'|'bitmap'|'vector'|'texture'} kind
+ *   `7` two-colour (a 1-bit tile recoloured by `color1`/`color2`),
+ *   `9` bitmap, `10` full-colour vector pattern, `11` texture
+ * @property {number} widthMm tile width
+ * @property {number} heightMm tile height
+ * @property {number} rowOffsetPct row offset between tile rows, percent of the tile height
+ * @property {number} flags raw flag byte (`0x04` = tile is relative to the object)
+ * @property {Color|null} color1 foreground ink (two-colour patterns)
+ * @property {Color|null} color2 background ink (two-colour patterns)
+ */
+
+/**
  * @typedef {object} FildPayload
  * @property {number} fillId
  * @property {number} typeTag version word (1300 on X5+), `0` for short records
@@ -67,6 +81,7 @@ import { COLOR_BLOCK_SIZE, COLOR_MODEL, cmyk, colorModelName, decodeColorBlock }
  * @property {boolean} isEmpty short record or explicit "no fill"
  * @property {number} [fillType] raw fill type (`0` none, `1` solid, `2` fountain, `7` pattern)
  * @property {FildGradient|null} [gradient]
+ * @property {FildPattern|null} [pattern]
  * @property {string|null} [model] colour model name of `color`
  * @property {number|null} [spotIndex] palette index for a spot colour
  * @property {number|null} [spotTint] tint percentage for a spot colour
@@ -324,10 +339,86 @@ function findModernHeader(bytes) {
     const length = u32(bytes, at + 4);
     if (length > bytes.length - (at + 8)) continue;
     const fillType = u16(bytes, at + 8);
-    if (fillType > 8) continue;
+    if (fillType > 11) continue;
     return { version, fillType, body: at + 10 };
   }
   return null;
+}
+
+/**
+ * Pattern fills (types 7, 9, 10, 11) of the X5+ layout. The walk follows the
+ * offsets `CDRParser::readFild` uses; the facts that matter here:
+ *
+ * - type 7 (two-colour) stores the tile geometry first and the two inks as
+ *   ordinary colour blocks behind it;
+ * - types 9/10/11 sit behind the same optional sub-records (`0x640` with a
+ *   length, `0x514` with four bytes) the X7 writer puts in front of a solid
+ *   colour, and name the tile twice — the second id wins;
+ * - tile sizes are the document's raw units (1/10000 mm), so the stored
+ *   integer is already the size in 1/10000 mm.
+ *
+ * The two-colour inks are found by their `01 0C` colour prefix rather than by
+ * fixed offset, for the same reason solids are: X7 records interleave extra
+ * sub-records with the inks, and a landed prefix is a landed colour.
+ *
+ * @param {Uint8Array} bytes payload
+ * @param {number} body offset just after the fill-type word
+ * @param {number} fillType
+ * @param {number} version the 1300-family version word
+ * @returns {FildPattern|null}
+ */
+function decodeModernPattern(bytes, body, fillType, version) {
+  if (fillType === 7) {
+    if (body + 27 > bytes.length) return null;
+    const prefixes = findColorPrefixes(bytes, body + 20);
+    /** @type {(Color|null)[]} */
+    const inks = [];
+    for (const prefix of prefixes.slice(0, 2)) {
+      const decoded = decodeColorBlock(bytes, prefix + COLOR_PREFIX.length);
+      inks.push(decoded ? decoded.color : null);
+    }
+    if (inks.length === 0) {
+      // No prefixes: the inks sit at the fixed offsets of the plain layout
+      // (colour block, then 10 reserved bytes — 31 from Corel 16 on).
+      const first = decodeColorBlock(bytes, body + 33);
+      if (first) {
+        inks.push(first.color);
+        const second = decodeColorBlock(bytes, body + 33 + COLOR_BLOCK_SIZE + (version >= 1600 ? 31 : 10));
+        inks.push(second ? second.color : null);
+      }
+    }
+    return {
+      id: u32(bytes, body + 8),
+      kind: 'two-color',
+      widthMm: i32(bytes, body + 12) / 10000,
+      heightMm: i32(bytes, body + 16) / 10000,
+      rowOffsetPct: u16(bytes, body + 24) / 100,
+      flags: bytes[body + 26],
+      color1: inks[0] ?? null,
+      color2: inks[1] ?? null,
+    };
+  }
+  // Types 9 (bitmap), 10 (full-colour vector), 11 (texture): skip the
+  // optional sub-records, then the geometry, then the tile is named again.
+  let pos = body;
+  for (;;) {
+    if (pos + 4 > bytes.length) return null;
+    const tag = u32(bytes, pos);
+    if (tag === 0x640) pos += 8 + u32(bytes, pos + 4);
+    else if (tag === 0x514) pos += 8;
+    else break;
+  }
+  if (pos + 37 > bytes.length) return null;
+  return {
+    id: u32(bytes, pos + 36),
+    kind: fillType === 10 ? 'vector' : fillType === 11 ? 'texture' : 'bitmap',
+    widthMm: u32(bytes, pos + 4) / 10000,
+    heightMm: u32(bytes, pos + 8) / 10000,
+    rowOffsetPct: u16(bytes, pos + 16) / 100,
+    flags: bytes[pos + 18],
+    color1: null,
+    color2: null,
+  };
 }
 
 /**
@@ -376,9 +467,91 @@ function decodeModern(bytes) {
       model: null,
     };
   }
-  // Pattern and the remaining types keep their type so the caller can report
-  // them, but carry no colour this decoder understands.
+  if (fillType === 7 || fillType === 9 || fillType === 10 || fillType === 11) {
+    const pattern = decodeModernPattern(bytes, body, fillType, version);
+    if (pattern) {
+      return {
+        fillId,
+        typeTag: version,
+        guid: null,
+        // The background ink doubles as the flat colour for consumers that
+        // cannot tile; it is what the shape shows where the tile is empty.
+        color: pattern.color2 ?? null,
+        isEmpty: false,
+        fillType,
+        gradient: null,
+        pattern,
+      };
+    }
+  }
+  // The remaining types keep their type so the caller can report them, but
+  // carry nothing this decoder understands.
   return { fillId, typeTag: version, guid: null, color: null, isEmpty: true, fillType, gradient: null };
+}
+
+/**
+ * Two-colour pattern of the pre-X5 positional layout (`u32 id`, `u16 type`
+ * at offset 4): the tile id and geometry lead, the two inks follow as plain
+ * colour blocks with no marker in front of them.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{fillType: number, pattern: FildPattern}|null}
+ */
+function decodeLegacyPattern(bytes) {
+  if (bytes.length < 52) return null;
+  const fillType = u16(bytes, 4);
+  if (fillType !== 7) return null;
+  const first = decodeColorBlock(bytes, 28);
+  const second = decodeColorBlock(bytes, 28 + COLOR_BLOCK_SIZE);
+  return {
+    fillType,
+    pattern: {
+      id: u32(bytes, 8),
+      kind: 'two-color',
+      widthMm: i32(bytes, 12) / 10000,
+      heightMm: i32(bytes, 16) / 10000,
+      rowOffsetPct: u16(bytes, 24) / 100,
+      flags: bytes[26],
+      color1: first ? first.color : null,
+      color2: second ? second.color : null,
+    },
+  };
+}
+
+/**
+ * A `bmpf` chunk: the 1-bit tile a two-colour pattern fill recolours.
+ *
+ * ```text
+ * 0x00 u32 pattern_id
+ * 0x04 BITMAPINFOHEADER (40 bytes): width, height, planes, bpp = 1,
+ *      compression, image size — then the rows, 1 bit per pixel,
+ *      most-significant bit first, each row padded to a whole byte.
+ * ```
+ *
+ * The pixel rows are the last `image size` bytes of the chunk. Rows are
+ * returned top-down (BMP stores them bottom-up), ready to paint.
+ *
+ * @param {Uint8Array} bytes chunk payload
+ * @returns {{id: number, width: number, height: number, bits: Uint8Array}|null}
+ *   `bits` holds one byte per row of the packed 1-bit data, top row first
+ */
+export function decodeBmpf(bytes) {
+  if (!bytes || bytes.length < 28) return null;
+  if (u32(bytes, 4) !== 40) return null;
+  const width = u32(bytes, 8);
+  const height = u32(bytes, 12);
+  const bpp = u16(bytes, 18);
+  const dataSize = u32(bytes, 24);
+  if (bpp !== 1 || width === 0 || height === 0 || width > 4096 || height > 4096) return null;
+  if (dataSize === 0 || dataSize > bytes.length) return null;
+  const rowBytes = Math.ceil(width / 8);
+  if (dataSize < rowBytes * height) return null;
+  const stored = bytes.subarray(bytes.length - dataSize);
+  const bits = new Uint8Array(rowBytes * height);
+  for (let y = 0; y < height; y += 1) {
+    bits.set(stored.subarray((height - 1 - y) * rowBytes, (height - y) * rowBytes), y * rowBytes);
+  }
+  return { id: u32(bytes, 0), width, height, bits };
 }
 
 /**
@@ -404,6 +577,18 @@ export function decodeFild(bytes) {
   const legacy = decodeLegacySolid(bytes);
   if (legacy) {
     return { fillId, typeTag: legacy.fillType, guid: null, color: legacy.color, isEmpty: false };
+  }
+  const legacyPattern = decodeLegacyPattern(bytes);
+  if (legacyPattern) {
+    return {
+      fillId,
+      typeTag,
+      guid: null,
+      color: legacyPattern.pattern.color2 ?? null,
+      isEmpty: false,
+      fillType: legacyPattern.fillType,
+      pattern: legacyPattern.pattern,
+    };
   }
   const rawRiff = decodeRawRiffSolid(bytes);
   if (rawRiff) {

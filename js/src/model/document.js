@@ -40,7 +40,7 @@ import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont, embeddedFontNames } from '../payload/font.js';
 import { decodeEmbeddedFont, extractEmbeddedFontData } from '../container/embedded-font.js';
-import { decodeFild } from '../payload/fild.js';
+import { decodeFild, decodeBmpf } from '../payload/fild.js';
 import { decodeOutl } from '../payload/outl.js';
 import {
   decodeFillTransform,
@@ -77,8 +77,8 @@ const OBJECT_CONSUMED = new Set([
   'spid',
   'olel',
   // `ttil` is the tile transform of a pattern/texture fill: the same
-  // 6×f64 affine as `ftil` (identity on the corpus). Pattern fills are
-  // not painted yet, but the record is understood, not a gap.
+  // 6×f64 affine as `ftil` (identity on the corpus, so tiles paint
+  // untransformed until a file says otherwise).
   'ttil',
 ]);
 
@@ -204,6 +204,17 @@ export class CdrObject {
     /** @type {import('../bitmap/bitmaps.js').CdrBitmap|null} attached raster */
     this.bitmap = init.bitmap ?? null;
     /**
+     * Pattern fill resolved from a `fild` type 7/9/11 record: the tile
+     * geometry in millimetres plus the tile itself — packed 1-bit rows and
+     * the two inks for a two-colour pattern, a decoded raster for a bitmap
+     * pattern.
+     * @type {{kind: string, widthMm: number, heightMm: number, rowOffsetPct: number,
+     *   color1: object|null, color2: object|null,
+     *   tile: {width: number, height: number, bits: Uint8Array}|null,
+     *   bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}|null}
+     */
+    this.fillPattern = init.fillPattern ?? null;
+    /**
      * @type {{storage: string, native: string|null, presented: boolean}|null}
      *   OLE embedding behind this object (`olel` → `ole2` compound file)
      */
@@ -312,6 +323,18 @@ export class CdrObject {
       geometry: summarizeGeometry(this.geometry),
       fill: this.fill,
       fillGradient: this.fillGradient,
+      fillPattern: this.fillPattern
+        ? {
+            kind: this.fillPattern.kind,
+            widthMm: this.fillPattern.widthMm,
+            heightMm: this.fillPattern.heightMm,
+            tile: this.fillPattern.tile
+              ? { width: this.fillPattern.tile.width, height: this.fillPattern.tile.height }
+              : this.fillPattern.bitmap
+                ? { width: this.fillPattern.bitmap.width, height: this.fillPattern.bitmap.height }
+                : null,
+          }
+        : null,
       bitmap: this.bitmap
         ? { index: this.bitmap.index, width: this.bitmap.width, height: this.bitmap.height }
         : null,
@@ -436,7 +459,9 @@ export class CdrDocument {
      * @type {{fonts: object[], fillStyles: object[], outlineStyles: object[], bitmaps: object|null,
      *   fillStylesById: Map<number, object>, outlineStylesById: Map<number, object>,
      *   styleIds: Set<number>, objectStylesById: Map<number, {name: string|null, fillId: number|null, outlineId: number|null}>,
-     *   oleEmbeddings: Map<number, {storage: string, native: string|null, bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}>}}
+     *   oleEmbeddings: Map<number, {storage: string, native: string|null, bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}>,
+     *   patternBitmaps: Map<number, {id: number, width: number, height: number, bits: Uint8Array}>,
+     *   vectorPatterns: Map<number, Uint8Array>}}
      */
     this.resources = {
       fonts: [],
@@ -456,6 +481,17 @@ export class CdrDocument {
        * @type {Map<number, {storage: string, native: string|null, bitmap: import('../bitmap/bitmaps.js').CdrBitmap|null}>}
        */
       oleEmbeddings: new Map(),
+      /**
+       * 1-bit tiles of two-colour pattern fills (`bmpf` chunks), by pattern id
+       * @type {Map<number, {id: number, width: number, height: number, bits: Uint8Array}>}
+       */
+      patternBitmaps: new Map(),
+      /**
+       * Vector pattern payloads (`vpat` chunks: an embedded CMX document per
+       * fill id). Collected and exposed, not yet painted.
+       * @type {Map<number, Uint8Array>}
+       */
+      vectorPatterns: new Map(),
     };
     /** @type {object|null} */
     this.rootRiff = null;
@@ -1700,6 +1736,19 @@ export class CdrDocument {
         } catch {
           /* ignore */
         }
+      } else if (chunk.name === 'bmpf') {
+        try {
+          const tile = decodeBmpf(payload);
+          if (tile) this.resources.patternBitmaps.set(tile.id, tile);
+        } catch {
+          /* ignore */
+        }
+      } else if (chunk.name === 'vpat') {
+        // `u32 fill_id` + the embedded CMX document. Kept whole: a consumer
+        // that understands CMX gets the exact bytes Corel stored.
+        if (payload.length > 4) {
+          this.resources.vectorPatterns.set(u32(payload, 0), payload.subarray(4));
+        }
       } else if (chunk.name === 'outl') {
         try {
           const decoded = decodeOutl(payload);
@@ -2112,6 +2161,45 @@ export class CdrDocument {
    * @param {CdrObject} object
    * @returns {import('../bitmap/bitmaps.js').CdrBitmap|null}
    */
+  /**
+   * Resolve a decoded pattern descriptor to the tile it paints with.
+   *
+   * Two-colour patterns (type 7) tile with the 1-bit `bmpf` bitmap stored
+   * under the pattern id; bitmap/texture patterns (9/11) tile with the
+   * document raster of the same index. Vector patterns (10) carry an
+   * embedded CMX this build does not paint, and a pattern whose tile is
+   * absent resolves to `null` — the caller counts it as a loss rather than
+   * drawing something else in its place.
+   *
+   * @private
+   * @param {import('../payload/fild.js').FildPattern} pattern
+   * @returns {object|null}
+   */
+  _fillPatternFor(pattern) {
+    const base = {
+      kind: pattern.kind,
+      widthMm: pattern.widthMm,
+      heightMm: pattern.heightMm,
+      rowOffsetPct: pattern.rowOffsetPct,
+      color1: pattern.color1,
+      color2: pattern.color2,
+      tile: null,
+      bitmap: null,
+    };
+    if (!(base.widthMm > 0) || !(base.heightMm > 0)) return null;
+    if (pattern.kind === 'two-color') {
+      const tile = this.resources.patternBitmaps.get(pattern.id);
+      if (!tile) return null;
+      return { ...base, tile };
+    }
+    if (pattern.kind === 'bitmap' || pattern.kind === 'texture') {
+      const bitmap = this.bitmaps().find((entry) => entry.index === pattern.id) ?? null;
+      if (!bitmap) return null;
+      return { ...base, bitmap };
+    }
+    return null;
+  }
+
   _bitmapFor(object) {
     const bitmaps = this.bitmaps();
     if (bitmaps.length === 0) return null;
@@ -2627,6 +2715,20 @@ export class CdrDocument {
    */
   _applyFillRef(object, fillId, refKey) {
     const style = this.resources.fillStylesById.get(fillId);
+    if (style?.pattern) {
+      object.styleRefs = { ...object.styleRefs, [refKey]: fillId };
+      const fillPattern = this._fillPatternFor(style.pattern);
+      if (fillPattern) {
+        object.fillPattern = fillPattern;
+        // The background ink is the honest flat colour underneath the tile.
+        if (style.color) object.fill = { ...style.color };
+        return 'resolved';
+      }
+      // The record is understood but its tile is not in hand (a vector
+      // pattern's CMX, a bitmap id this build cannot place): still a loss,
+      // still counted.
+      return 'unsupported';
+    }
     if (style?.color || style?.gradient) {
       if (style.gradient) {
         // A fountain fill lives in the same style record: draw the ramp and

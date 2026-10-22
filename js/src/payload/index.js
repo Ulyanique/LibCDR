@@ -12,7 +12,7 @@
 import { CONFIDENCE } from '../errors.js';
 import { decodeBbox, decodeObbx } from './bbox.js';
 import { decodeTrfd } from './trfd.js';
-import { decodeFild } from './fild.js';
+import { decodeFild, decodeBmpf } from './fild.js';
 import { decodeOutl } from './outl.js';
 import { decodeFont, embeddedFontNames } from './font.js';
 import { decodeStlt, decodeObjectStyleTable } from './stlt.js';
@@ -140,6 +140,7 @@ export {
   decodeObbx,
   decodeTrfd,
   decodeFild,
+  decodeBmpf,
   decodeOutl,
   decodeFont,
   embeddedFontNames,

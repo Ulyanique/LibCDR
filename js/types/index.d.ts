@@ -667,6 +667,9 @@ export declare function decodeObbx(bytes: Uint8Array): {
 };
 export declare function decodeTrfd(bytes: Uint8Array): DecodedTrfd;
 export declare function decodeFild(bytes: Uint8Array): DecodedFild;
+export declare function decodeBmpf(
+  bytes: Uint8Array,
+): { id: number; width: number; height: number; bits: Uint8Array } | null;
 export declare function decodeOutl(bytes: Uint8Array): DecodedOutl;
 export interface DecodedFont {
   fontId: number;
@@ -1012,6 +1015,21 @@ export declare class CdrObject {
   fill: CmykColor | RgbColor | null;
   /** Two-stop fountain fill (`fill.type == "2"`), rendered as a linear gradient. */
   fillGradient: FountainFill | null;
+  /**
+   * Pattern fill resolved from a `fild` record of type 7/9/11: tile size in
+   * millimetres, the two inks of a two-colour pattern and the tile itself
+   * (packed 1-bit rows) or the document raster it tiles with.
+   */
+  fillPattern: {
+    kind: 'two-color' | 'bitmap' | 'vector' | 'texture';
+    widthMm: number;
+    heightMm: number;
+    rowOffsetPct: number;
+    color1: CmykColor | RgbColor | null;
+    color2: CmykColor | RgbColor | null;
+    tile: { width: number; height: number; bits: Uint8Array } | null;
+    bitmap: CdrBitmap | null;
+  } | null;
   /** Fill opacity 0..1 from the `0x1f40` `loda` argument, or `null`. */
   opacity: number | null;
   /** Raster an object of `loda` type code 5 paints. */
