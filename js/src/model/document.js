@@ -75,6 +75,10 @@ const OBJECT_CONSUMED = new Set([
   'usdn',
   'spid',
   'olel',
+  // `ttil` is the tile transform of a pattern/texture fill: the same
+  // 6×f64 affine as `ftil` (identity on the corpus). Pattern fills are
+  // not painted yet, but the record is understood, not a gap.
+  'ttil',
 ]);
 
 /**
@@ -2267,6 +2271,67 @@ export class CdrDocument {
     return false;
   }
 
+  /**
+   * Last-resort placement: stretch a path candidate so its local AABB
+   * becomes the object's box (pulled back through the transform).
+   *
+   * @private
+   * @param {CdrObject} object
+   * @param {object[]} candidates
+   * @returns {boolean}
+   */
+  _fitPathToBox(object, candidates) {
+    if (!object.bbox || object.children.length) return false;
+    const matrix = object.transform?.matrix;
+    // The box in the local frame: page corners pulled through the
+    // inverse matrix (identity when the object has no transform).
+    let tx1 = object.bbox.x * UNITS_PER_MM;
+    let ty1 = object.bbox.y * UNITS_PER_MM;
+    let tx2 = (object.bbox.x + object.bbox.width) * UNITS_PER_MM;
+    let ty2 = (object.bbox.y + object.bbox.height) * UNITS_PER_MM;
+    if (matrix) {
+      const det = matrix.xx * matrix.yy - matrix.xy * matrix.yx;
+      if (Math.abs(det) < 1e-12) return false;
+      const inv = (x, y) => ({
+        x: (matrix.yy * (x - matrix.tx) - matrix.xy * (y - matrix.ty)) / det,
+        y: (matrix.xx * (y - matrix.ty) - matrix.yx * (x - matrix.tx)) / det,
+      });
+      const corners = [inv(tx1, ty1), inv(tx2, ty1), inv(tx1, ty2), inv(tx2, ty2)];
+      tx1 = Math.min(...corners.map((p) => p.x));
+      tx2 = Math.max(...corners.map((p) => p.x));
+      ty1 = Math.min(...corners.map((p) => p.y));
+      ty2 = Math.max(...corners.map((p) => p.y));
+    }
+    for (const geometry of candidates) {
+      if (geometry?.kind !== 'path' || !geometry.commands?.length) continue;
+      const xs = geometry.commands.map((c) => c.x);
+      const ys = geometry.commands.map((c) => c.y);
+      const lx1 = Math.min(...xs);
+      const lx2 = Math.max(...xs);
+      const ly1 = Math.min(...ys);
+      const ly2 = Math.max(...ys);
+      if (!(lx2 > lx1) || !(ly2 > ly1)) continue;
+      const sx = (tx2 - tx1) / (lx2 - lx1);
+      const sy = (ty2 - ty1) / (ly2 - ly1);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx === 0 || sy === 0) continue;
+      const mapX = (x) => tx1 + (x - lx1) * sx;
+      const mapY = (y) => ty1 + (y - ly1) * sy;
+      const commands = geometry.commands.map((c) => ({
+        ...c,
+        x: mapX(c.x),
+        y: mapY(c.y),
+        ...(Number.isFinite(c.c1x) ? { c1x: mapX(c.c1x), c1y: mapY(c.c1y) } : {}),
+        ...(Number.isFinite(c.c2x) ? { c2x: mapX(c.c2x), c2y: mapY(c.c2y) } : {}),
+      }));
+      this._setGeometry(object, { ...geometry, commands, points: commands.map((c) => ({ x: c.x, y: c.y, flag: 0 })) }, 1, 1);
+      if (object.geometry) {
+        object.geometry.fittedToBox = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
   _geometryFitsBox(object) {
     const matrix = object.transform?.matrix;
     if (!matrix || !object.bbox) return true;
@@ -2321,6 +2386,13 @@ export class CdrDocument {
     // (`gameboard.cdr` has twelve such outlines). Shifting the contour onto the
     // box recovers the shape; refusing it leaves a hole in the page.
     if (!object.geometry) this._fitLoosePath(object, [loda.geometry, ...(loda.geometryAlternates ?? [])], scaleX, scaleY);
+    // Legacy writers can store an outline in its creation frame at a size
+    // the object's transform does not reproduce (an X3 polygon keeps the
+    // pentagon it was drawn as; the resize lives only in the box). When
+    // no candidate lands on the box, stretch the outline onto it: the
+    // box is authoritative for where the shape sits, and a fitted
+    // outline beats an invisible object.
+    if (!object.geometry) this._fitPathToBox(object, [loda.geometry, ...(loda.geometryAlternates ?? [])]);
 
     // A rectangle or ellipse whose size section did not parse still has a box
     // and a type code: say what it is, so consumers (the viewer's labels, the

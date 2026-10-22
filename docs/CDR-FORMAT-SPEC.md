@@ -433,7 +433,7 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 |-------|------|-----------|------------|
 | `bbox` | 16 B | `i32 x1, y1, x2, y2` (Y-up quad) | Verified |
 | `obbx` | 32 B | tight quad + loose/control-point quad | Likely |
-| `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28`; pre-X5: argument table, matrix at `0x20` (§2.8) | Verified |
+| `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28`; pre-X5: argument table, matrix at `0x20` (§2.8). X3 (`CDRD`) records carry a `[u32 version][u32 size]` header before the `0x08` type word, and several matrix records **compose in table order** (placement, then flip) | Verified |
 | `loda` | var | object/layer blob: header, section table, geometry, inline JSON, UTF-16 names | Verified (see §8) |
 | `fild` | 8+ B | style resource: `u32 fillId`, then a **tag chain** (`u32 id, u32 length`) until `id == 1`, then `u16 fillType` and its body: solid = `01 0C 00 00 00` + colour block, fountain = a stop table (§7.1). Older records put a `2400` tag + GUID in front of the chain. An 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Verified |
 | `outl` | 237 / 293 B | style resource: same tag chain, then `u16 lineType, u16 caps, u16 join, i32 width, u16 stretch, [2], i32 angle, [46]`, colour block, `[16]`, dash table (§7.1) | Verified |
@@ -446,6 +446,7 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `flgs` | immediate | bit flags, `0x00010000` = master/desktop scope | Likely |
 | `usdn` | immediate | sequential document-order id | Likely |
 | `ftil` | 48 B | fill transform, identity on corpus | Likely |
+| `ttil` | 48 B | tile transform of a pattern/texture fill: the same 6 × `f64` affine as `ftil` (identity wherever seen). Understood but not painted yet — pattern fills are still rendered as their base colour | Verified (X3) |
 | `Bitmaps.dat` | var | file header + `'RI'` bitmap records, BGR24 rows (see §7.2) | Verified |
 | `olel` | 18 B | OLE object link: `u32` embedding number at +4 → the `Embedding N` storage of the document's `ole2` compound file. The object itself is a `loda` type code 10 with no geometry; the storage's presentation is what Corel paints | Verified (X4 business cards) |
 | `ole2` | var | OLE2 compound file (MS-CFB): one `Embedding N` storage per embedded object, holding `CONTENTS` (the native object — a Photoshop `8BPS` stream on the corpus), `\x01Ole`, `\x01CompObj` and `\x02OlePres000` (a metafile envelope around the presentation DIB Corel draws, 900×500 BGR24 at 254 dpi on the corpus). The library carves that DIB and attaches it as the object's bitmap; `object.ole` names the storage, native magic and whether a presentation was found | Verified (X4 business cards) |

@@ -29,6 +29,12 @@
  * `0.35307, 0, -25000, 0, 1, 75000` — a 0.353 scale on `xx`, i.e. the local
  * horizontal axis mapped onto the page's vertical one.
  *
+ * X3 (`CDRD`, CoreVersion 1300) prefixes each record with
+ * `[u32 version][u32 size]` before the same `0x08` type word, and writes
+ * the transform as a **chain**: a polygon in `29 - 06- 2022.cdr` carries
+ * a placement record and a flip record that only compose into the matrix
+ * its box confirms. Records apply in table order.
+ *
  * Evidence (Verified on the differential corpus):
  * - `re02 → re11` (move +10 mm): only `tx` changes, by `+100 000` units.
  * - `re12` (rotate 45°): `atan2(yx, xx) ≈ 45°`, scales match the unrotated case.
@@ -70,13 +76,25 @@ function decodeLegacyTrfd(bytes) {
   const argsAt = view.getUint32(8, true);
   if (numArgs === 0 || numArgs > 64) return null;
   if (argsAt < 12 || argsAt + 4 * numArgs > bytes.length) return null;
+  /** @type {AffineMatrix|null} */
+  let composed = null;
   for (let i = 0; i < numArgs; i += 1) {
     const at = view.getUint32(argsAt + i * 4, true);
     if (at + 2 > bytes.length) continue;
-    if (view.getUint16(at, true) !== 0x08) continue;
-    // 6 reserved bytes, then the matrix (CoreVersion >= 600).
-    const start = at + 8;
-    if (start + 48 > bytes.length) continue;
+    // Two arg framings carry a matrix: the bare one (`u16` type 0x08,
+    // 6 reserved bytes, matrix) and the X3 one, whose record starts
+    // with `[u32 version][u32 size]` before the same type word.
+    let start = -1;
+    if (view.getUint16(at, true) === 0x08) start = at + 8;
+    else if (
+      at + 16 <= bytes.length &&
+      view.getUint32(at, true) >= 600 &&
+      view.getUint32(at, true) <= 3000 &&
+      view.getUint16(at + 8, true) === 0x08
+    ) {
+      start = at + 16;
+    }
+    if (start < 0 || start + 48 > bytes.length) continue;
     /** @type {AffineMatrix} */
     const matrix = {
       xx: f64(bytes, start),
@@ -89,9 +107,11 @@ function decodeLegacyTrfd(bytes) {
     if (!Object.values(matrix).every((v) => Number.isFinite(v))) continue;
     if (Math.abs(matrix.xx) > 1e9 || Math.abs(matrix.yy) > 1e9) continue;
     if (Math.abs(matrix.tx) > 1e12 || Math.abs(matrix.ty) > 1e12) continue;
-    return matrix;
+    // Several transform records form a chain (an X3 polygon carries a
+    // placement record and a flip record); they apply in table order.
+    composed = composed ? multiplyMatrices(matrix, composed) : matrix;
   }
-  return null;
+  return composed;
 }
 
 /**

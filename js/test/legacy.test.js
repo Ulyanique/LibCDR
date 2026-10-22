@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrArchive, CdrDocument, RiffFile, decodeOutl, decodeFild, decodeTrfd } from '../src/index.js';
+import { CdrArchive, CdrDocument, RiffFile, decodeOutl, decodeFild, decodeTrfd, decodeLoda } from '../src/index.js';
 import { previewPng } from '../../web/fidelity.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -231,4 +231,51 @@ test('legacy: trfd reads the argument table and its matrix offset', () => {
     yy: 1,
     ty: 75000,
   });
+});
+
+test('legacy: X3 trfd records carry a version header and compose in order', () => {
+  // CDRD (CoreVersion 1300) arg records start with [u32 version][u32 size]
+  // before the 0x08 type word; a polygon's transform is a chain of them
+  // (a placement record, then a flip record). Verified on `29 - 06- 2022.cdr`.
+  const record = (matrix) => {
+    const bytes = new Uint8Array(8 + 8 + 48);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, 1300, true);
+    view.setUint32(4, bytes.length, true);
+    view.setUint16(8, 0x08, true);
+    matrix.forEach((value, i) => view.setFloat64(16 + i * 8, value, true));
+    return bytes;
+  };
+  const concat = (...parts) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const part of parts) { out.set(part, at); at += part.length; }
+    return out;
+  };
+  const first = record([1, 0, 100, 0, 1, -50]);
+  const second = record([-1, 0, -1000, 0, -1, 2000]);
+  const header = new Uint8Array(16 + 8);
+  const hv = new DataView(header.buffer);
+  hv.setUint32(0, header.length + first.length + second.length, true);
+  hv.setUint32(4, 2, true); // numArgs
+  hv.setUint32(8, 16, true); // argsOffset
+  hv.setUint32(12, 0xffff, true); // filler
+  hv.setUint32(16, header.length, true);
+  hv.setUint32(20, header.length + first.length, true);
+  const { matrix } = decodeTrfd(concat(header, first, second));
+  assert.ok(matrix);
+  // flip ∘ placement: x' = -(x + 100) - 1000, y' = -(y - 50) + 2000
+  assert.deepEqual(matrix, { xx: -1, xy: 0, tx: -1100, yx: 0, yy: -1, ty: 2050 });
+});
+
+test('legacy: loda type codes 37/38 are path objects, not unknown', () => {
+  for (const code of [37, 38]) {
+    const bytes = new Uint8Array(64);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, bytes.length, true);
+    view.setUint32(16, code, true);
+    const decoded = decodeLoda(bytes);
+    assert.equal(decoded.typeCode, code);
+    assert.equal(decoded.objectKind, 'path');
+  }
 });

@@ -1055,7 +1055,9 @@ export function decodeLoda(bytes) {
   let typeCode = null;
   if (bytes.length >= 20) {
     const code = u32(bytes, 16);
-    if (code > 0 && code < 32) typeCode = code;
+    // 37/38 are real path codes (see kindFromCode); the bound only
+    // guards against reading a random word as a type.
+    if (code > 0 && code < 64) typeCode = code;
   }
   const objectKind = kindFromCode(typeCode ?? -1);
 
