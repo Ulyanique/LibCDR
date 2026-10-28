@@ -386,6 +386,18 @@ export function extractFountain(bytes) {
 function extractOpacity(bytes, offsets) {
   const at = offsets.get(0x1f40);
   if (at === undefined) return null;
+  // Modern writers wrap this argument in a sub-record (`0x514` / `0x640`
+  // tag + length, the same framing `fild` uses). The fixed offsets below
+  // land in that record's zero padding and would read a fully transparent
+  // object where Corel shows an opaque one — every wrapped record in the
+  // real-file corpus (55 objects across six documents) is an opaque shape
+  // carrying the wrap. The wrapped layout's own opacity field is not
+  // identified yet, so the honest answer for it is "no opacity argument",
+  // not zero.
+  if (at + 4 <= bytes.length) {
+    const tag = u32(bytes, at);
+    if (tag === 0x514 || tag === 0x640) return null;
+  }
   for (const skip of [14, 10]) {
     if (at + skip + 2 > bytes.length) continue;
     const value = u16(bytes, at + skip);

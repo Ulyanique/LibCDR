@@ -2201,7 +2201,14 @@ export class CdrDocument {
   }
 
   _bitmapFor(object) {
-    const bitmaps = this.bitmaps();
+    // A transparency mask stays in the record list (its colour record points
+    // at it through `.mask`), but it is not a picture an object can paint:
+    // counting it makes a one-photo document look like a two-image one and
+    // the photo never attaches (`cap.cdr`: one 1118×1118 photo + its mask,
+    // and the only object on the page drew nothing).
+    const all = this.bitmaps();
+    const masks = new Set(all.map((bitmap) => bitmap.mask).filter(Boolean));
+    const bitmaps = all.filter((bitmap) => !masks.has(bitmap));
     if (bitmaps.length === 0) return null;
     if (bitmaps.length === 1) return bitmaps[0];
     const raw = object.loda?.raw;
