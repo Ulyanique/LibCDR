@@ -35,7 +35,7 @@ import {
   rectExtentsMm,
   rectSizeMm,
 } from '../payload/loda.js';
-import { decodeStlt, decodeObjectStyleTable } from '../payload/stlt.js';
+import { decodeStlt, decodeStltTextStyles, decodeObjectStyleTable } from '../payload/stlt.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeFont, embeddedFontNames } from '../payload/font.js';
@@ -189,7 +189,7 @@ export class CdrObject {
     this.stroke = init.stroke ?? null;
     /** @type {number|null} fill opacity 0..1 from the `0x1f40` `loda` argument */
     this.opacity = init.opacity ?? null;
-    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, spnd: number|null, txtjField: number|null}|null} */
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null}|null} */
     this.text = init.text ?? null;
     /** @type {CdrObject[]} */
     this.children = init.children ?? [];
@@ -2055,12 +2055,15 @@ export class CdrDocument {
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
+    /** @type {import('../payload/txsm.js').TxsmCharacterStyle|null} */
+    let characterStyle = null;
     for (const chunk of ownChunks) {
       if (chunk.name === 'txsm' && textContent === null) {
         const payload = helpers.payloadFor(chunk);
         if (payload) {
           try {
             const decoded = decodeTxsm(payload);
+            characterStyle = decoded.character ?? characterStyle;
             if (decoded.text) {
               textContent = decoded.text;
               object.kind = 'text';
@@ -2082,7 +2085,17 @@ export class CdrDocument {
         }
       } else if (chunk.name === 'spnd' && spnd === null) {
         const entry = this._indirections.get(chunk.offset);
-        if (entry?.record.isImmediate) spnd = decodeSpnd(entry.record).value;
+        if (entry?.record.isImmediate) {
+          spnd = decodeSpnd(entry.record).value;
+        } else {
+          // Older writers (req06 v15) store the index inline instead of
+          // as an immediate indirection: a bare `u32` payload.
+          const payload = helpers.payloadFor(chunk);
+          if (payload && payload.length >= 4) {
+            const value = u32(payload, 0);
+            if (value > 0 && value <= 4096) spnd = value;
+          }
+        }
       } else if (chunk.name === 'txtj' && txtjField === null) {
         const payload = helpers.payloadFor(chunk);
         if (payload) {
@@ -2095,10 +2108,23 @@ export class CdrDocument {
       }
     }
     if (textContent !== null) {
+      // Writers without a `txsm` JSON character style (req06 v15) keep
+      // typography only in the document `stlt` records, keyed by `spnd`.
+      const spndStyle = characterStyle ? null : this._textStyleForSpnd(spnd);
       object.text = {
         content: textContent,
-        fontFamily: object.loda?.fontFamily ?? this.resources.fonts.find((f) => f.family)?.family ?? null,
-        fontSizePt: fontSizePt ?? this._documentFontSizePt(),
+        // The `txsm` character style is the object's own typography; the
+        // `stlt` value is only a fallback (its first record is a document
+        // default — 12 pt on req06, whatever the object's real size).
+        fontFamily:
+          characterStyle?.fontFamily ??
+          object.loda?.fontFamily ??
+          this.resources.fonts.find((f) => f.family)?.family ??
+          null,
+        fontSizePt:
+          characterStyle?.fontSizePt ?? spndStyle?.fontSizePt ?? fontSizePt ?? this._documentFontSizePt(),
+        bold: characterStyle?.bold ?? spndStyle?.bold ?? false,
+        italic: characterStyle?.italic ?? spndStyle?.italic ?? false,
         spnd,
         txtjField,
       };
@@ -2836,6 +2862,50 @@ export class CdrDocument {
       }
     }
     return null;
+  }
+
+  /**
+   * Text style from the document `stlt` records for an object's `spnd`
+   * index (`records[spnd % count]` — see `decodeStltTextStyles`).
+   *
+   * @private
+   * @param {number|null} spnd
+   * @returns {{fontSizePt: number, bold: boolean, italic: boolean}|null}
+   */
+  _textStyleForSpnd(spnd) {
+    if (!spnd || !this.rootRiff) return null;
+    if (this._stltTextStyles === undefined) {
+      this._stltTextStyles = null;
+      for (const chunk of this.rootRiff.chunks()) {
+        let payload = null;
+        if (chunk.isList && chunk.form === 'stlt') {
+          const bytes = this.rootRiff.bytes;
+          const start = chunk.dataOffset ?? 0;
+          const end = Math.min(bytes.length, start + Math.max(0, chunk.size ?? 0));
+          payload = bytes.subarray(start, end);
+        } else if (chunk.name === 'stlt') {
+          const entry = this._indirections.get(chunk.offset);
+          if (!entry?.target.path) continue;
+          const stream = this.archive.streamByPath(entry.target.path);
+          if (!stream) continue;
+          payload = stream.subarray(entry.record.offset, entry.record.end);
+        } else {
+          continue;
+        }
+        try {
+          const styles = decodeStltTextStyles(payload);
+          if (styles.length >= 2) {
+            this._stltTextStyles = styles;
+            break;
+          }
+        } catch {
+          /* keep looking */
+        }
+      }
+    }
+    const styles = this._stltTextStyles;
+    if (!styles) return null;
+    return styles[spnd % styles.length] ?? null;
   }
 
   /**

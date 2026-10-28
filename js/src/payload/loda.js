@@ -389,14 +389,23 @@ function extractOpacity(bytes, offsets) {
   // Modern writers wrap this argument in a sub-record (`0x514` / `0x640`
   // tag + length, the same framing `fild` uses). The fixed offsets below
   // land in that record's zero padding and would read a fully transparent
-  // object where Corel shows an opaque one — every wrapped record in the
-  // real-file corpus (55 objects across six documents) is an opaque shape
-  // carrying the wrap. The wrapped layout's own opacity field is not
-  // identified yet, so the honest answer for it is "no opacity argument",
-  // not zero.
+  // object where Corel shows an opaque one. The req05 ladder (Corel
+  // 15–27, uniform transparency 0/50/80 %) identifies the wrapped layout:
+  // an `f64` **percent** sits at record offset 69 (50.0 and 80.0 on all
+  // fifteen versions; the opaque square carries no `0x1f40` argument at
+  // all). From 2017 on, the inline JSON additionally repeats non-default
+  // values as `transparency.uniformTransparency` (a 0..1 fraction); the
+  // binary field is the one that is always present, so it wins when the
+  // two disagree.
   if (at + 4 <= bytes.length) {
     const tag = u32(bytes, at);
-    if (tag === 0x514 || tag === 0x640) return null;
+    if (tag === 0x514 || tag === 0x640) {
+      if (at + 77 <= bytes.length) {
+        const percent = f64(bytes, at + 69);
+        if (Number.isFinite(percent) && percent > 0 && percent <= 100) return 1 - percent / 100;
+      }
+      return null;
+    }
   }
   for (const skip of [14, 10]) {
     if (at + skip + 2 > bytes.length) continue;

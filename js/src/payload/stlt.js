@@ -34,6 +34,55 @@ export function decodeStlt(bytes) {
 }
 
 /**
+ * Decode the **text-style records** at the head of a document `stlt`
+ * table (the layout req06's ladder calibrates).
+ *
+ * ```text
+ * [u32 'stlt']?            // present when the body comes from a LIST
+ * u32 count
+ * … header words …
+ * count × 60-byte records at offset 124 (+4 behind the magic):
+ *   +0  u32 sizeRaw        // 42333 = 12 pt, same units as outline width
+ *   +4  u32 sizeRaw        // repeated on the corpus
+ *   +8  u32 sizeRaw        // repeated on the corpus
+ *   +12 u32 attributeFlags // 64 regular, 128 italic, 4096 bold
+ *   +24 u32 recordId
+ * ```
+ *
+ * The records are stored rotated by one: the object whose `spnd` index
+ * is `count` uses record 0, so an object maps as `records[spnd % count]`
+ * (req06: spnd 1…5 → 14/18/48/24/12 pt, with the italic and bold flags
+ * landing on the right objects). One ladder is thin evidence for the
+ * rotation, so callers should only use this when the object's own
+ * `txsm` character style is unavailable.
+ *
+ * @param {Uint8Array} bytes document `stlt` payload or `LIST stlt` body
+ * @returns {{fontSizePt: number, bold: boolean, italic: boolean}[]}
+ */
+export function decodeStltTextStyles(bytes) {
+  const magic =
+    bytes.length >= 4 && bytes[0] === 0x73 && bytes[1] === 0x74 && bytes[2] === 0x6c && bytes[3] === 0x74 ? 4 : 0;
+  if (bytes.length < magic + 128) return [];
+  const count = u32(bytes, magic);
+  if (count < 1 || count > 64) return [];
+  /** @type {{fontSizePt: number, bold: boolean, italic: boolean}[]} */
+  const records = [];
+  for (let i = 0; i < count; i += 1) {
+    const at = magic + 124 + i * 60;
+    if (at + 16 > bytes.length) break;
+    const raw = u32(bytes, at);
+    if (raw < 3_000 || raw > 1_200_000) break;
+    const flags = u32(bytes, at + 12);
+    records.push({
+      fontSizePt: unitsToPt(raw),
+      bold: (flags & 0x1000) !== 0,
+      italic: (flags & 0x80) !== 0,
+    });
+  }
+  return records;
+}
+
+/**
  * Patch the font size in place.
  *
  * @param {Uint8Array} bytes

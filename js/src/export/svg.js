@@ -390,9 +390,11 @@ function renderText(object, options, out) {
         : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
     )
     .join('');
+  const weightAttr = text.bold ? ' font-weight="bold"' : '';
+  const styleAttr = text.italic ? ' font-style="italic"' : '';
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
   out.push(
-    `          <text x="0" y="0" fill="${fill}" font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}" xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
+    `          <text x="0" y="0" fill="${fill}" font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
 }

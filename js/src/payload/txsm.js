@@ -29,6 +29,7 @@
 import { BinaryError } from '../errors.js';
 import { u32 } from '../binary/reader.js';
 import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
+import { unitsToPt } from './common.js';
 
 /**
  * @typedef {object} TxsmString
@@ -39,17 +40,91 @@ import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
  */
 
 /**
+ * @typedef {object} TxsmCharacterStyle
+ * @property {string|null} fontFamily
+ * @property {number|null} fontSizePt
+ * @property {boolean} bold
+ * @property {boolean} italic
+ */
+
+/**
  * Decode a `txsm` payload.
  *
  * @param {Uint8Array} bytes
- * @returns {{strings: TxsmString[], text: string|null}}
+ * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null}}
  */
 export function decodeTxsm(bytes) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
   const trailing = extractTrailingStory(bytes);
   const scanned = extractStrings(bytes).filter((string) => string.text !== trailing?.text);
   const strings = trailing ? [trailing, ...scanned] : scanned;
-  return { strings, text: strings[0]?.text ?? null };
+  return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes) };
+}
+
+/**
+ * The paragraph-style table inside `txsm` carries a JSON character style
+ * per style (`{"character":{"latin":{"font":"Arial","size":"84667",…}}}`).
+ * This is the only place the *actual* point size of a modern text object
+ * survives: the document `stlt` table's first record is a 12 pt default
+ * that every object used to inherit (the req06 ladder — 12/24 bold/
+ * 48 italic/18 pt — read 12 pt across the board before this). `size` is
+ * in raw page units (see `unitsToPt`); `weight` is the same scale the
+ * `stlt` records use (64 regular, 4096 bold on the calibrated corpus);
+ * `italic` is a separate flag in the same block. The `latin` script block
+ * is authoritative — `farEast` names a fallback font (MS Gothic) and
+ * `RTL` mirrors `latin` on the corpus.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {TxsmCharacterStyle|null}
+ */
+function extractCharacterStyle(bytes) {
+  // Corel X6-era writers (req06 v16) store the same JSON as UTF-16LE;
+  // newer ones use Latin-1. The UTF-16 run can start on either byte
+  // alignment, so try both.
+  return (
+    extractCharacterStyleFromText(decodeLatin1(bytes)) ??
+    extractCharacterStyleFromText(decodeUtf16le(bytes, false)) ??
+    extractCharacterStyleFromText(decodeUtf16le(bytes.subarray(1), false))
+  );
+}
+
+/**
+ * @param {string} text
+ * @returns {TxsmCharacterStyle|null}
+ */
+function extractCharacterStyleFromText(text) {
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== '{') continue;
+    let depth = 0;
+    let parsed = null;
+    for (let end = start; end < text.length; end += 1) {
+      if (text[end] === '{') depth += 1;
+      else if (text[end] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            parsed = JSON.parse(text.slice(start, end + 1));
+          } catch {
+            parsed = null;
+          }
+          break;
+        }
+      }
+    }
+    const character = parsed?.character;
+    if (!character || typeof character !== 'object') continue;
+    const block = character.latin ?? character.RTL ?? character.farEast;
+    if (!block || typeof block !== 'object') continue;
+    const sizeRaw = Number.parseInt(block.size, 10);
+    const weight = Number.parseInt(block.weight, 10);
+    return {
+      fontFamily: typeof block.font === 'string' && block.font ? block.font : null,
+      fontSizePt: Number.isFinite(sizeRaw) && sizeRaw > 0 ? unitsToPt(sizeRaw) : null,
+      bold: Number.isFinite(weight) && weight >= 1024,
+      italic: block.italic === '1' || block.italic === 1,
+    };
+  }
+  return null;
 }
 
 /**
@@ -154,6 +229,13 @@ function decodeRun(payload, length) {
       return { text, encoding: 'utf16le' };
     }
   }
+  // Last resort: ASCII bytes interleaved between UTF-16LE characters
+  // (req06's “Привет, мир!” — odd byte count, so the plain UTF-16 read
+  // above cannot take it).
+  const interleaved = decodeInterleaved(payload);
+  if (interleaved && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(interleaved)) {
+    return { text: interleaved, encoding: 'mixed' };
+  }
   return null;
 }
 
@@ -190,6 +272,41 @@ function splitMixed(payload) {
     return { head: decodeUtf16le(payload.subarray(0, i), false), tail: asciiTail };
   }
   return null;
+}
+
+/**
+ * Decode a story whose ASCII characters are single bytes interleaved
+ * between UTF-16LE characters. Modern writers do this anywhere in the
+ * string, not only in a trailing run: req06 stores “Привет, мир!” as
+ * `1f 04 40 04 … 2c 20 3c 04 … 21` (21 bytes for 12 characters), which
+ * neither the pure-UTF16 read (odd byte count) nor the head/tail split
+ * can read. The greedy rule — a printable ASCII byte followed by another
+ * printable ASCII byte (or by the end) is a one-byte character, anything
+ * else is a UTF-16LE unit — is ambiguous for exotic codepoints such as
+ * U+2C20, so the result is only trusted when it contains a letter and
+ * consumes the payload exactly.
+ *
+ * @param {Uint8Array} payload
+ * @returns {string|null}
+ */
+function decodeInterleaved(payload) {
+  const isAscii = (/** @type {number} */ b) => (b >= 0x20 && b <= 0x7e) || b === 9 || b === 10 || b === 13;
+  let text = '';
+  let i = 0;
+  while (i < payload.length) {
+    const byte = payload[i];
+    if (isAscii(byte) && (i + 1 >= payload.length || isAscii(payload[i + 1]))) {
+      text += String.fromCharCode(byte);
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= payload.length) return null;
+    const code = byte | (payload[i + 1] << 8);
+    if (code < 0x20) return null;
+    text += String.fromCharCode(code);
+    i += 2;
+  }
+  return text.length >= 2 && /\p{L}/u.test(text) ? text : null;
 }
 
 /**

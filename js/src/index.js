@@ -127,6 +127,7 @@ export {
   decodeFont,
   embeddedFontNames,
   decodeStlt,
+  decodeStltTextStyles,
   decodeObjectStyleTable,
   decodeTxsm,
   decodeLoda,

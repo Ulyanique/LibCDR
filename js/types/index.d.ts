@@ -689,6 +689,11 @@ export declare function decodeStlt(bytes: Uint8Array): {
   fontSizePt: number | null;
   objectId: number;
 };
+export declare function decodeStltTextStyles(bytes: Uint8Array): {
+  fontSizePt: number;
+  bold: boolean;
+  italic: boolean;
+}[];
 export declare function decodeObjectStyleTable(bytes: Uint8Array): Map<
   number,
   { name: string | null; fillId: number | null; outlineId: number | null }
@@ -699,9 +704,16 @@ export interface TxsmString {
   text: string;
   encoding: 'ascii' | 'utf16le' | 'mixed';
 }
+export interface TxsmCharacterStyle {
+  fontFamily: string | null;
+  fontSizePt: number | null;
+  bold: boolean;
+  italic: boolean;
+}
 export declare function decodeTxsm(bytes: Uint8Array): {
   strings: TxsmString[];
   text: string | null;
+  character: TxsmCharacterStyle | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {
