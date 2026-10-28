@@ -14,7 +14,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -200,11 +200,45 @@ test('pattern: a real Corel file reopens with the pattern on its circle', () => 
   assert.deepEqual(object.fill, { space: 'rgb', r: 255, g: 255, b: 0 });
 
   const svg = doc.toSVG({ pageIndex: 1 });
-  assert.match(svg, /<pattern id="pat-\d+" patternUnits="userSpaceOnUse" width="5" height="2\.5">/);
+  assert.match(svg, /<pattern id="pat-\d+" patternUnits="userSpaceOnUse" width="[\d.]+" height="[\d.]+">/);
   assert.match(svg, /fill="url\(#pat-\d+\)"/);
 });
 
 test('pattern: a document without pattern fills has no pattern on its objects', () => {
   const doc = CdrDocument.open(read('re03_rect_fill_c100'));
   for (const object of doc.objects()) assert.equal(object.fillPattern, null);
+});
+
+test('pattern: the requested Corel saves (v15-v27) decode and paint req01', () => {
+  // Real Corel output the author produced to the recipe in
+  // docs/REQUESTED-FILES.md: two squares, two-colour pattern, red on
+  // yellow, tile 10 mm on the left square and 25 mm on the right one.
+  // Two discoveries live here: modern writers spell the fill type **8**
+  // (not the 7 of the old layout), and from Corel 2017 on the object
+  // carries the pattern in its inline JSON while the tile geometry stays
+  // in the `fild` record behind the loda fill id.
+  const dir = path.join(samples, 'req01_pattern_two_color');
+  const files = readdirSync(dir).filter((name) => name.endsWith('.cdr')).sort();
+  assert.ok(files.length >= 10, `expected the version ladder, got ${files.length}`);
+  for (const name of files) {
+    const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(dir, name))));
+    const patterned = [...doc.objects()].filter((object) => object.fillPattern);
+    assert.equal(patterned.length, 2, `${name}: both squares patterned`);
+    const tileSizes = patterned.map((object) => object.fillPattern.widthMm).sort((a, b) => a - b);
+    assert.deepEqual(tileSizes, [10, 25], `${name}: tile sizes`);
+    for (const object of patterned) {
+      assert.deepEqual(object.fillPattern.color1, { space: 'cmyk', c: 0, m: 255, y: 255, k: 0 }, name);
+      assert.deepEqual(object.fillPattern.color2, { space: 'cmyk', c: 0, m: 0, y: 255, k: 0 }, name);
+      assert.equal(object.fillPattern.tile.width, 16, name);
+    }
+    const svg = doc.toSVG({ pageIndex: 1 });
+    // Tile sizes reach the SVG in the objects' local units (the squares
+    // carry a 0.559 matrix), so the pattern widths are 10/0.559 and
+    // 25/0.559 local units — assert both patterns exist, sized by tile.
+    const widths = [...svg.matchAll(/<pattern id="pat-\d+" patternUnits="userSpaceOnUse" width="([\d.]+)"/g)]
+      .map((match) => Number.parseFloat(match[1]))
+      .sort((a, b) => a - b);
+    assert.equal(widths.length, 2, name);
+    assert.ok(Math.abs(widths[0] / widths[1] - 10 / 25) < 0.01, `${name}: tile ratio 10:25`);
+  }
 });

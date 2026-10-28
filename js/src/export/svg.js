@@ -724,9 +724,18 @@ function patternFill(object, defs, options, rasters) {
     rasters.set(pattern, href);
   }
   const id = `pat-${object.id}`;
+  // The tile size is stored in page millimetres, but `userSpaceOnUse`
+  // measures in the referencing element's local units, which the object
+  // matrix scales (the req01 squares store their 60 mm as 107 local units
+  // under a 0.559 matrix). Without the division the tiles paint at
+  // matrix-scaled size — visibly finer than Corel's.
+  const scaleX = Math.abs(object.transform?.scaleX ?? 1) || 1;
+  const scaleY = Math.abs(object.transform?.scaleY ?? 1) || 1;
+  const tileW = pattern.widthMm / scaleX;
+  const tileH = pattern.heightMm / scaleY;
   defs.push(
-    `    <pattern id="${escapeXml(id)}" patternUnits="userSpaceOnUse" width="${fmt(pattern.widthMm, 4)}" height="${fmt(pattern.heightMm, 4)}">`,
-    `      <image width="${fmt(pattern.widthMm, 4)}" height="${fmt(pattern.heightMm, 4)}" preserveAspectRatio="none" href="${href}"/>`,
+    `    <pattern id="${escapeXml(id)}" patternUnits="userSpaceOnUse" width="${fmt(tileW, 4)}" height="${fmt(tileH, 4)}">`,
+    `      <image width="${fmt(tileW, 4)}" height="${fmt(tileH, 4)}" preserveAspectRatio="none" href="${href}"/>`,
     '    </pattern>',
   );
   return `url(#${id})`;

@@ -349,8 +349,11 @@ function findModernHeader(bytes) {
  * Pattern fills (types 7, 9, 10, 11) of the X5+ layout. The walk follows the
  * offsets `CDRParser::readFild` uses; the facts that matter here:
  *
- * - type 7 (two-colour) stores the tile geometry first and the two inks as
- *   ordinary colour blocks behind it;
+ * - types 7/8 (two-colour; 7 on the old writers, 8 from Corel 15 on — the
+ *   layout is the same, with the first eight bytes after the type word
+ *   being a `0x514` sub-record header on the modern spelling) store the
+ *   tile geometry first and the two inks as ordinary colour blocks
+ *   behind it;
  * - types 9/10/11 sit behind the same optional sub-records (`0x640` with a
  *   length, `0x514` with four bytes) the X7 writer puts in front of a solid
  *   colour, and name the tile twice — the second id wins;
@@ -368,7 +371,7 @@ function findModernHeader(bytes) {
  * @returns {FildPattern|null}
  */
 function decodeModernPattern(bytes, body, fillType, version) {
-  if (fillType === 7) {
+  if (fillType === 7 || fillType === 8) {
     if (body + 27 > bytes.length) return null;
     const prefixes = findColorPrefixes(bytes, body + 20);
     /** @type {(Color|null)[]} */
@@ -467,7 +470,7 @@ function decodeModern(bytes) {
       model: null,
     };
   }
-  if (fillType === 7 || fillType === 9 || fillType === 10 || fillType === 11) {
+  if (fillType === 7 || fillType === 8 || fillType === 9 || fillType === 10 || fillType === 11) {
     const pattern = decodeModernPattern(bytes, body, fillType, version);
     if (pattern) {
       return {

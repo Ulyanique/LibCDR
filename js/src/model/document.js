@@ -2687,7 +2687,23 @@ export class CdrDocument {
           : 'unresolved',
       );
     }
-    if (!jsonFill && object.fill == null && ids.fillId) {
+    // A pattern fill is the one appearance the inline JSON cannot express:
+    // it names the pattern type and the two inks, but the tile geometry and
+    // the tile itself live only in the `fild` record behind the id (every
+    // Corel 2017+ pattern document does this — `req01` in the samples).
+    // For patterns the table is therefore authoritative even when the JSON
+    // describes a fill.
+    const jsonPatternType = loda.fillDescriptor?.type;
+    if (
+      ids.fillId &&
+      typeof jsonPatternType === 'number' &&
+      jsonPatternType >= 7 &&
+      jsonPatternType <= 11 &&
+      !object.fillPattern
+    ) {
+      const outcome = this._applyFillRef(object, ids.fillId, 'fillId');
+      noteStyle(this._styles.fill, ids.fillId, outcome);
+    } else if (!jsonFill && object.fill == null && ids.fillId) {
       const outcome = this._applyFillRef(object, ids.fillId, 'fillId');
       noteStyle(this._styles.fill, ids.fillId, outcome);
     }
