@@ -299,6 +299,9 @@ export class CdrObject {
    * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
    */
   aabbWithMatrix(matrix) {
+    if (this.geometry?.type === 'path' && this.geometry.commands?.length) {
+      return curveExtents(this.geometry.commands, matrix);
+    }
     const points = this.localOutline();
     if (!points.length) return null;
     let x1 = Infinity;
@@ -2480,7 +2483,7 @@ export class CdrDocument {
       }
       // The shift is computed on the page and pulled back through the matrix,
       // so a rotated object works too (its `bbox` is the extents of the turned
-      // outline, which is exactly what the sampled curve measures).
+      // outline).
       const shiftX = object.bbox.x * UNITS_PER_MM - aabb.x1;
       const shiftY = object.bbox.y * UNITS_PER_MM - aabb.y1;
       const dx = (matrix.yy * shiftX - matrix.xy * shiftY) / det;
@@ -2573,12 +2576,8 @@ export class CdrDocument {
   _geometryFitsBox(object) {
     const matrix = object.transform?.matrix;
     if (!matrix || !object.bbox) return true;
-    // Path control points need not lie on the curve. Use the same sampled
-    // contour as the fallback, rather than rejecting an otherwise correctly
-    // placed path because its control hull extends beyond the stored box.
-    const aabb = object.geometry?.type === 'path'
-      ? curveExtents(object.geometry.commands ?? [], matrix)
-      : object.aabbWithMatrix(matrix);
+    // Path extents exclude control points that do not lie on the curve.
+    const aabb = object.aabbWithMatrix(matrix);
     if (!aabb) return true;
     const tolerance = Math.max(3, 0.02 * Math.hypot(aabb.x2 - aabb.x1, aabb.y2 - aabb.y1));
     const want = object.bbox;
@@ -3141,52 +3140,59 @@ function pickLayerName(payload) {
  * @returns {object|null}
  */
 /**
- * Extent of a path's **rendered** outline, in page units.
- *
- * The raw vertex list includes Bézier control points, which sit outside the
- * curve: on `snake_design.cdr` the control hull of a rounded shape measures
- * 6–10 % wider than Corel's own `bbox`. Sampling each cubic — instead of
- * taking the hull — is what lets a contour be compared with the box the file
- * stores for it.
+ * Geometric path extents in page units, excluding stroke. A cubic's extrema
+ * occur at its endpoints or at roots of its derivative after the transform.
+ * Unlike control-hull bounds or sampling, these also capture narrow extrema.
  *
  * @param {{op: string, x?: number, y?: number, c1x?: number, c1y?: number,
  *   c2x?: number, c2y?: number}[]} commands
  * @param {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number}} matrix
- * @param {number} [steps] samples per cubic segment
  * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
  */
-function curveExtents(commands, matrix, steps = 12) {
-  let x1 = Infinity;
-  let y1 = Infinity;
-  let x2 = -Infinity;
-  let y2 = -Infinity;
-  /** @param {number} x @param {number} y */
-  const add = (x, y) => {
-    const px = matrix.xx * x + matrix.xy * y + matrix.tx;
-    const py = matrix.yx * x + matrix.yy * y + matrix.ty;
-    if (px < x1) x1 = px;
-    if (py < y1) y1 = py;
-    if (px > x2) x2 = px;
-    if (py > y2) y2 = py;
+function curveExtents(commands, matrix) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  const map = (x, y) => ({ x: matrix.xx * x + matrix.xy * y + matrix.tx,
+    y: matrix.yx * x + matrix.yy * y + matrix.ty });
+  const add = (p) => {
+    x1 = Math.min(x1, p.x); y1 = Math.min(y1, p.y);
+    x2 = Math.max(x2, p.x); y2 = Math.max(y2, p.y);
   };
-  let last = { x: 0, y: 0 };
+  // Derivative / 3: a*t² + b*t + c. Scaling the near-zero test avoids
+  // treating a nearly linear derivative as an unstable quadratic.
+  const roots = (p0, p1, p2, p3) => {
+    const a = -p0 + 3 * p1 - 3 * p2 + p3;
+    const b = 2 * (p0 - 2 * p1 + p2);
+    const c = p1 - p0;
+    const epsilon = 1e-12 * Math.max(1, Math.abs(a), Math.abs(b), Math.abs(c));
+    if (Math.abs(a) <= epsilon) return Math.abs(b) <= epsilon ? [] : [-c / b];
+    const discriminant = b * b - 4 * a * c;
+    if (discriminant < 0) return [];
+    const square = Math.sqrt(discriminant);
+    // This form avoids cancellation in one root; the other follows from c/a.
+    const q = -0.5 * (b + (b >= 0 ? square : -square));
+    return q === 0 ? [-b / (2 * a)] : [q / a, c / q];
+  };
+  let last = map(0, 0);
   for (const command of commands) {
     if (command.op === 'move' || command.op === 'line') {
-      add(command.x, command.y);
-      last = { x: command.x, y: command.y };
+      last = map(command.x, command.y);
+      add(last);
     } else if (command.op === 'cubic') {
-      for (let i = 0; i <= steps; i += 1) {
-        const t = i / steps;
+      const p0 = last;
+      const p1 = map(command.c1x, command.c1y);
+      const p2 = map(command.c2x, command.c2y);
+      const p3 = map(command.x, command.y);
+      add(p0); add(p3);
+      for (const t of [...roots(p0.x, p1.x, p2.x, p3.x), ...roots(p0.y, p1.y, p2.y, p3.y)]) {
+        if (!(t > 0 && t < 1)) continue;
         const u = 1 - t;
-        add(
-          u * u * u * last.x + 3 * u * u * t * command.c1x + 3 * u * t * t * command.c2x + t * t * t * command.x,
-          u * u * u * last.y + 3 * u * u * t * command.c1y + 3 * u * t * t * command.c2y + t * t * t * command.y,
-        );
+        add({ x: u ** 3 * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * p3.x,
+          y: u ** 3 * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * p3.y });
       }
-      last = { x: command.x, y: command.y };
+      last = p3;
     }
   }
-  if (!Number.isFinite(x1)) return null;
+  if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return null;
   return { x1, y1, x2, y2 };
 }
 

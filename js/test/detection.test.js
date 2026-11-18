@@ -371,6 +371,35 @@ test('detection: a curve is measured by its pixels, not by its control hull', ()
   assert.equal(object.geometry.pointCount, 6, 'the whole contour is kept');
 });
 
+test('detection: transformed cubic bounds include extrema between sample points', () => {
+  const doc = /** @type {any} */ (open('re02_rect.cdr'));
+  const object = new CdrObject({ id: 1, kind: 'shape' });
+  doc._setGeometry(object, {
+    kind: 'path', commands: [
+      { op: 'move', x: 0, y: 0 },
+      { op: 'cubic', c1x: 1, c1y: 1, c2x: 2, c2y: 0, x: 3, y: -1 },
+    ],
+    points: [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 0 }, { x: 3, y: -1 }],
+  }, 1, 1);
+  // Rotation maps y to x, so the off-grid y extremum becomes the right edge.
+  const box = object.aabbWithMatrix({ xx: 0, xy: 1, tx: 10, yx: -1, yy: 0, ty: 20 });
+  const t = 1 - Math.SQRT1_2;
+  const maximum = 3 * t - 6 * t * t + 2 * t * t * t;
+  assert.ok(Math.abs(box.x2 - (10 + maximum)) < 1e-10);
+  assert.ok(Math.abs(box.x1 - 9) < 1e-10);
+  assert.ok(Math.abs(box.y1 - 17) < 1e-10);
+  assert.ok(Math.abs(box.y2 - 20) < 1e-10);
+  doc._setGeometry(object, {
+    kind: 'path', commands: [
+      { op: 'move', x: 0, y: 0 },
+      { op: 'cubic', c1x: 1, c1y: 1, c2x: 2, c2y: -1, x: 3, y: 0 },
+    ], points: [],
+  }, 1, 1);
+  const twoExtrema = object.aabbWithMatrix({ xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 });
+  assert.ok(Math.abs(twoExtrema.y1 + Math.sqrt(3) / 6) < 1e-10);
+  assert.ok(Math.abs(twoExtrema.y2 - Math.sqrt(3) / 6) < 1e-10);
+});
+
 test('detection: candidate box check measures the curve rather than its control hull', () => {
   const doc = /** @type {any} */ (open('re02_rect.cdr'));
   const object = new CdrObject({

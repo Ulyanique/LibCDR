@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Compare path candidates against sampled Bézier curves instead of their control
-  hulls, avoiding unnecessary origin fitting for curves that already match.
+- Compare path candidates against Bézier curve extrema instead of their control
+  hulls, avoiding unnecessary origin fitting. Use curve bounds when updating a
+  transformed path's bounding box as well.
 - Report box-shifted, stretched and synthesized geometry in diagnostics, corpus
   inventory and the viewer instead of presenting these fallbacks as exact.
 - Reject incomplete bitmap pixel layouts with a warning rather than exposing
