@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CdrDocument,
   CdrArchive,
+  ResourceLimitError,
   parseBitmaps,
   parseBitmapsHeader,
   bitmapToRgb,
@@ -103,6 +104,19 @@ test('bitmap: file header and record metadata', () => {
   assert.equal(bitmap.hasRowPadding, true);
   assert.equal(bitmap.pixels.length, 320);
   assert.equal(bitmap.compression, 1);
+});
+
+test('bitmap: pixel limit fails explicitly before exposing an image', () => {
+  const bytes = buildBitmaps([{ width: 10, height: 10, rgb: [255, 0, 0] }]);
+  assert.equal(parseBitmaps(bytes, { maxPixels: 100 }).bitmaps.length, 1);
+  assert.throws(() => parseBitmaps(bytes, { maxPixels: 99 }), ResourceLimitError);
+  assert.throws(() => parseBitmaps(bytes, { maxPixels: -1 }), /maxPixels/);
+  const sample = new Uint8Array(readFileSync(path.join(samples, 'btm01_10x10_red24.cdr')));
+  assert.throws(() => CdrDocument.open(sample, { maxBitmapPixels: 99 }), ResourceLimitError);
+  assert.throws(() => CdrDocument.open(sample, { maxBitmapPixels: -1 }), /maxBitmapPixels/);
+  assert.equal(CdrDocument.open(sample, { maxBitmapPixels: 100 }).bitmaps()[0].width, 10);
+  const lazy = CdrDocument.open(sample, { maxBitmapPixels: 99, enrich: false });
+  assert.throws(() => lazy.bitmaps(), ResourceLimitError);
 });
 
 test('bitmap: forged dimensions and truncated rows are not exposed as renderable images', () => {

@@ -22,13 +22,14 @@ import {
  */
 export function openDocument(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  // These budgets do not cover raster allocations or total process memory.
+  // These per-resource budgets do not cap total process memory or time.
   return CdrDocument.open(bytes, {
     maxZipEntryBytes: 128 * 1024 * 1024,
     maxZipTotalBytes: 256 * 1024 * 1024,
     maxZipEntries: 10000,
     maxCpngFrameBytes: 128 * 1024 * 1024,
     maxCpngTotalBytes: 256 * 1024 * 1024,
+    maxBitmapPixels: 16 * 1024 * 1024,
   });
 }
 

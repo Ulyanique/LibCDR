@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompoundFile, extractOlePresentationBitmap } from '../src/index.js';
+import { readFileSync } from 'node:fs';
+import { CdrDocument, ResourceLimitError, parseCompoundFile, extractOlePresentationBitmap } from '../src/index.js';
 
 const SECTOR = 512;
 const END = 0xfffffffe;
@@ -123,6 +124,20 @@ test('extractOlePresentationBitmap carves the DIB out of the envelope', () => {
   assert.equal(bitmap.topDown, false);
   assert.equal(bitmap.pixels[0], 0); // bottom-left pixel, blue channel (BGR)
   assert.equal(bitmap.pixels[2], 255); // …its red channel
+});
+
+test('OLE presentation respects the document bitmap pixel limit', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../samples/re02_rect.cdr', import.meta.url)));
+  const payload = buildCompoundFile(buildPresentation());
+  const chunk = { name: 'ole2', kind: 'leaf', isList: false };
+  const riff = { root: { *walk() { yield chunk; } } };
+  const lower = (limit) => {
+    const doc = CdrDocument.open(bytes, { enrich: false, maxBitmapPixels: limit });
+    /** @type {any} */ (doc)._collectResources(riff, () => payload);
+    return doc.resources.oleEmbeddings.get(1);
+  };
+  assert.equal(lower(8).bitmap.width, 4);
+  assert.throws(() => lower(7), ResourceLimitError);
 });
 
 test('extractOlePresentationBitmap returns null without a plausible DIB', () => {

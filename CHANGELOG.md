@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Reject incomplete bitmap pixel layouts with a warning rather than exposing
-  them for rendering; bound BMP/DIB and PNG preview dimensions and PNG bytes in
+  them for rendering; add optional per-image pixel limits for Bitmaps.dat and
+  OLE presentations. Bound BMP/DIB and PNG preview dimensions and PNG bytes in
   the web viewer, and report when a preview is omitted.
 - Add optional ZIP entry-count and declared-size budgets and CPng frame/output
   budgets; the web viewer enables them and rejects oversized CDR uploads before

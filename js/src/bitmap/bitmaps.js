@@ -50,7 +50,7 @@
  * @module bitmap/bitmaps
  */
 
-import { BinaryError } from '../errors.js';
+import { BinaryError, ResourceLimitError } from '../errors.js';
 import { cmykToRgb } from '../payload/common.js';
 import { u32 } from '../binary/reader.js';
 import { encodePng } from './png.js';
@@ -129,7 +129,15 @@ export function findBitmapsStream(bytes) {
   return null;
 }
 
-export function parseBitmaps(bytes) {
+/**
+ * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
+ * @returns {BitmapsFile}
+ */
+export function parseBitmaps(bytes, options = {}) {
+  if (options.maxPixels !== undefined && (!Number.isSafeInteger(options.maxPixels) || options.maxPixels < 0)) {
+    throw new RangeError('maxPixels must be a non-negative safe integer');
+  }
   if (bytes.length < 40) throw new BinaryError(`Bitmaps.dat too small: ${bytes.length} bytes`);
   /** @type {string[]} */
   const warnings = [];
@@ -186,6 +194,9 @@ export function parseBitmaps(bytes) {
       if (width === 0 || height === 0 || width > 65_535 || height > 65_535) {
         warnings.push(`implausible bitmap size ${width}×${height} at ${at}`);
         break;
+      }
+      if (options.maxPixels !== undefined && width * height > options.maxPixels) {
+        throw new ResourceLimitError(`bitmap at ${at}: ${width}×${height} exceeds maxBitmapPixels ${options.maxPixels}`);
       }
       if (headerSize < 16 || headerSize > 4096) {
         warnings.push(`implausible bitmap header size ${headerSize} at ${at}`);

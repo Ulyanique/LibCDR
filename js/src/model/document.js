@@ -16,7 +16,7 @@
  * @module model/document
  */
 
-import { EditError } from '../errors.js';
+import { EditError, ResourceLimitError } from '../errors.js';
 import { CdrArchive } from '../container/zcf.js';
 import { collectIndirections, payloadOf } from '../indirection.js';
 import { decodeBbox, decodeObbx, encodeBbox } from '../payload/bbox.js';
@@ -448,9 +448,12 @@ const DEFAULT_OPEN_OPTIONS = {
 export class CdrDocument {
   /**
    * @param {CdrArchive} archive
-   * @param {{strictMimetype?: boolean, enrich?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, enrich?: boolean, maxBitmapPixels?: number}} [options]
    */
   constructor(archive, options = {}) {
+    if (options.maxBitmapPixels !== undefined && (!Number.isSafeInteger(options.maxBitmapPixels) || options.maxBitmapPixels < 0)) {
+      throw new RangeError('maxBitmapPixels must be a non-negative safe integer');
+    }
     /** @type {CdrArchive} */
     this.archive = archive;
     /** @type {Record<string, any>} */
@@ -555,7 +558,7 @@ export class CdrDocument {
    * Open a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean, enrich?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
+   * @param {{strictMimetype?: boolean, enrich?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number, maxBitmapPixels?: number}} [options]
    * @returns {CdrDocument}
    */
   static open(input, options = {}) {
@@ -666,7 +669,7 @@ export class CdrDocument {
       this._bitmaps = [];
       return this._bitmaps;
     }
-    const parsed = parseBitmaps(bytes);
+    const parsed = parseBitmaps(bytes, { maxPixels: this._options.maxBitmapPixels });
     if (parsed.warnings.length) this.warnings.push(...parsed.warnings);
     this._bitmaps = parsed.bitmaps;
     return this._bitmaps;
@@ -1452,6 +1455,9 @@ export class CdrDocument {
     if (this.pages.length === 0) this._enrichPagesFromMetadata();
     this._framePagesToDrawing();
     this._salvageLeftovers(riff, { payloadFor, refFor });
+    // With a configured limit, validate the raster stream even if no decoded
+    // object referenced it; do not open a document that violates the budget.
+    if (this._options.maxBitmapPixels !== undefined) this.bitmaps();
   }
 
   /**
@@ -1736,6 +1742,9 @@ export class CdrDocument {
         let bitmap = null;
         const dib = entry.presentation ? extractOlePresentationBitmap(entry.presentation) : null;
         if (dib) {
+          if (this._options.maxBitmapPixels !== undefined && dib.width * dib.height > this._options.maxBitmapPixels) {
+            throw new ResourceLimitError(`OLE presentation ${storage}: ${dib.width}×${dib.height} exceeds maxBitmapPixels ${this._options.maxBitmapPixels}`);
+          }
           let pixels = dib.pixels;
           if (dib.topDown) {
             // CdrBitmap rows are bottom-up; flip a top-down DIB once here.

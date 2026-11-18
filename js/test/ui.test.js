@@ -233,6 +233,19 @@ test('ui: an oversized BMP preview reports the limit without hiding the CDR', as
   assert.equal(byId(document, 'viewer-page').hidden, false);
 });
 
+test('ui: oversized embedded bitmap stops document opening with a visible error', async () => {
+  const archive = CdrArchive.open(page('btm01_10x10_red24.cdr'));
+  const entry = archive.zip.entry('content/data/Bitmaps.dat');
+  const bytes = entry.data().slice();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(40 + 0x16, 5000, true);
+  view.setUint32(40 + 0x1a, 5000, true);
+  entry.setData(bytes);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-bitmap.cdr', { type: 'application/zip' }));
+  await until(() => /Не удалось прочитать файл:.*maxBitmapPixels/.test(byId(document, 'status').textContent ?? ''), 'the bitmap limit error');
+  assert.equal(byId(document, 'viewer-page').hidden, true);
+});
+
 test('ui: oversized PNG preview is reported without hiding the CDR', async () => {
   const archive = CdrArchive.open(page('test.cdr'));
   const entry = archive.zip.entry('previews/page1.png');

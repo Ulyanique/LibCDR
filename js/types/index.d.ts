@@ -937,7 +937,7 @@ export interface BitmapsFile {
   warnings: string[];
 }
 
-export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
+export declare function parseBitmaps(bytes: Uint8Array, options?: { maxPixels?: number }): BitmapsFile;
 /** Locate a Bitmaps stream inside a larger buffer (e.g. an X5 `bmpt` frame). */
 export declare function findBitmapsStream(bytes: Uint8Array): Uint8Array | null;
 /** Parse an OLE2 compound file into its streams, by full path. */
@@ -1227,6 +1227,8 @@ export declare function iccCmykTransform(bytes: Uint8Array): ((color: {
 
 export interface CdrDocumentOptions extends CdrArchiveOptions {
   enrich?: boolean;
+  /** Maximum pixels per Bitmaps.dat or embedded OLE presentation image. */
+  maxBitmapPixels?: number;
 }
 
 export interface EditOptions {

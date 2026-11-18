@@ -80,6 +80,7 @@ const doc = CdrDocument.open(bytes, {
   maxZipEntries: 10000,
   maxCpngFrameBytes: 128 * 1024 * 1024,
   maxCpngTotalBytes: 256 * 1024 * 1024,
+  maxBitmapPixels: 16 * 1024 * 1024,
 });
 ```
 
@@ -90,8 +91,12 @@ A DEFLATE entry cannot produce more than its declared size. The web viewer uses
 these example limits and rejects uploaded CDRs over 128 MiB before reading.
 
 The CPng limits cap actual output per frame and across all frames in one root
-RIFF, including X7 archives and bare legacy RIFF. A limit violation throws
-`ResourceLimitError` rather than returning a partial document. `decodeBmp` and
+RIFF, including X7 archives and bare legacy RIFF. `maxBitmapPixels` limits each
+`Bitmaps.dat` image and embedded OLE presentation, not their total; normal
+opening of a recognised layout checks the bitmap stream even if no decoded
+object references it. With
+`enrich: false`, the check happens when `bitmaps()` is called. A limit violation
+throws `ResourceLimitError` rather than returning a partial document. `decodeBmp` and
 `bmpToPng` also accept an optional `maxPixels`; the viewer limits its BMP/DIB
 and PNG Corel previews to 4,194,304 pixels and PNG preview data to 16 MiB,
 reporting when it cannot show a preview. PNG dimensions are checked before
