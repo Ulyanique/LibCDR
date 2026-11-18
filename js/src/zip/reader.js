@@ -9,7 +9,7 @@
  * @module zip/reader
  */
 
-import { BinaryError, UnsupportedFormatError } from '../errors.js';
+import { BinaryError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
 import { inflateRaw } from './inflate.js';
 import { crc32 } from './crc32.js';
 
@@ -196,7 +196,7 @@ export class ZipArchive {
       throw new BinaryError('ZIP: unsafe ZIP64 directory values');
     }
     if (limits.maxZipEntries !== undefined && entryCount > limits.maxZipEntries) {
-      throw new BinaryError(`ZIP: entry count ${entryCount} exceeds maxZipEntries ${limits.maxZipEntries}`);
+      throw new ResourceLimitError(`ZIP: entry count ${entryCount} exceeds maxZipEntries ${limits.maxZipEntries}`);
     }
     const entries = [];
     let totalSize = 0;
@@ -257,11 +257,12 @@ export class ZipArchive {
       // Stored data is returned directly, so account for its compressed size too.
       const budgetSize = method === METHOD_STORED ? Math.max(uncompressedSize, compressedSize) : uncompressedSize;
       if (limits.maxZipEntryBytes !== undefined && budgetSize > limits.maxZipEntryBytes) {
-        throw new BinaryError(`ZIP: entry '${decodeName(nameBytes)}' exceeds maxZipEntryBytes ${limits.maxZipEntryBytes}`);
+        throw new ResourceLimitError(`ZIP: entry '${decodeName(nameBytes)}' exceeds maxZipEntryBytes ${limits.maxZipEntryBytes}`);
       }
       totalSize += budgetSize;
-      if (!Number.isSafeInteger(totalSize) || (limits.maxZipTotalBytes !== undefined && totalSize > limits.maxZipTotalBytes)) {
-        throw new BinaryError('ZIP: entries exceed maxZipTotalBytes or safe integer range');
+      if (!Number.isSafeInteger(totalSize)) throw new BinaryError('ZIP: unsafe total size');
+      if (limits.maxZipTotalBytes !== undefined && totalSize > limits.maxZipTotalBytes) {
+        throw new ResourceLimitError(`ZIP: entries exceed maxZipTotalBytes ${limits.maxZipTotalBytes}`);
       }
 
       if (localHeaderOffset + 30 > bytes.length) throw new BinaryError('ZIP: bad local header offset');

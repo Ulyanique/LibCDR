@@ -555,7 +555,7 @@ export class CdrDocument {
    * Open a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean, enrich?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number}} [options]
+   * @param {{strictMimetype?: boolean, enrich?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    * @returns {CdrDocument}
    */
   static open(input, options = {}) {

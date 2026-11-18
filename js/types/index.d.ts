@@ -21,6 +21,7 @@ export declare class CdrError extends Error {
   readonly confidence: Confidence | null;
 }
 export declare class BinaryError extends CdrError {}
+export declare class ResourceLimitError extends BinaryError {}
 export declare class UnsupportedFormatError extends CdrError {}
 export declare class NotImplementedError extends CdrError {}
 export declare class EditError extends CdrError {}
@@ -165,7 +166,14 @@ export declare const DATA_FILE_LIST: 'content/dataFileList.dat';
 
 export type ContainerLayout = 'modern' | 'legacy-x7' | 'unknown';
 
-export interface CdrArchiveOptions extends ZipLimits {
+export interface CpngLimits {
+  /** Maximum inflated output of a single CPng frame. */
+  maxCpngFrameBytes?: number;
+  /** Maximum combined inflated output of CPng frames in one root RIFF. */
+  maxCpngTotalBytes?: number;
+}
+
+export interface CdrArchiveOptions extends ZipLimits, CpngLimits {
   strictMimetype?: boolean;
 }
 
@@ -239,7 +247,7 @@ export interface X7RiffPayload {
   extraFrames: Uint8Array[];
 }
 
-export declare function decodeX7Riff(bytes: Uint8Array): X7RiffPayload;
+export declare function decodeX7Riff(bytes: Uint8Array, options?: CpngLimits): X7RiffPayload;
 /** Rebuild a RIFF tree from a decoded X7 payload (sizes from the table). */
 export declare function buildX7Riff(
   payload: X7RiffPayload,

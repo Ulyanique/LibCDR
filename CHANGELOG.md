@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Add optional ZIP entry-count and declared-size budgets; the web viewer enables
-  them and rejects oversized CDR uploads before reading. Nested decompression
-  and other resource consumption remain unbounded.
+- Add optional ZIP entry-count and declared-size budgets and CPng frame/output
+  budgets; the web viewer enables them and rejects oversized CDR uploads before
+  reading. Other resource consumption remains unbounded.
 - Warn when salvaged `clpt`/`vect` content is provisionally placed on a page;
   parser warnings are also included in `diagnostics()`.
 - Limit ZIP DEFLATE output to its declared size while decoding, and avoid

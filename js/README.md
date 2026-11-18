@@ -78,6 +78,8 @@ const doc = CdrDocument.open(bytes, {
   maxZipEntryBytes: 128 * 1024 * 1024,
   maxZipTotalBytes: 256 * 1024 * 1024,
   maxZipEntries: 10000,
+  maxCpngFrameBytes: 128 * 1024 * 1024,
+  maxCpngTotalBytes: 256 * 1024 * 1024,
 });
 ```
 
@@ -87,11 +89,14 @@ not read, with stored entries counted at the larger of stored and declared size.
 A DEFLATE entry cannot produce more than its declared size. The web viewer uses
 these example limits and rejects uploaded CDRs over 128 MiB before reading.
 
-These limits are not a complete security boundary or a memory/time budget:
-X7/legacy CPng and other nested decompression, raster allocations, repeated entry
-reads and processing time are not bounded by them. Raw RIFF bypasses ZIP limits;
-ZIP CRC is not checked during reads. Treat untrusted inputs as unsafe and use
-isolation and external resource controls until these gaps are addressed.
+The CPng limits cap actual output per frame and across all frames in one root
+RIFF, including X7 archives and bare legacy RIFF. A limit violation throws
+`ResourceLimitError` rather than returning a partial document. These limits are
+not a complete security boundary or a memory/time budget: raster allocations,
+other nested formats, repeated reads, intermediate copies and processing time
+are not bounded by them. Raw RIFF bypasses ZIP limits; ZIP CRC is not checked
+during reads. Treat untrusted inputs as unsafe and use isolation and external
+resource controls until these gaps are addressed.
 
 ## Object model at a glance
 

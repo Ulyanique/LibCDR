@@ -31,6 +31,7 @@
 export {
   CdrError,
   BinaryError,
+  ResourceLimitError,
   UnsupportedFormatError,
   NotImplementedError,
   EditError,

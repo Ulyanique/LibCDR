@@ -22,12 +22,13 @@ import {
  */
 export function openDocument(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  // ZIP budgets limit declared output before any archive entries are inflated.
-  // They do not cover nested CPng/RIFF decompression or total process memory.
+  // These budgets do not cover raster allocations or total process memory.
   return CdrDocument.open(bytes, {
     maxZipEntryBytes: 128 * 1024 * 1024,
     maxZipTotalBytes: 256 * 1024 * 1024,
     maxZipEntries: 10000,
+    maxCpngFrameBytes: 128 * 1024 * 1024,
+    maxCpngTotalBytes: 256 * 1024 * 1024,
   });
 }
 
