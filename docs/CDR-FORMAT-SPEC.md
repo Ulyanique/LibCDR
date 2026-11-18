@@ -2,7 +2,7 @@
 
 Status: **living document**, generated from the sample corpus in [`samples/`](../samples)
 and the two reference implementations in this repository (the Rust crates in
-[`crates/`](../crates) and the JavaScript library in [`js/`](../js)).
+[`rust/crates/`](../rust/crates) and the JavaScript library in [`js/`](../js)).
 
 This is the consolidated format study behind `@libcdr/cdr`. Every statement is
 labelled with the strength of the evidence it rests on:
@@ -432,7 +432,7 @@ of the rectangle).
 ## 7. Payload catalogue
 
 All decoders live in [`js/src/payload/`](../js/src/payload) (port of
-[`crates/cdr-dat/src/payload/`](../crates/cdr-dat/src/payload)).
+[`rust/crates/cdr-dat/src/payload/`](../rust/crates/cdr-dat/src/payload)).
 
 | Chunk | Size | Structure | Confidence |
 |-------|------|-----------|------------|

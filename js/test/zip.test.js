@@ -61,6 +61,27 @@ test('inflateRaw decodes Node zlib deflate output', () => {
   }
 });
 
+test('inflate limits output while decoding rather than after allocating it', () => {
+  const bytes = Buffer.from('a'.repeat(8192));
+  const raw = new Uint8Array(deflateRawSync(bytes));
+  const wrapped = new Uint8Array(deflateSync(bytes));
+  assert.throws(() => inflateRaw(raw, { maxSize: 128 }), /exceeds maxSize/);
+  assert.throws(() => inflateZlib(wrapped, { maxSize: 128 }), /exceeds maxSize/);
+  assert.equal(inflateRaw(raw, { maxSize: 8192 }).length, 8192);
+  assert.throws(() => inflateRaw(raw, { maxSize: -1 }), /maxSize/);
+  assert.throws(() => inflateRaw(new Uint8Array(deflateRawSync(Buffer.from('a'))), { maxSize: 0 }), /exceeds maxSize/);
+});
+
+test('zip: forged entry sizes do not drive an upfront allocation or unlimited output', () => {
+  const archive = ZipArchive.parse(new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr'))));
+  const entry = archive.entries.find((e) => e.method === 8 && e.uncompressedSize > 1);
+  assert.ok(entry);
+  entry.uncompressedSize = 1;
+  assert.throws(() => entry.data(), /exceeds maxSize/);
+  entry.uncompressedSize = 0xffffffff;
+  assert.throws(() => entry.data(), /size mismatch/);
+});
+
 test('inflateZlib verifies the Adler-32 trailer', () => {
   const text = 'zlib framed payload '.repeat(50);
   const compressed = new Uint8Array(deflateSync(Buffer.from(text, 'latin1')));

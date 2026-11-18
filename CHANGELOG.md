@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Set the unpublished JS development version to `0.1.0-dev.0` and document its
+  independent SemVer and release policy. Rust development is paused indefinitely.
+- Made JavaScript the primary project focus and moved the Rust workspace,
+  applications, bindings, headers and launcher to `rust/`. The sample corpus
+  and format knowledge remain shared at the repository root.
+- Proposed a JavaScript CI job (not yet active), and added a repository audit and the MIT and Apache-2.0
+  license texts to the npm package.
+
+### Fixed
+
+- Limit ZIP DEFLATE output to its declared size while decoding, and avoid
+  allocating the untrusted declared size upfront. This is not a complete
+  resource-budget defense against large or malicious documents.
+
 ### Added
 
 - `cdr-dat::format_version`: corpus-verified `cdr:CoreVersion` ↔ RIFF form-type
@@ -79,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`research/python/payload_roundtrip.py`); new knowledge chunk CH00027.
 
 ## [0.1.0] - 2026-07-16
+
+This historical entry describes the Rust workspace, not a JavaScript release.
 
 ### Added
 

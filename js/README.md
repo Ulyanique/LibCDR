@@ -7,18 +7,22 @@ Built on the reverse-engineered format description in the repository:
 [`docs/CDR-FORMAT-SPEC.md`](../docs/CDR-FORMAT-SPEC.md) ·
 implementation notes: [`docs/JS-LIBRARY.md`](../docs/JS-LIBRARY.md).
 
+From the repository root:
+
 ```bash
-npm install @libcdr/cdr
-# or straight from the repo
-node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
+node js/bin/cdr-js.js info drawing.cdr
 ```
+
+The current `0.1.0-dev.0` version is pre-release development, not a stable
+release. See [JS versioning](../docs/JS-VERSIONING.md). Release and installation
+instructions will be verified when a release is prepared.
 
 ## What it does
 
 | Capability | Status |
 |------------|--------|
-| Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | ✅ full object graph |
-| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | ✅ full object graph — chunk sizes come from the trailing table, appearance from the `fild`/`outl` styles |
+| Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | Partial object graph; not all objects and effects are decoded |
+| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | Partial object graph — chunk sizes come from the trailing table, appearance from the `fild`/`outl` styles |
 | Inspect ZIP / RIFF / indirection / payloads | ✅ |
 | Pages, layers, groups, shapes, text, fills, strokes, font sizes, layer names | ✅ |
 | SVG preview export, JSON document graph, ASCII tree | ✅ |

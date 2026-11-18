@@ -46,7 +46,7 @@ feature checklists. SVG/PDF/web editor are explicitly deferred until Level 4.
 
 ## Phase 0+ — Language bindings
 
-- [x] `cdr-ffi` cdylib/staticlib + `include/cdr.h`
+- [x] `cdr-ffi` cdylib/staticlib + `rust/include/cdr.h`
 - [x] Open / summary / JSON / SVG / archive rewrite via C ABI
 - [x] Python ctypes smoke example
 - [ ] Packaged PyPI / npm / NuGet wrappers

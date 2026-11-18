@@ -93,7 +93,12 @@ export class ZipEntry {
     if (this.replacement) return this.replacement;
     if (this.method === METHOD_STORED) return this.rawData;
     if (this.method === METHOD_DEFLATE) {
-      const out = inflateRaw(this.rawData, { sizeHint: this.uncompressedSize || undefined });
+      // ZIP metadata is untrusted: never allocate its claimed size up front,
+      // and abort as soon as the stream exceeds the declared output length.
+      const out = inflateRaw(this.rawData, {
+        sizeHint: Math.min(this.uncompressedSize, 1 << 16),
+        maxSize: this.uncompressedSize,
+      });
       if (out.length !== this.uncompressedSize) {
         throw new BinaryError(
           `deflate size mismatch for '${this.name}': ${out.length} != ${this.uncompressedSize}`,

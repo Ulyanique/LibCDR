@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+/** Read-only inventory of CDR diagnostics. Input defaults to ./samples.
+ * Example: node tools/corpus-audit.mjs samples > corpus-report.json
+ * Individual failures are included in the output and result in exit code 1.
+ */
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { resolve, join, relative } from 'node:path';
+import { CdrDocument } from '../js/src/index.js';
+
+const root = resolve(process.argv[2] ?? 'samples');
+async function filesAt(path) {
+  const info = await stat(path);
+  if (info.isFile()) return /\.cdr$/i.test(path) ? [path] : [];
+  if (!info.isDirectory()) return [];
+  const entries = await readdir(path, { withFileTypes: true });
+  const nested = await Promise.all(entries.filter((entry) => entry.isFile() || entry.isDirectory())
+    .map((entry) => filesAt(join(path, entry.name))));
+  return nested.flat().sort();
+}
+
+const files = await filesAt(root);
+if (!files.length) throw new Error(`No .cdr files found in ${root}`);
+const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 0, drawable: 0,
+  unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
+  transparencyGradient: 0, transparencyOther: 0, styleUnresolved: 0, styleUnsupported: 0,
+  filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0 };
+const chunks = new Map();
+const reports = [];
+for (const path of files) {
+  const name = relative(root, path) || path.split(/[\\/]/).pop();
+  try {
+    const doc = CdrDocument.open(new Uint8Array(await readFile(path)));
+    const d = doc.diagnostics();
+    const report = { file: name, pages: d.pages, objects: d.objects, drawable: d.drawable,
+      unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
+      spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
+      styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
+    reports.push(report);
+    summary.opened++;
+    for (const key of ['pages', 'objects', 'drawable', 'unsupported', 'salvaged', 'outsidePage']) summary[key] += d[key];
+    summary.spotObjects += d.spotColors.objects;
+    summary.spotTinted += d.spotColors.tinted;
+    summary.transparencyGradient += d.transparencyEffects.gradient;
+    summary.transparencyOther += d.transparencyEffects.other;
+    for (const style of Object.values(d.styles)) {
+      summary.styleUnresolved += style.unresolved;
+      summary.styleUnsupported += style.unsupported;
+    }
+    if (d.unsupported) summary.filesWithUnsupported++;
+    if (d.salvaged) summary.filesWithSalvaged++;
+    if (d.unknownChunks.length) summary.filesWithUnknownChunks++;
+    for (const chunk of d.unknownChunks) chunks.set(chunk.name, (chunks.get(chunk.name) ?? 0) + chunk.count);
+  } catch (error) {
+    summary.errors++;
+    reports.push({ file: name, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+console.log(JSON.stringify({ summary, unknownChunks: [...chunks].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  .map(([name, count]) => ({ name, count })), files: reports }, null, 2));
+if (summary.errors) process.exitCode = 1;

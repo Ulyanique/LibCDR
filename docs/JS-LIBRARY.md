@@ -454,8 +454,8 @@ remaining drawing work is.
 
 ## 12. Relationship to the Rust crates
 
-The JS library mirrors `crates/cdr-dat` (container/RIFF/payload) and
-`crates/cdr-model` (document graph), with the same confidence labels and the
+The JS library mirrors `rust/crates/cdr-dat` (container/RIFF/payload) and
+`rust/crates/cdr-model` (document graph), with the same confidence labels and the
 same verification samples. The Rust workspace remains the reference for research
 tooling (entropy maps, FFI, CLI `cdr-lab`); the JS package targets runtime
 consumers that cannot ship a native binary — browsers, Electron/Tauri front

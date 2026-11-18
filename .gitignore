@@ -1,5 +1,6 @@
 /target/
-target/test-previews/
+/rust/target/
+rust/target/test-previews/
 **/*.rs.bk
 Cargo.lock
 .idea/
