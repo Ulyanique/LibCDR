@@ -91,12 +91,17 @@ these example limits and rejects uploaded CDRs over 128 MiB before reading.
 
 The CPng limits cap actual output per frame and across all frames in one root
 RIFF, including X7 archives and bare legacy RIFF. A limit violation throws
-`ResourceLimitError` rather than returning a partial document. These limits are
-not a complete security boundary or a memory/time budget: raster allocations,
-other nested formats, repeated reads, intermediate copies and processing time
-are not bounded by them. Raw RIFF bypasses ZIP limits; ZIP CRC is not checked
-during reads. Treat untrusted inputs as unsafe and use isolation and external
-resource controls until these gaps are addressed.
+`ResourceLimitError` rather than returning a partial document. `decodeBmp` and
+`bmpToPng` also accept an optional `maxPixels`; the viewer limits its BMP/DIB
+Corel preview to 16,777,216 pixels and reports when it cannot show it. Malformed
+`Bitmaps.dat` records with incomplete pixel layouts are not exposed as images;
+a warning notes that subsequent records were not scanned.
+
+These limits are not a complete security boundary or a memory/time budget:
+other raster paths, PNG previews, nested formats, repeated reads, intermediate
+copies and processing time are not bounded by them. Raw RIFF bypasses ZIP
+limits; ZIP CRC is not checked during reads. Treat untrusted inputs as unsafe
+and use isolation and external resource controls until these gaps are addressed.
 
 ## Object model at a glance
 

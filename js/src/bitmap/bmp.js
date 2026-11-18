@@ -31,7 +31,7 @@
  * @module bitmap/bmp
  */
 
-import { BinaryError } from '../errors.js';
+import { BinaryError, ResourceLimitError } from '../errors.js';
 import { encodePng } from './png.js';
 
 /**
@@ -46,9 +46,13 @@ import { encodePng } from './png.js';
  * Decode a BMP file to RGBA pixels.
  *
  * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
  * @returns {BmpImage}
  */
-export function decodeBmp(bytes) {
+export function decodeBmp(bytes, options = {}) {
+  if (options.maxPixels !== undefined && (!Number.isSafeInteger(options.maxPixels) || options.maxPixels < 0)) {
+    throw new RangeError('maxPixels must be a non-negative safe integer');
+  }
   if (bytes.length < 26) throw new BinaryError('BMP too small for a file header');
   if (bytes[0] !== 0x42 || bytes[1] !== 0x4d) throw new BinaryError('missing BMP magic');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -73,7 +77,7 @@ export function decodeBmp(bytes) {
     paletteOffset = 26;
     entrySize = 3;
   } else {
-    if (bytes.length < 30) throw new BinaryError('BMP info header truncated');
+    if (headerSize < 40 || 14 + headerSize > bytes.length) throw new BinaryError('BMP info header truncated or unsupported');
     width = view.getInt32(18, true);
     height = view.getInt32(22, true);
     bitsPerPixel = view.getUint16(28, true);
@@ -94,6 +98,9 @@ export function decodeBmp(bytes) {
 
   const topDown = height < 0;
   const rows = Math.abs(height);
+  if (options.maxPixels !== undefined && width * rows > options.maxPixels) {
+    throw new ResourceLimitError(`BMP ${width}×${rows} exceeds maxPixels ${options.maxPixels}`);
+  }
   /** @type {[number, number, number][]} */
   let palette = [];
   if (bitsPerPixel <= 8) {
@@ -159,9 +166,10 @@ export function decodeBmp(bytes) {
  * width/height rather than assuming offset 0.
  *
  * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
  * @returns {BmpImage}
  */
-export function decodeDib(bytes) {
+export function decodeDib(bytes, options = {}) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const headerSizes = new Set([12, 40, 52, 56, 108, 124]);
   /** @type {number} */
@@ -179,6 +187,7 @@ export function decodeDib(bytes) {
   if (headerAt < 0) throw new BinaryError('no BITMAPINFOHEADER found in the DIB payload');
 
   const headerSize = view.getUint32(headerAt, true);
+  if (headerAt + headerSize > bytes.length) throw new BinaryError('DIB header truncated');
   const bitsPerPixel = view.getUint16(headerAt + (headerSize === 12 ? 10 : 14), true);
   const clrUsed = headerSize === 12 ? 0 : view.getUint32(headerAt + 32, true);
   const paletteEntries = bitsPerPixel <= 8 ? clrUsed || 1 << bitsPerPixel : 0;
@@ -192,27 +201,29 @@ export function decodeDib(bytes) {
   header.setUint32(2, file.length, true);
   header.setUint32(10, pixelOffset, true);
   file.set(bytes.subarray(headerAt), 14);
-  return decodeBmp(file);
+  return decodeBmp(file, options);
 }
 
 /**
  * Decode a BMP file and re-encode it as PNG.
  *
  * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
  * @returns {Uint8Array} PNG bytes
  */
-export function bmpToPng(bytes) {
-  return imageToPng(decodeBmp(bytes));
+export function bmpToPng(bytes, options = {}) {
+  return imageToPng(decodeBmp(bytes, options));
 }
 
 /**
  * Decode a `DISP`-style DIB and re-encode it as PNG.
  *
  * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
  * @returns {Uint8Array} PNG bytes
  */
-export function dibToPng(bytes) {
-  return imageToPng(decodeDib(bytes));
+export function dibToPng(bytes, options = {}) {
+  return imageToPng(decodeDib(bytes, options));
 }
 
 /**

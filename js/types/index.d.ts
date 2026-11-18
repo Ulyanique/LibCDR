@@ -997,7 +997,7 @@ export declare function detectColorSpace(
 export declare function base64Encode(bytes: Uint8Array): string;
 
 /** Windows BMP file decoder (1/4/8/24/32 bpp, bottom-up or top-down). */
-export declare function decodeBmp(bytes: Uint8Array): {
+export declare function decodeBmp(bytes: Uint8Array, options?: { maxPixels?: number }): {
   width: number;
   height: number;
   bitsPerPixel: number;
@@ -1005,7 +1005,7 @@ export declare function decodeBmp(bytes: Uint8Array): {
   pixels: Uint8Array;
 };
 /** Decode a BMP file and re-encode it as PNG. */
-export declare function bmpToPng(bytes: Uint8Array): Uint8Array;
+export declare function bmpToPng(bytes: Uint8Array, options?: { maxPixels?: number }): Uint8Array;
 
 /** PNG encoder (8-bit RGB/RGBA, stored-DEFLATE IDAT). */
 export declare function encodePng(image: {

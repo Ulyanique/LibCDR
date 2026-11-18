@@ -19,6 +19,10 @@
 
 import { base64Encode } from '../js/src/bitmap/base64.js';
 import { bmpToPng, dibToPng } from '../js/src/bitmap/bmp.js';
+import { ResourceLimitError } from '../js/src/errors.js';
+
+// RGBA decoding and PNG encoding make several copies per pixel.
+const MAX_BMP_PREVIEW_PIXELS = 16 * 1024 * 1024;
 
 /** Default channel tolerance: 24/255 ≈ 10 %, the usual "just noticeable" bar. */
 export const DEFAULT_TOLERANCE = 24;
@@ -48,8 +52,9 @@ export function previewPng(doc, pageIndex) {
       if (!entry) continue;
       const bytes = entry.data();
       if (!bytes || bytes.length === 0) continue;
-      return { name, bytes: name.endsWith('.bmp') ? bmpToPng(bytes) : bytes };
-    } catch {
+      return { name, bytes: name.endsWith('.bmp') ? bmpToPng(bytes, { maxPixels: MAX_BMP_PREVIEW_PIXELS }) : bytes };
+    } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       /* try the next preview flavour */
     }
   }
@@ -73,8 +78,9 @@ function dispPreview(doc, pageIndex) {
   if (!chunk) return null;
   try {
     const dib = riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
-    return { name: 'DISP', bytes: dibToPng(dib) };
-  } catch {
+    return { name: 'DISP', bytes: dibToPng(dib, { maxPixels: MAX_BMP_PREVIEW_PIXELS }) };
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
     return null;
   }
 }

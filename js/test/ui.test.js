@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { CdrDocument, parseColorString } from '../src/index.js';
+import { CdrArchive, CdrDocument, parseColorString, writeArchive } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -217,6 +217,20 @@ test('ui: oversized CDR is rejected before reading its bytes', async () => {
   drop(window, file);
   await until(() => /превышает 128 МиБ/.test(byId(document, 'status').textContent ?? ''), 'the size error');
   assert.equal(read, false);
+});
+
+test('ui: an oversized BMP preview reports the limit without hiding the CDR', async () => {
+  const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  const archive = CdrArchive.open(page(name));
+  const entry = archive.zip.entry('metadata/thumbnails/page1.bmp');
+  const bmp = entry.data().slice();
+  const view = new DataView(bmp.buffer, bmp.byteOffset, bmp.byteLength);
+  view.setInt32(18, 5000, true);
+  view.setInt32(22, 5000, true);
+  entry.setData(bmp);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-preview.cdr', { type: 'application/zip' }));
+  await until(() => /Эскиз Corel не показан.*maxPixels/.test(byId(document, 'preview-caption').textContent ?? ''), 'the preview limit warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
 });
 
 test('ui: dropping a .cdr draws the page and lists its objects', async () => {

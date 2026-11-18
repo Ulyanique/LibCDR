@@ -105,6 +105,25 @@ test('bitmap: file header and record metadata', () => {
   assert.equal(bitmap.compression, 1);
 });
 
+test('bitmap: forged dimensions and truncated rows are not exposed as renderable images', () => {
+  const source = buildBitmaps([{ width: 1, height: 1, rgb: [255, 0, 0] }]);
+  for (const mutation of [
+    (v) => { v.setUint32(40 + 0x16, 65535, true); v.setUint32(40 + 0x1a, 65535, true); },
+    (v) => v.setUint32(40 + 0x2a, 1, true),
+  ]) {
+    const bytes = source.slice();
+    mutation(new DataView(bytes.buffer));
+    const parsed = parseBitmaps(bytes);
+    assert.equal(parsed.bitmaps.length, 0);
+    assert.ok(parsed.warnings.some((warning) => /invalid pixel layout/.test(warning)));
+  }
+  const badBpp = source.slice();
+  new DataView(badBpp.buffer).setUint32(40 + 0x22, 0, true);
+  const parsed = parseBitmaps(badBpp);
+  assert.equal(parsed.bitmaps.length, 0);
+  assert.ok(parsed.warnings.some((warning) => /unsupported 0 bpp/.test(warning)));
+});
+
 test('bitmap: row stride is padded to 4 bytes and padding is preserved', () => {
   const [small] = bitmapsOf('btm01_10x10_red24');
   assert.equal(small.stride % 4, 0);
@@ -454,7 +473,10 @@ test('bitmap: X7 BMP thumbnails decode to RGBA and re-encode as PNG', () => {
     ),
   );
   const bytes = archive.read('metadata/thumbnails/page1.bmp');
-  const image = decodeBmp(bytes);
+  const image = decodeBmp(bytes, { maxPixels: 181 * 256 });
+  assert.throws(() => decodeBmp(bytes, { maxPixels: 181 * 256 - 1 }), /maxPixels/);
+  assert.throws(() => bmpToPng(bytes, { maxPixels: 0 }), /maxPixels/);
+  assert.throws(() => decodeBmp(bytes, { maxPixels: -1 }), /maxPixels/);
   assert.equal(image.width, 181);
   assert.equal(image.height, 256);
   assert.equal(image.bitsPerPixel, 24);
