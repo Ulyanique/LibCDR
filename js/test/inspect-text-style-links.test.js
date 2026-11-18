@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrDocument } from '../src/index.js';
-import { inspectDocument, inspectStyleTable15, inspectTextHeader15, correlateTextStyles15 } from '../../tools/inspect-text-style-links.mjs';
+import { inspectDocument, inspectStyleTable15, inspectTextHeader15, correlateTextStyles15, traceTextStyleParents15 } from '../../tools/inspect-text-style-links.mjs';
 import { decodeStltTextStyles } from '../src/payload/stlt.js';
 
 const sample = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v15.cdr', import.meta.url));
@@ -33,6 +33,9 @@ test('text style inventory: req06 v15 exposes explicit story, style and font rec
   ]);
   assert.ok('text' in report.stories[2]);
   assert.equal(report.stories[2].text, 'Arial 48 Italic');
+  assert.deepEqual(report.ancestry.map((entry) => [entry.status, entry.chain.length, entry.chain[0].fontRecord]), [
+    ['root-reached', 1, 4], ['root-reached', 1, 5], ['root-reached', 1, 6], ['root-reached', 1, 7], ['root-reached', 1, 3],
+  ]);
   assert.deepEqual(report.candidates.map((entry) => {
     assert.ok('sizeRaw' in entry);
     return [entry.status, entry.sizeRaw];
@@ -114,6 +117,48 @@ test('text style inventory: ambiguous or partial cases never produce candidates'
   assert.ok('styleId' in missing[0]);
   missing[0].styleId = 999999;
   assert.equal(reasons(tables, missing)[0], 'style-not-found');
+});
+
+test('text style inventory: parent paths reject cycles, missing records and ambiguity', () => {
+  const table = { remainingBytes: 0, fonts: [{ id: 10 }, { id: 20 }], styles: [
+    { id: 1, parent: 2, fontRecord: 10 },
+    { id: 2, parent: 0, fontRecord: 20 },
+    { id: 3, parent: 4, fontRecord: null },
+    { id: 5, parent: 6, fontRecord: 999 },
+    { id: 6, parent: 5, fontRecord: null },
+    { id: 7, parent: 0, fontRecord: 999 },
+  ] };
+  const stories = [1, 3, 5, 7, 8].map((styleId) => ({ offset: styleId * 100, styleId }));
+  const result = traceTextStyleParents15([table], stories);
+  assert.deepEqual(result.map((entry) => entry.status), ['root-reached', 'unresolved', 'unresolved', 'root-reached', 'unresolved']);
+  assert.deepEqual(result[0].chain.map((entry) => [entry.id, entry.fontRecord, entry.fontPresent]), [[1, 10, true], [2, 20, true]]);
+  assert.ok('reason' in result[1]);
+  assert.equal(result[1].reason, 'parent-not-found');
+  assert.ok('reason' in result[2]);
+  assert.equal(result[2].reason, 'parent-cycle');
+  assert.equal(result[3].chain[0].fontPresent, false, 'a root is not proof its font is available');
+  assert.ok('reason' in result[4]);
+  assert.equal(result[4].reason, 'style-not-found');
+
+  const duplicate = { ...table, styles: [...table.styles, table.styles[0]] };
+  const ambiguous = traceTextStyleParents15([duplicate], stories)[0];
+  assert.ok('reason' in ambiguous);
+  assert.equal(ambiguous.reason, 'duplicate-or-zero-style-id');
+  const dupFont = { ...table, fonts: [...table.fonts, table.fonts[0]] };
+  const ambiguousFont = traceTextStyleParents15([dupFont], stories)[0];
+  assert.ok('reason' in ambiguousFont);
+  assert.equal(ambiguousFont.reason, 'duplicate-or-zero-font-id');
+  const unknownStory = traceTextStyleParents15([table], [{ offset: 1, error: 'bad txsm' }])[0];
+  assert.ok('reason' in unknownStory);
+  assert.equal(unknownStory.reason, 'missing-story-style-id');
+  const incomplete = traceTextStyleParents15([{ ...table, remainingBytes: 1 }], stories)[0];
+  assert.ok('reason' in incomplete);
+  assert.equal(incomplete.reason, 'table-missing-ambiguous-or-incomplete');
+  const deep = { remainingBytes: 0, fonts: [], styles: Array.from({ length: 257 }, (_, i) => ({ id: i + 1, parent: i < 256 ? i + 2 : 0, fontRecord: null })) };
+  const overflow = traceTextStyleParents15([deep], [{ offset: 1, styleId: 1 }])[0];
+  assert.ok('reason' in overflow);
+  assert.equal(overflow.reason, 'parent-depth-limit');
+  assert.equal(overflow.chain.length, 256);
 });
 
 test('text style inventory: record bounds and unsupported versions are explicit', () => {

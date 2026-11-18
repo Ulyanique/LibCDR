@@ -172,6 +172,50 @@ export function correlateTextStyles15(tables, stories) {
   });
 }
 
+const MAX_STYLE_ANCESTORS = 256;
+
+/**
+ * Trace parent references only: no values are inherited or applied to text.
+ * Every traversed ID must be unique, present and acyclic. The depth bound also
+ * protects this research tool from pathological or hostile style graphs.
+ * @param {any[]} tables
+ * @param {any[]} stories
+ */
+export function traceTextStyleParents15(tables, stories) {
+  const failAll = (reason) => stories.map((story) => ({ offset: story.offset, status: 'unresolved', reason, chain: [] }));
+  if (tables.length !== 1 || tables[0].error || tables[0].remainingBytes !== 0) {
+    return failAll('table-missing-ambiguous-or-incomplete');
+  }
+  const styles = new Map();
+  const fontIds = new Set();
+  for (const style of tables[0].styles) {
+    if (!style.id || styles.has(style.id)) return failAll('duplicate-or-zero-style-id');
+    styles.set(style.id, style);
+  }
+  for (const font of tables[0].fonts) {
+    if (!font.id || fontIds.has(font.id)) return failAll('duplicate-or-zero-font-id');
+    fontIds.add(font.id);
+  }
+  return stories.map((story) => {
+    const chain = [];
+    const seen = new Set();
+    const unresolved = (reason) => ({ offset: story.offset, status: 'unresolved', reason, chain });
+    if (story.error || !story.styleId) return unresolved('missing-story-style-id');
+    let id = story.styleId;
+    while (id) {
+      if (seen.has(id)) return unresolved('parent-cycle');
+      if (chain.length >= MAX_STYLE_ANCESTORS) return unresolved('parent-depth-limit');
+      const style = styles.get(id);
+      if (!style) return unresolved(chain.length ? 'parent-not-found' : 'style-not-found');
+      seen.add(id);
+      chain.push({ id: style.id, parent: style.parent, fontRecord: style.fontRecord,
+        fontPresent: style.fontRecord ? fontIds.has(style.fontRecord) : null });
+      id = style.parent;
+    }
+    return { offset: story.offset, status: 'root-reached', chain };
+  });
+}
+
 /** Produce raw and provisional links only; matching IDs do not prove rendering. */
 export function inspectDocument(doc) {
   if (doc.version?.coreVersion !== 1500 || doc.archive.layout !== 'legacy-x7' || !doc.rootRiff) {
@@ -200,7 +244,8 @@ export function inspectDocument(doc) {
   }
   return { coreVersion: doc.version.coreVersion, tables, stories,
     candidates: correlateTextStyles15(tables, stories),
-    limitations: ['Candidates are not applied to rendering and do not prove visual correctness',
+    ancestry: traceTextStyleParents15(tables, stories),
+    limitations: ['Candidates and parent chains are not applied to rendering and do not prove visual correctness',
       'No inference across multiple or incomplete tables, duplicate IDs, inheritance, or text-run overrides'] };
 }
 
