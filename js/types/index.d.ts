@@ -1126,6 +1126,12 @@ export declare class CdrObject {
     content: string;
     fontFamily: string | null;
     fontSizePt: number | null;
+    bold: boolean;
+    italic: boolean;
+    /** Text styling inferred by a corpus-calibrated but unproven spnd mapping. */
+    inferredSpndStyle?: boolean;
+    /** Font size taken from the document-level default rather than this object. */
+    documentSizeFallback?: boolean;
     spnd: number | null;
     txtjField: number | null;
   } | null;
@@ -1216,6 +1222,8 @@ export interface DocumentDiagnostics {
   transparencyEffects: { gradient: number; other: number };
   /** Content-page objects whose final geometry was approximated using a box or heuristic. */
   geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
+  /** Content-page text objects using provisional typography fallbacks. */
+  textFallbacks: { spndStyle: number; documentSize: number };
   embeddedFonts: { families: number; embeddings: number };
 }
 

@@ -29,7 +29,7 @@ if (!files.length) throw new Error(`No .cdr files found in ${root}`);
 const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 0, drawable: 0,
   unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
   transparencyGradient: 0, transparencyOther: 0, geometryShifted: 0, geometryStretched: 0,
-  geometrySynthesized: 0, styleUnresolved: 0, styleUnsupported: 0,
+  geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0 };
 const chunks = new Map();
 const reports = [];
@@ -42,7 +42,7 @@ for (const path of files) {
     const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
-      geometryFallbacks: d.geometryFallbacks,
+      geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks,
       styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
     reports.push(report);
     summary.opened++;
@@ -54,6 +54,8 @@ for (const path of files) {
     summary.geometryShifted += d.geometryFallbacks.shifted;
     summary.geometryStretched += d.geometryFallbacks.stretched;
     summary.geometrySynthesized += d.geometryFallbacks.synthesized;
+    summary.textSpndStyle += d.textFallbacks.spndStyle;
+    summary.textDocumentSize += d.textFallbacks.documentSize;
     for (const style of Object.values(d.styles)) {
       summary.styleUnresolved += style.unresolved;
       summary.styleUnsupported += style.unsupported;

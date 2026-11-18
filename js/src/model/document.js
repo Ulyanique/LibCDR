@@ -193,7 +193,7 @@ export class CdrObject {
     this.opacity = init.opacity ?? null;
     /** @type {{kind:'gradient'|'other', fillType:number, source:'inline-json', rendered:false, raw:object}|null} */
     this.transparency = init.transparency ?? null;
-    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null}|null} */
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
     /** @type {CdrObject[]} */
     this.children = init.children ?? [];
@@ -831,6 +831,7 @@ export class CdrDocument {
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
+   *   textFallbacks: {spndStyle: number, documentSize: number},
    *   embeddedFonts: {families: number, embeddings: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[],
    *   warnings: string[]}}
@@ -867,6 +868,7 @@ export class CdrDocument {
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
+      textFallbacks: { spndStyle: 0, documentSize: 0 },
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();
@@ -903,6 +905,8 @@ export class CdrDocument {
       if (object.geometry?.fittedOrigin) report.geometryFallbacks.shifted += 1;
       if (object.geometry?.fittedToBox) report.geometryFallbacks.stretched += 1;
       if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
+      if (object.text?.inferredSpndStyle) report.textFallbacks.spndStyle += 1;
+      if (object.text?.documentSizeFallback) report.textFallbacks.documentSize += 1;
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
       // Inspect the original descriptors, including spot inks whose alternate
@@ -2217,9 +2221,11 @@ export class CdrDocument {
       }
     }
     if (textContent !== null) {
-      // Writers without a `txsm` JSON character style (req06 v15) keep
-      // typography only in the document `stlt` records, keyed by `spnd`.
+      // This positional association is a heuristic calibrated on req06 v15;
+      // `spnd` is not proven to be a general text-style key.
       const spndStyle = characterStyle ? null : this._textStyleForSpnd(spnd);
+      const documentSize = characterStyle?.fontSizePt == null && spndStyle?.fontSizePt == null && fontSizePt == null
+        ? this._documentFontSizePt() : null;
       object.text = {
         content: textContent,
         // The `txsm` character style is the object's own typography; the
@@ -2231,9 +2237,11 @@ export class CdrDocument {
           this.resources.fonts.find((f) => f.family)?.family ??
           null,
         fontSizePt:
-          characterStyle?.fontSizePt ?? spndStyle?.fontSizePt ?? fontSizePt ?? this._documentFontSizePt(),
+          characterStyle?.fontSizePt ?? spndStyle?.fontSizePt ?? fontSizePt ?? documentSize,
         bold: characterStyle?.bold ?? spndStyle?.bold ?? false,
         italic: characterStyle?.italic ?? spndStyle?.italic ?? false,
+        ...(spndStyle ? { inferredSpndStyle: true } : {}),
+        ...(documentSize !== null ? { documentSizeFallback: true } : {}),
         spnd,
         txtjField,
       };

@@ -446,6 +446,11 @@ async function loadCdr(file) {
     ui.facts.append(fact('Приближённая геометрия',
       `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`, 'warn'));
   }
+  const textFallbacks = info.diagnostics?.textFallbacks;
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize)) {
+    ui.facts.append(fact('Текст: предположения',
+      `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize}`, 'warn'));
+  }
   const spotColors = info.diagnostics?.spotColors;
   if (spotColors?.objects) {
     ui.facts.append(fact('Плашечные цвета', String(spotColors.objects), 'warn'));
@@ -592,6 +597,9 @@ async function loadCdr(file) {
         'полноразмерные копии — ниже.',
     );
   }
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize)) {
+    notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}. Возможны неверные размеры или начертание.`);
+  }
   if (unrenderedTransparency > 0) {
     notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
   }
@@ -669,6 +677,9 @@ function diagnosticsBlock(doc) {
   const fallback = report.geometryFallbacks;
   if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
     row('Приближённая геометрия', `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`);
+  }
+  if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize) {
+    row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize}`);
   }
   if (report.unknownChunks.length > 0) {
     const top = report.unknownChunks

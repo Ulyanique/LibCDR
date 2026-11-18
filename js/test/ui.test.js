@@ -384,6 +384,13 @@ test('ui: a failed raster scan is visible and does not prevent viewing', async (
   }
 });
 
+test('ui: provisional typography is reported for the real req06 X7 sample', async () => {
+  drop(window, new File([page('req06_text_sizes/req06_text_sizes_v15.cdr')], 'req06.cdr', { type: 'application/zip' }));
+  await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
+});
+
 test('ui: approximated geometry is visible in document facts', async () => {
   const original = CdrDocument.open;
   CdrDocument.open = function (...args) {

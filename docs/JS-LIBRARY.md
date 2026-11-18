@@ -261,7 +261,10 @@ It retains per-object `fittedOrigin` (local CDR units, 10,000 per mm),
 consumer can locate approximate objects; see `doc.diagnostics().geometryFallbacks`
 for content-page totals. These indicators can overlap and do not cover every
 possible inaccuracy. Synthesized ellipse bounds used in transform edits are
-sampled, not exact.
+sampled, not exact. Text objects also expose `inferredSpndStyle` when their
+style uses the provisional `spnd` mapping, and `documentSizeFallback` when a
+document-wide default supplies their size. `diagnostics().textFallbacks` counts
+these content-page objects, but cannot identify every typography error.
 
 The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
 transforms and text placement, but it is not a round-trip format. A fountain
