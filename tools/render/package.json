@@ -1,0 +1,19 @@
+{
+  "name": "@libcdr/render-check",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Render CDR pages through the library's SVG in headless Chromium and score them against Corel's own previews",
+  "scripts": {
+    "check": "node check.mjs",
+    "check:samples": "node check.mjs ../../samples"
+  },
+  "dependencies": {
+    "@sparticuz/chromium": "^153.0.0",
+    "puppeteer-core": "^25.15.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "(Apache-2.0 OR MIT)"
+}

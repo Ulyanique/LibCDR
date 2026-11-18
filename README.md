@@ -136,10 +136,83 @@ Python / Go / Node / C# / …
 | `cdr-view` | research UI |
 | `cdr-ffi` | **planned** — C ABI |
 
+## JavaScript library (`js/`)
+
+[`js/`](js/) is a dependency-free ESM implementation of the same format stack —
+ZIP → RIFF → indirection → payloads → document graph — with a lossless writer, an
+editing API and a CLI:
+
+Container layouts it reads: `modern` (X8 … 2026, `content/root.dat`), `legacy-x7`
+(CorelVersion 1500, block-compressed `riffData.cdr`) and `raw-riff` — pre-ZIP
+`RIFF … CDRB` files (CorelDRAW 10/X3/X4 era), where the whole drawing is the
+file itself and Corel's `DISP` DIB is used as the preview.
+
+```bash
+cd js && npm test                     # 448 tests, 51/51 samples round-trip
+node js/bin/cdr-js.js info samples/re02_rect.cdr
+node js/bin/cdr-js.js objects samples/re13_group.cdr
+node js/bin/cdr-js.js svg samples/re10_two_shapes.cdr -o preview.svg
+node js/bin/cdr-js.js bitmap samples/btm06_64x64_checker.cdr -o raster.png
+```
+
+- [CDR format specification](docs/CDR-FORMAT-SPEC.md) — the consolidated,
+  evidence-labelled description of the format
+- [JS library design](docs/JS-LIBRARY.md)
+- [`js/README.md`](js/README.md) — package usage
+
+### Demo web app (`web/`)
+
+[`web/`](web/) is a showcase, not a product: one page that loads the library
+sources directly (no bundler), draws a dropped `.cdr` as a page you can zoom,
+pan and click through, and converts both ways in the browser.
+
+```bash
+node web/server.js        # http://0.0.0.0:4173
+```
+
+- **CDR viewed, not just converted** — the page is drawn at its real size with
+  `100 %` = 96 dpi, wheel zoom around the cursor, drag to pan, `F`/`0`/arrows,
+  page navigation, and an object list where a click highlights the shape on the
+  page (and a click on the page selects the topmost object under the cursor).
+  Every page is also scored against CorelDRAW's own thumbnail, with a diff map.
+- **CDR → SVG** — real vector export: pages, layers, shapes, text, fills and
+  embedded rasters, with SVG/JSON download.
+- **SVG → CDR — experimental, two strategies.** `rect` (with `rx`), `circle`,
+  `ellipse`, `path`, `polygon`, `polyline` and `line` become real Corel objects
+  (`buildShapeDocument`: cloned template objects with patched geometry, colours
+  and placement; rotation is written as an object matrix, curves are flattened).
+  Anything the writer cannot express is reported instead of dropped. A raster
+  mode embeds the whole SVG as one picture in `Bitmaps.dat` when fidelity
+  matters more than editability. Both paths re-parse their own output before
+  offering the download; neither has been opened in CorelDRAW itself.
+- The page also documents the library API and the container/RIFf layout.
+
+See [`web/README.md`](web/README.md) for the details and the known limits.
+
+### Browser render check (`tools/render/`)
+
+Structural coverage ("which chunks did we understand") says nothing about what a
+page looks like, so [`tools/render`](tools/render/) answers the other question:
+it opens each CDR through the browser build of the library, rasterises every
+page in headless Chromium and compares the result with the thumbnail CorelDRAW
+itself saved in the file.
+
+```bash
+cd tools/render && npm install
+node check.mjs                    # 51 samples: mean 99.59 %, worst 97.42 %
+node check.mjs --png out /tmp/real   # ours · Corel · difference, one sheet per page
+```
+
+Chromium comes from `@sparticuz/chromium` (the AWS Lambda build): no system
+browser, no `apt-get` — the package's own NSS libraries are unpacked next to the
+binary. The number it prints is what the web app's "сверка с превью" shows.
+
 ## Documentation
 
 - [Architecture](docs/Architecture.md)
+- [CDR format specification](docs/CDR-FORMAT-SPEC.md)
 - [Binary format notes](docs/BinaryFormat.md)
+- [JS library design](docs/JS-LIBRARY.md)
 - [Modern CDR coverage map](docs/ModernCoverage.md)
 - [Format notes](docs/FormatNotes.md)
 - [Reverse engineering](docs/ReverseEngineering.md)

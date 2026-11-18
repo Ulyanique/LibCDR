@@ -152,10 +152,24 @@ Grouped objects may use trailing-half tags `0A` / `0B` instead (`re13` ellipse/r
 
 - path: `u32 count` + points + flag bytes; `flag & 0xC0`:
   `00` move, `40` line, `80` curve knot, `C0` control (Camelot);
-  cubic = two controls + curve (`re16` → 3× `C` in SVG)
+  cubic = two controls + curve (`re16` → 3× `C` in SVG).
+  Verified flags: `04` open start, `0C` closed start, `44` line, `48` closing
+  duplicate of point 0, `C0` control, `94` curve end, `84` curve end of an open
+  path (`re02`, `re06`, `re16`, `re17`). Points are **absolute** page units.
 - ellipse: radii + micro-degree angles
-- rect primitive: scales + `0x0202` tags; corner radius `f64` (`re18` → `0.1`)
+- rect primitive: scales + `0x0202` tags; corner radius `f64` at tag + 44
+  (`re18` → `0.1`, a fraction of half the shorter side; `0` when sharp)
 - Group `bbox`/`trfd` must be read from the group's own `lgob` (not nested children).
+- **Write (Verified by re-reading):** a rotation is `xx=cos, xy=−sin, yx=sin,
+  yy=cos` plus `tx, ty` at the **origin of untransformed geometry**, which hangs
+  below that origin — `ty = bbox.y + height`, not `bbox.y`.
+- **Write (Verified by re-reading):** the directory holds `N + 1` offsets at
+  `directory_offset + i*4` (`directory_offset` = `u32 @ 8`, `20` on the corpus),
+  the last entry being the payload size. Shifting entries at `8 + i*4` instead
+  corrupts `directory_offset` / `first_section` / `type_code`.
+- **Write:** a path section is variable length, so changing the point count
+  means rebuilding `first_section`, the directory and `total_size`
+  (`splitLoda`/`joinLoda`).
 
 ### Text size (`stlt`) — Likely
 
@@ -299,13 +313,15 @@ patches `fild` / `outl` payloads **in place** (decode → modify known field byt
 `data1.dat` then re-decoding the patched stream gives `1764 → 4000`
 (0.5 pt → 1.13 pt); the record is otherwise byte-identical.
 
-Patch offsets:
-- **fild** solid CMYK: after `01 0C 00 00` + `00 11 00 05 00 00 00 00 00`, trailed
-  by `07 10`. re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
-- **outl** width: after `01 00 00 00 82 00 00 00` + `u32` + `u16`, with trailing
-  scale `u32` (=100). re02 `1764` ↔ re15 `14111`.
-- **outl** stroke color: after `01 0C 00 00 … 00 05`. re21 red `00ffff00` ↔ cyan
-  `ff000000`.
+Patch offsets (now structural — the decoder walks the record's tag chain instead
+of scanning for byte patterns, see `docs/CDR-FORMAT-SPEC.md` §7.1):
+- **fild** colour: the `u32 value` of the 12-byte colour block behind the
+  record's `01 0C 00 00 00` marker; written back in the record's own scale
+  (`CMYK100` keeps 0..100). re03 Cyan `ff000000` ↔ re04 Magenta `00ff0000`.
+- **outl** width: `i32` at `body + 6` behind the `tag 1` marker. re02 `1764` ↔
+  re15 `14111`.
+- **outl** stroke colour: the colour block at `body + 64`. re21 red `00ffff00`
+  ↔ cyan `ff000000`.
 
 Rust: `patch_fild_cmyk`, `patch_outl_width`, `patch_outl_color` in `cdr-dat`,
 mirroring the existing `patch_trfd_matrix` / `patch_bbox_translate`. See CH00027.
@@ -329,3 +345,90 @@ preserving the digit width of edited numbers — demonstrated by
 `research/python/patch_loda_fill_outline.py` (re03 fill 255→200, re02 width
 1764). The fixed-length `patch_fild_cmyk` / `patch_outl_*` helpers in `cdr-dat`
 apply to the shared style resources. See CH00029.
+
+---
+
+## JavaScript port (`js/`) — consolidated findings
+
+Date: 2026-10-20. Scope: 51 samples (5.7 MB, CoreVersion 1500 … 2600), verified
+by the `js/` test suite (299 tests). Full write-up:
+[`CDR-FORMAT-SPEC.md`](CDR-FORMAT-SPEC.md).
+
+* **X7 `riffData.cdr` is a block container — Verified.**
+  `RIFF <n> CDRF`, `vrsn` = 1500, then `LIST cmpr` groups. A group is a run of
+  `u32` pairs `(compressedSize, inflatedSize)` **without a count word**, ending
+  at the first `CPng` header; each frame is `CPng` + `u32 0x00040001` + a zlib
+  stream (`78 9c`). `compressedSize` includes the 8-byte `CPng` header.
+  A4 sample: pairs `(4995, 30242)` and `(174, 668)`, zlib at `0x76` / `0x13F9`,
+  total 30 910 inflated bytes; the remaining group is a 52-byte placeholder with
+  an empty frame. The inflated body has **zeroed RIFF sizes**
+  (`LIST 00 00 00 00 'doc ' mcfg`), so block boundaries — not sizes — drive
+  reconstruction.
+* **`loda` size field — Verified.** `u32` at offset 0 equals the payload length
+  for all 918 blobs in the modern corpus (0 mismatches).
+* **`loda` inline JSON — Verified.** The JSON text is preceded by its `u32` byte
+  length (e.g. `34 01 00 00` = 308). Colour rewriting is therefore only safe when
+  the `c,m,y,k` digit block keeps its **total** width: `255,0,0,0` → `0,255,0,0`
+  (cyan → magenta, reproduces `re04`) is fine, `0,255,255,0` → `255,0,0,0` is not.
+* **Corel form letters are a generation counter, not a formula — Verified.**
+  Minor releases consume letters (2430 → `CDRQ`, 2510 → `CDRS`), so a CoreVersion
+  outside the table must not be extrapolated.
+* **`trfd` matrices can be sheared — Verified.** Rotating `re02` by 45°
+  (`re12`) makes Corel re-express the geometry: `xx=0.4012`, `xy=-0.2535`,
+  `yx=0.4012`, `yy=0.2535` (45° with non-unit, sheared scale). Use a QR
+  decomposition; `hypot` scales are not 1.
+* **Object box vs. page box — Verified.** `page1.dat` contains both a page-level
+  `bbox` and the object `bbox`; the first occurrence in the stream is not the
+  object's. Always resolve payloads through the object's indirection record.
+* **ZIP layer details — Verified.** 781 corpus entries: no data descriptors
+  (flag bit 3 clear), no archive comments, `mimetype` stored first, UTF-8 flag
+  `0x0800`.
+* **Differential pairs reproduced by edits — Verified.** `re02`+translate(+10 mm)
+  ≡ `re11`; `re02`+rotate(45°) ≡ `re12` (tx/ty and AABB exact); `re02`+scale(2)
+  ≡ `re23`; `re13`+translate ≡ `re24` (children included).
+
+### Raster placement — Verified by reconstruction
+
+A bitmap object carries no pixels of its own: its `bbox` (16 B), `obbx` (16 B or
+32 B, the same quad repeated) and `trfd` matrix place the raster from
+`Bitmaps.dat`. Rebuilding `btm04`/`btm05` with different pixels but identical
+record dimensions, and patching only those three fields, yields a document that
+re-parses with the intended object box and the new raster — evidence that the
+placement lives in the object, not in the bitmap record. The `loda` tail of such
+an object also repeats the raster's pixel width/height as `u32` pairs (10, 10 on
+`btm01`; 2000, 1500 on `btm05`), which a future vector writer must keep in sync.
+
+### `loda` inline JSON — Verified (length field + offset shift)
+
+The ASCII appearance JSON is preceded by its own `u32` length (351 on `re10`,
+577 on `re02`). Rewriting a colour so the payload grows/shrinks requires:
+update the length field, update `total_size`, shift every section offset that
+points past the JSON. Implemented in `js/src/payload/loda-write.js` and checked
+by re-decoding kind + geometry + UTF-16 names after every write. Building a
+whole object from a template (geometry patch + colour patch + fresh
+`bbox`/`obbx`/`trfd`/`spid` descriptors) produces documents that this parser
+reads back with exactly the requested boxes
+(`js/src/model/build.js`, `web/svg-to-cdr.js`).
+
+### `Bitmaps.dat` — Verified (full record layout)
+
+Embedded rasters are **not** opaque. File header (40 bytes) then bitmap records:
+
+- header: `u32 serial` (328…333 across `btm01`…`btm06`), `u32 bitmapCount` (1),
+  `u32 0x4955` (`'UI'`), `u32 totalBytes = len - 8`, `u32 0`, `u32 32`, zeros,
+  `u32 2`, `u32 255`.
+- record at `0x28`: `'RI'`, `u32 bodySize`, `u32 0`,
+  `u32 headerSize = 78`, `u32 imageCount = 1`, `u32 planes = 1`,
+  `u32 width`, `u32 height`, `u32 compression = 1`, `u32 bpp = 24`,
+  `u32 stride`, `u32 pixelBytes = stride × height`, `u32 0`, two identical
+  `u32 0x002B40D5` resolution words, `u32 0`, `u32 64`, zeros to 78.
+- pixels: **BGR24**, rows **bottom-up**, each row padded to a multiple of four
+  bytes. `btm01` (10 px wide) therefore has a 32-byte stride for 30 bytes of
+  data, and 320 pixel bytes in total.
+- padding is **not zeroed**: `btm01` stores the ASCII run `YOrwea06c2` in its
+  2 padding bytes per row, so the container must be preserved, not rebuilt.
+
+Orientation evidence: the checker sample's stored first row begins black, while
+Corel's `previews/page1.png` for the same file has a white top-left pixel ⇒ rows
+are flipped on export. Sizes verified against the corpus: 10×10/320, 64×64/12 288,
+256×256/196 608, 2000×1500/9 000 000.

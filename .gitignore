@@ -12,3 +12,14 @@ docs/_generated/
 Thumbs.db
 __pycache__/
 *.pyc
+
+# JavaScript package
+js/node_modules/
+js/*.tgz
+js/coverage/
+
+# Browser render check (tools/render): deps and its output
+tools/render/node_modules/
+tools/render/package-lock.json
+tools/render/out/
+js/package-lock.json

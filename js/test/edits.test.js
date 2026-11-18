@@ -1,0 +1,192 @@
+/**
+ * Editing tests.
+ *
+ * The strongest possible check for a CDR editor is reproducing a file that
+ * CorelDRAW itself produced. The corpus contains differential pairs where a
+ * single property was changed between two CorelDRAW saves, so every edit below
+ * is verified against the **reference file**:
+ *
+ * | Base              | Edit            | Reference              |
+ * |-------------------|-----------------|------------------------|
+ * | `re02_rect`       | translate +10mm | `re11_rect_moved`      |
+ * | `re02_rect`       | rotate 45°      | `re12_rect_rotated45`  |
+ * | `re02_rect`       | scale ×2        | `re23_scale_2x`        |
+ * | `re13_group`      | translate +10mm | `re24_group_moved`     |
+ * | `re03` fill cyan  | → magenta       | `re04_rect_fill_m100`  |
+ * | `re21` red stroke | → cyan          | (colour patched in place) |
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { CdrDocument, EditError } from '../src/index.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const samples = path.resolve(here, '../../samples');
+const read = (name) => new Uint8Array(readFileSync(path.join(samples, `${name}.cdr`)));
+const open = (name) => CdrDocument.open(read(name));
+const firstObject = (doc) => [...doc.objects()].find((object) => object.bbox);
+
+/** Close to within `units` page units (default 1 = 0.1 µm). */
+function assertUnits(actual, expected, units, message) {
+  assert.ok(
+    Math.abs(actual - expected) <= units,
+    `${message}: ${actual} vs ${expected} (tolerance ${units})`,
+  );
+}
+
+test('edit: translate +10 mm reproduces re11_rect_moved', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  doc.translateObjectMm(object, 10, 0);
+
+  const reopened = CdrDocument.open(doc.write());
+  const ours = firstObject(reopened);
+  const reference = firstObject(open('re11_rect_moved'));
+
+  assertUnits(ours.transform.tx, reference.transform.tx, 1, 'trfd.tx');
+  assertUnits(ours.transform.ty, reference.transform.ty, 1, 'trfd.ty');
+  assertUnits(ours.bbox.x, reference.bbox.x, 1e-4, 'bbox.x');
+  assertUnits(ours.bbox.y, reference.bbox.y, 1e-4, 'bbox.y');
+  assert.deepEqual(ours.bbox, reference.bbox);
+});
+
+test('edit: rotate 45° reproduces re12_rect_rotated45', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  doc.rotateObjectDeg(object, 45);
+  assertUnits(object.transform.rotationDeg, 45, 1e-6, 'rotation');
+
+  const opened = CdrDocument.open(doc.write());
+  const ours = firstObject(opened);
+  const reference = firstObject(open('re12_rect_rotated45'));
+
+  // Translation and the axis-aligned box match Corel's output exactly; the
+  // stored matrix differs because Corel re-expresses the geometry when rotating
+  // (see `matrixDecomposition`).
+  assertUnits(ours.transform.tx, reference.transform.tx, 1, 'trfd.tx');
+  assertUnits(ours.transform.ty, reference.transform.ty, 1, 'trfd.ty');
+  assertUnits(ours.bbox.x, reference.bbox.x, 1e-4, 'bbox.x');
+  assertUnits(ours.bbox.y, reference.bbox.y, 1e-4, 'bbox.y');
+  assertUnits(ours.bbox.width, reference.bbox.width, 1e-4, 'bbox.width');
+  assertUnits(ours.bbox.height, reference.bbox.height, 1e-4, 'bbox.height');
+  assertUnits(ours.bbox.width, (50 + 30) / Math.SQRT2, 1e-3, 'rotated AABB width');
+});
+
+test('edit: scale ×2 reproduces re23_scale_2x', () => {
+  const doc = open('re02_rect');
+  doc.scaleObject(firstObject(doc), 2, 2);
+  const ours = firstObject(CdrDocument.open(doc.write()));
+  const reference = firstObject(open('re23_scale_2x'));
+  assert.deepEqual(ours.bbox, reference.bbox);
+  assert.equal(ours.transform.tx, reference.transform.tx);
+  assert.equal(ours.transform.ty, reference.transform.ty);
+});
+
+test('edit: translating a group moves every child (re13 → re24)', () => {
+  const doc = open('re13_group');
+  const group = firstObject(doc);
+  assert.equal(group.kind, 'group');
+  doc.translateObjectMm(group, 10, 0);
+
+  const ours = firstObject(CdrDocument.open(doc.write()));
+  const reference = firstObject(open('re24_group_moved'));
+  assertUnits(ours.transform.tx, reference.transform.tx, 1, 'group tx');
+  assertUnits(ours.bbox.x, reference.bbox.x, 1e-4, 'group bbox x');
+  assert.equal(ours.children.length, reference.children.length);
+  for (let i = 0; i < ours.children.length; i += 1) {
+    assertUnits(ours.children[i].transform.tx, reference.children[i].transform.tx, 1, `child ${i} tx`);
+    assertUnits(ours.children[i].transform.ty, reference.children[i].transform.ty, 1, `child ${i} ty`);
+  }
+});
+
+test('edit: fill cyan → magenta matches re04 (length-preserving)', () => {
+  const doc = open('re03_rect_fill_c100');
+  const object = firstObject(doc);
+  assert.deepEqual(object.fill, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
+
+  const before = doc.archive.read('content/data/page1.dat').length;
+  doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 });
+  assert.equal(
+    doc.archive.read('content/data/page1.dat').length,
+    before,
+    'only channel digits are rewritten — no stream growth',
+  );
+
+  const reopened = CdrDocument.open(doc.write());
+  const ours = firstObject(reopened);
+  assert.deepEqual(ours.fill, { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
+
+  const reference = firstObject(open('re04_rect_fill_m100'));
+  assert.deepEqual(ours.fill, reference.fill);
+});
+
+test('edit: colour edits refuse to change the total digit width', () => {
+  const doc = open('re03_rect_fill_c100');
+  const object = firstObject(doc);
+  // "255,0,0,0" → "7,0,0,0" would shrink the payload and shift every later offset.
+  assert.throws(() => doc.setObjectFill(object, { c: 7, m: 0, y: 0, k: 0 }), EditError);
+
+  const red = open('re21_outline_red');
+  // Red `0,255,255,0` (11 chars) → cyan `255,0,0,0` (9 chars) does not fit.
+  assert.throws(
+    () => red.setObjectOutlineColor(firstObject(red), { c: 255, m: 0, y: 0, k: 0 }),
+    /must keep its width/,
+  );
+});
+
+test('edit: outline colour red → green (same digit width)', () => {
+  const doc = open('re21_outline_red');
+  const object = firstObject(doc);
+  // `0,255,255,0` → `255,0,255,0`: same 11 characters, so the byte layout holds.
+  doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 255, k: 0 });
+  const reopened = firstObject(CdrDocument.open(doc.write()));
+  assert.deepEqual(reopened.stroke.color, { space: 'cmyk', c: 255, m: 0, y: 255, k: 0 });
+});
+
+test('edit: outline width patches in place', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  doc.setObjectOutlineWidth(object, 1.13); // ≈ 4000 raw units, same digit width
+  const reopened = firstObject(CdrDocument.open(doc.write()));
+  assert.ok(Math.abs(reopened.stroke.widthPt - 1.13) < 0.01, `got ${reopened.stroke.widthPt}`);
+});
+
+test('edit: outline width digit change is rejected', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  assert.throws(() => doc.setObjectOutlineWidth(object, 4), EditError);
+});
+
+test('edit: writes keep the archive readable and unmodified entries intact', () => {
+  const doc = open('re02_rect');
+  doc.translateObjectMm(firstObject(doc), 0, -5);
+  const bytes = doc.write();
+  const reopened = CdrDocument.open(bytes);
+  assert.equal(reopened.pages.length, 1);
+  assert.equal(reopened.metadata.coreVersion, 2600);
+  // Non-stream entries such as previews stay byte-identical.
+  assert.deepEqual(
+    Array.from(reopened.archive.read('previews/thumbnail.png')),
+    Array.from(doc.archive.read('previews/thumbnail.png')),
+  );
+});
+
+test('edit: edits can be chained and survive a write/reopen cycle', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  doc.rotateObjectDeg(object, 30);
+  doc.scaleObject(object, 1.5, 1.5);
+  const beforeMove = object.bbox.x;
+  doc.translateObjectMm(object, 5, 0);
+
+  const reopened = CdrDocument.open(doc.write());
+  const result = firstObject(reopened);
+  assertUnits(result.transform.rotationDeg, 30, 1e-6, 'rotation kept');
+  assert.ok(result.bbox.width > 50, `scaled up: ${result.bbox.width}`);
+  assertUnits(result.bbox.x - beforeMove, 5, 1e-4, 'translated right by 5 mm');
+  assertUnits(result.bbox.height, object.bbox.height, 1e-4, 'height unchanged by translation');
+});
