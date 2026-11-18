@@ -1188,6 +1188,8 @@ export interface DocumentDiagnostics {
   spotColors: { objects: number; tinted: number; missingAlternate: number };
   /** Non-uniform inline transparency effects retained but not rendered. */
   transparencyEffects: { gradient: number; other: number };
+  /** Content-page objects whose final geometry was approximated using a box or heuristic. */
+  geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
   embeddedFonts: { families: number; embeddings: number };
 }
 

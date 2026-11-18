@@ -792,6 +792,7 @@ export class CdrDocument {
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
+   *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[],
    *   warnings: string[]}}
    *
@@ -826,6 +827,7 @@ export class CdrDocument {
       // approximate process alternate and does not yet apply spot tint.
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
       transparencyEffects: { gradient: 0, other: 0 },
+      geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();
@@ -857,6 +859,9 @@ export class CdrDocument {
       report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
       if (object.kind === 'group') report.groups += 1;
       if (object.salvaged) report.salvaged += 1;
+      if (object.geometry?.fittedOrigin) report.geometryFallbacks.shifted += 1;
+      if (object.geometry?.fittedToBox) report.geometryFallbacks.stretched += 1;
+      if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
       // Inspect the original descriptors, including spot inks whose alternate

@@ -50,6 +50,13 @@ const samples = path.resolve(here, '../../samples');
 const file = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
 const open = (name) => openDocument(file(name));
 
+test('web: describe() exposes geometry fallback diagnostics', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find((entry) => entry.geometry);
+  object.geometry.fittedToBox = true;
+  assert.deepEqual(describe(doc).diagnostics.geometryFallbacks, { shifted: 0, stretched: 1, synthesized: 0 });
+});
+
 test('web: describe() summarises a document for the UI', () => {
   const doc = open('re02_rect.cdr');
   const info = describe(doc);

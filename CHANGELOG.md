@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report box-shifted, stretched and synthesized geometry in diagnostics, corpus
+  inventory and the viewer instead of presenting these fallbacks as exact.
 - Reject incomplete bitmap pixel layouts with a warning rather than exposing
   them for rendering; add optional per-image pixel limits for Bitmaps.dat and
   OLE presentations. Bound BMP/DIB and PNG preview dimensions and PNG bytes in

@@ -440,6 +440,11 @@ async function loadCdr(file) {
     // content so it is seen, and this fact says why the frame is not the page.
     ui.facts.append(fact('Вне листа', String(outsidePage), 'warn'));
   }
+  const fallback = info.diagnostics?.geometryFallbacks;
+  if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
+    ui.facts.append(fact('Приближённая геометрия',
+      `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`, 'warn'));
+  }
   const spotColors = info.diagnostics?.spotColors;
   if (spotColors?.objects) {
     ui.facts.append(fact('Плашечные цвета', String(spotColors.objects), 'warn'));
@@ -654,6 +659,10 @@ function diagnosticsBlock(doc) {
     .map(([code, count]) => `${code} ×${count}`)
     .join(', ');
   row('Коды loda', types);
+  const fallback = report.geometryFallbacks;
+  if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
+    row('Приближённая геометрия', `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`);
+  }
   if (report.unknownChunks.length > 0) {
     const top = report.unknownChunks
       .slice(0, 10)

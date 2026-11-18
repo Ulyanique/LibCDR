@@ -251,6 +251,17 @@ test('detection: a file with no page list still opens with its objects', () => {
   assert.deepEqual(doc.pages[0].size, { width: 210, height: 297 });
 });
 
+test('detection: geometry fallbacks are counted without claiming exact conversion', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find((entry) => entry.geometry);
+  assert.ok(object);
+  assert.deepEqual(doc.diagnostics().geometryFallbacks, { shifted: 0, stretched: 0, synthesized: 0 });
+  object.geometry.fittedOrigin = { x: 2, y: 3 };
+  object.geometry.fittedToBox = true;
+  object.geometry.synthesized = true;
+  assert.deepEqual(doc.diagnostics().geometryFallbacks, { shifted: 1, stretched: 1, synthesized: 1 });
+});
+
 test('detection: the report says how every style reference resolved', () => {
   // X7 files give objects no colour of their own: the object names a `fild` /
   // `outl` record and the style table decides what it looks like. A reference
