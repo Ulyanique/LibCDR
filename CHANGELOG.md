@@ -46,8 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Inventory X7 text/style/font record links, bounded parent chains and text-run
-  flags for research, including conservative candidate correlations that are not applied to rendering;
+- Inventory X7 text/style/font record links, bounded parent chains, text-run
+  flags and descriptor-to-run usage for research, including conservative candidate
+  correlations that are not applied to rendering;
   report text objects with unknown sizes, which SVG displays using a 12 pt fallback.
 - Report provisional text style and document-wide font-size fallbacks per object,
   in diagnostics, the viewer and the corpus audit.

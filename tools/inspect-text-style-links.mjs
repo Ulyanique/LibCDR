@@ -116,17 +116,34 @@ export function inspectTextHeader15(bytes) {
   }
   const characterCount = r.u32();
   if (characterCount > Math.floor(r.remaining / 8)) throw new Error('invalid character count');
-  const styleIndices = new Set();
+  // libcdr maps runs to even keys (2*i); the descriptor's low bit is
+  // character width, not part of that key. Counts below describe the raw
+  // descriptor table, before any handling of line breaks or fitted text.
+  const usage = new Map();
   let twoByteCharacters = 0;
   for (let i = 0; i < characterCount; i++) {
     const descriptor = r.u32(); r.skip(4);
-    styleIndices.add((descriptor >>> 16) & 0xfe);
-    if (descriptor & 1) twoByteCharacters++;
+    const key = (descriptor >>> 16) & 0xfe;
+    const counts = usage.get(key) ?? { describedCharacters: 0, twoByteCharacters: 0 };
+    counts.describedCharacters++;
+    if (descriptor & 1) { counts.twoByteCharacters++; twoByteCharacters++; }
+    usage.set(key, counts);
   }
+  const styleIndices = [...usage.keys()].sort((a, b) => a - b);
+  const runUsage = runs.map((run, index) => {
+    // The character descriptor carries only an 8-bit even key.
+    const addressable = index < 128;
+    const counts = addressable ? usage.get(index * 2) : undefined;
+    return { runIndex: index, key: addressable ? index * 2 : null,
+      declaredCharacters: run.characters, describedCharacters: counts?.describedCharacters ?? 0,
+      twoByteCharacters: counts?.twoByteCharacters ?? 0 };
+  });
+  const unmatchedStyleIndices = styleIndices.filter((key) => key / 2 >= runCount);
+  const unmatchedUsage = unmatchedStyleIndices.map((key) => ({ key, ...usage.get(key) }));
   const textBytes = r.u32();
   r.skip(textBytes);
   if (r.u8() !== 0) throw new Error('missing text terminator');
-  return { frameId, styleId, runCount, runs, characterCount, styleIndices: [...styleIndices].sort((a, b) => a - b), twoByteCharacters, textBytes, remainingBytes: r.remaining };
+  return { frameId, styleId, runCount, runs, characterCount, styleIndices, runUsage, unmatchedStyleIndices, unmatchedUsage, twoByteCharacters, textBytes, remainingBytes: r.remaining };
 }
 
 /**

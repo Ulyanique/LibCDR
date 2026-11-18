@@ -48,6 +48,10 @@ test('text style inventory: req06 v15 exposes explicit story, style and font rec
     assert.equal(story.runs[0].flags, 0, 'no size, font or weight override');
     assert.equal(story.runs[0].flags2, 8, 'the encoding field is present');
     assert.deepEqual(story.styleIndices, [0]);
+    assert.deepEqual(story.unmatchedStyleIndices, []);
+    assert.equal(story.runUsage[0].describedCharacters, story.characterCount);
+    assert.equal(story.runUsage[0].twoByteCharacters, story.twoByteCharacters);
+    assert.equal(story.runUsage[0].declaredCharacters, story.runs[0].characters);
     assert.equal(story.remainingBytes, 0);
     assert.equal(story.textBytes, story.characterCount + story.twoByteCharacters);
   }
@@ -203,6 +207,28 @@ test('text style inventory: record bounds and unsupported versions are explicit'
   const mixed = inspectTextHeader15(multipleRuns);
   assert.equal(mixed.runCount, 2);
   assert.deepEqual(mixed.styleIndices, [0, 2]);
+  assert.deepEqual(mixed.unmatchedStyleIndices, []);
+  assert.equal(mixed.runUsage[0].describedCharacters, mixed.characterCount - 1);
+  assert.equal(mixed.runUsage[1].describedCharacters, 1);
+  // The first descriptor has an unmatched key; its low bit separately means
+  // two-byte text and is not part of the run key.
+  const originalWidth = multipleView.getUint32(155, true) & 1;
+  multipleView.setUint32(155, (0xfe << 16) | (originalWidth ^ 1), true);
+  const unmatched = inspectTextHeader15(multipleRuns);
+  assert.deepEqual(unmatched.unmatchedStyleIndices, [254]);
+  assert.deepEqual(unmatched.unmatchedUsage, [{ key: 254, describedCharacters: 1, twoByteCharacters: originalWidth ^ 1 }]);
+  assert.equal(unmatched.runUsage[1].describedCharacters, 0);
+  assert.equal(unmatched.twoByteCharacters, mixed.twoByteCharacters + (originalWidth ? -1 : 1));
+
+  const manyRuns = new Uint8Array(artistic.length + 128 * 14);
+  manyRuns.set(artistic.subarray(0, 123));
+  for (let i = 0; i < 129; i++) manyRuns.set(artistic.subarray(123, 137), 123 + i * 14);
+  manyRuns.set(artistic.subarray(137), 123 + 129 * 14);
+  new DataView(manyRuns.buffer).setUint32(119, 129, true);
+  const many = inspectTextHeader15(manyRuns);
+  assert.equal(many.runUsage[127].key, 254);
+  assert.equal(many.runUsage[128].key, null, 'a key beyond one byte is not representable');
+  assert.equal(many.runUsage[128].describedCharacters, 0);
   const badFlags = artistic.slice();
   badFlags[126] |= 0x40;
   assert.throws(() => inspectTextHeader15(badFlags), /unsupported secondary text-run flags/);
