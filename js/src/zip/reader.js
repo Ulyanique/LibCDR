@@ -181,19 +181,29 @@ export class ZipArchive {
     // ZIP64 locator, when present.
     if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
       const locator = findSignatureBackwards(bytes, SIG_ZIP64_LOCATOR, eocd);
-      if (locator >= 0) {
-        const z64 = Number(view.getBigUint64(locator + 8, true));
-        if (view.getUint32(z64, true) !== SIG_ZIP64_EOCD) {
-          throw new BinaryError('ZIP64: bad end-of-central-directory signature');
-        }
-        entryCount = Number(view.getBigUint64(z64 + 32, true));
-        cdSize = Number(view.getBigUint64(z64 + 40, true));
-        cdOffset = Number(view.getBigUint64(z64 + 48, true));
+      if (locator < 0 || locator + 20 > eocd) throw new BinaryError('ZIP64: missing or truncated locator');
+      const z64 = Number(view.getBigUint64(locator + 8, true));
+      if (!Number.isSafeInteger(z64) || z64 + 56 > locator) {
+        throw new BinaryError('ZIP64: end-of-central-directory record out of bounds');
       }
+      if (view.getUint32(z64, true) !== SIG_ZIP64_EOCD) {
+        throw new BinaryError('ZIP64: bad end-of-central-directory signature');
+      }
+      const z64size = Number(view.getBigUint64(z64 + 4, true));
+      if (!Number.isSafeInteger(z64size) || z64size < 44 || z64 + 12 + z64size > locator) {
+        throw new BinaryError('ZIP64: invalid end-of-central-directory record size');
+      }
+      entryCount = Number(view.getBigUint64(z64 + 32, true));
+      cdSize = Number(view.getBigUint64(z64 + 40, true));
+      cdOffset = Number(view.getBigUint64(z64 + 48, true));
     }
 
     if (!Number.isSafeInteger(entryCount) || !Number.isSafeInteger(cdOffset) || !Number.isSafeInteger(cdSize)) {
       throw new BinaryError('ZIP: unsafe ZIP64 directory values');
+    }
+    const cdEnd = cdOffset + cdSize;
+    if (!Number.isSafeInteger(cdEnd) || cdEnd > eocd) {
+      throw new BinaryError('ZIP: central directory out of bounds');
     }
     if (limits.maxZipEntries !== undefined && entryCount > limits.maxZipEntries) {
       throw new ResourceLimitError(`ZIP: entry count ${entryCount} exceeds maxZipEntries ${limits.maxZipEntries}`);
@@ -202,7 +212,7 @@ export class ZipArchive {
     let totalSize = 0;
     let pos = cdOffset;
     for (let i = 0; i < entryCount; i += 1) {
-      if (pos + 46 > bytes.length) throw new BinaryError('ZIP: truncated central directory');
+      if (pos + 46 > cdEnd) throw new BinaryError('ZIP: truncated central directory');
       if (view.getUint32(pos, true) !== SIG_CENTRAL) {
         throw new BinaryError(`ZIP: bad central directory signature at ${pos}`);
       }
@@ -222,6 +232,8 @@ export class ZipArchive {
       const internalAttributes = view.getUint16(pos + 36, true);
       const externalAttributes = view.getUint32(pos + 38, true);
       let localHeaderOffset = view.getUint32(pos + 42, true);
+      const recordEnd = pos + 46 + nameLength + extraLength + entryCommentLength;
+      if (recordEnd > cdEnd) throw new BinaryError('ZIP: central directory entry out of bounds');
 
       const nameBytes = bytes.subarray(pos + 46, pos + 46 + nameLength);
       const centralExtra = bytes.subarray(pos + 46 + nameLength, pos + 46 + nameLength + extraLength);
@@ -233,20 +245,20 @@ export class ZipArchive {
       // ZIP64 extended information extra field (0x0001).
       let zip64 = false;
       const z64field = findExtraField(centralExtra, 0x0001);
+      const needsZip64 = uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff;
+      if (needsZip64 && !z64field) throw new BinaryError('ZIP64: missing entry extra field');
       if (z64field) {
         zip64 = true;
         let p = 0;
-        if (uncompressedSize === 0xffffffff) {
-          uncompressedSize = Number(z64field.getBigUint64(p, true));
+        const read64 = () => {
+          if (p + 8 > z64field.byteLength) throw new BinaryError('ZIP64: truncated entry extra field');
+          const value = Number(z64field.getBigUint64(p, true));
           p += 8;
-        }
-        if (compressedSize === 0xffffffff) {
-          compressedSize = Number(z64field.getBigUint64(p, true));
-          p += 8;
-        }
-        if (localHeaderOffset === 0xffffffff) {
-          localHeaderOffset = Number(z64field.getBigUint64(p, true));
-        }
+          return value;
+        };
+        if (uncompressedSize === 0xffffffff) uncompressedSize = read64();
+        if (compressedSize === 0xffffffff) compressedSize = read64();
+        if (localHeaderOffset === 0xffffffff) localHeaderOffset = read64();
       }
 
       if (![uncompressedSize, compressedSize, localHeaderOffset].every(Number.isSafeInteger)) {

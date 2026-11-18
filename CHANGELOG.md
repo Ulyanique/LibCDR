@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject ZIP central-directory and ZIP64 records that extend outside their
+  declared bounds, including truncated ZIP64 extra fields.
 - Preserve per-object geometry approximation flags in JSON summaries and when
   converting fitted two-point paths to rectangles; correct the model geometry
   TypeScript declaration. Recalculate transformed synthesized-shape bounds.
