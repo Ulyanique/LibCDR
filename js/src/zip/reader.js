@@ -112,6 +112,23 @@ export class ZipEntry {
   }
 
   /**
+   * Verify the decompressed payload against the central directory CRC and size.
+   * This reads the entire entry and can throw for unsupported compression.
+   * CRC-32 detects accidental corruption; it is not authentication.
+   * @returns {void}
+   */
+  verifyCrc() {
+    const payload = this.data();
+    if (payload.length !== this.uncompressedSize) {
+      throw new BinaryError(`ZIP size mismatch for '${this.name}': ${payload.length} != ${this.uncompressedSize}`);
+    }
+    const actual = crc32(payload);
+    if (actual !== (this.crc >>> 0)) {
+      throw new BinaryError(`ZIP CRC-32 mismatch for '${this.name}': ${actual.toString(16).padStart(8, '0')} != ${(this.crc >>> 0).toString(16).padStart(8, '0')}`);
+    }
+  }
+
+  /**
    * UTF-8 / Latin-1 text payload.
    * @returns {string}
    */
@@ -347,6 +364,11 @@ export class ZipArchive {
     const entry = this.byName.get(name);
     if (!entry) throw new BinaryError(`ZIP entry not found: '${name}'`);
     return entry.data();
+  }
+
+  /** Verify every entry, including entries the CDR model may not otherwise read. */
+  verifyCrc() {
+    for (const entry of this.entries) entry.verifyCrc();
   }
 
   /** Entry names in archive order. */

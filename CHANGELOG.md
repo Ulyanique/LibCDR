@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional full ZIP CRC-32 verification before opening a document, per-entry and
+  archive verification methods, and `--verify-zip-crc` for corpus audits.
 - `cdr-dat::format_version`: corpus-verified `cdr:CoreVersion` ↔ RIFF form-type
   mapping (`CDRF`..`CDRT`), `FormatVersion` enum, `form_type_for_core_version`,
   `core_version_for_form_type`, and `RiffFile::format_version()`.

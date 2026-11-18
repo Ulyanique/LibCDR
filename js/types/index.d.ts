@@ -111,8 +111,10 @@ export declare class ZipEntry {
   readonly isDirectory: boolean;
   readonly isModified: boolean;
   data(): Uint8Array;
+  /** Decompress and validate the entry size and CRC-32; throws on mismatch. */
+  verifyCrc(): void;
   text(): string;
-  setData(payload: Uint8Array): void;
+  setData(payload: Uint8Array | string): this;
 }
 
 export interface ZipLimits {
@@ -131,7 +133,8 @@ export declare class ZipArchive {
   has(name: string): boolean;
   entry(name: string): ZipEntry | undefined;
   read(name: string): Uint8Array;
-  text(name: string): string;
+  /** Decompress and verify every entry, including normally unused entries. */
+  verifyCrc(): void;
 }
 
 export declare function writeArchive(
@@ -175,6 +178,8 @@ export interface CpngLimits {
 
 export interface CdrArchiveOptions extends ZipLimits, CpngLimits {
   strictMimetype?: boolean;
+  /** Verify every ZIP entry before opening; raw RIFF has no ZIP CRC. Off by default. */
+  verifyZipCrc?: boolean;
 }
 
 export interface CdrArchiveInfo {

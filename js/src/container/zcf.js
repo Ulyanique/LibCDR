@@ -121,13 +121,16 @@ export class CdrArchive {
    * Parse a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
+   * @param {{strictMimetype?: boolean, verifyZipCrc?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    * @returns {CdrArchive}
    */
   static open(input, options = {}) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (isRawRiffDocument(bytes)) return new CdrArchive(bytes, null, options);
     const zip = ZipArchive.parse(bytes, options);
+    // Verify outside best-effort sidecar parsing, which can suppress read errors.
+    // This is opt-in: every entry is decompressed, including unused resources.
+    if (options.verifyZipCrc) zip.verifyCrc();
     return new CdrArchive(bytes, zip, options);
   }
 

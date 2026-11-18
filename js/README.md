@@ -107,9 +107,18 @@ not exposed as images; a warning notes that subsequent records were not scanned.
 These limits are not a complete security boundary or a memory/time budget:
 other raster paths, PNG chunk decompression, nested formats, repeated reads,
 intermediate copies and processing time are not bounded by them. Raw RIFF
-bypasses ZIP limits; ZIP CRC is not checked during reads. Treat untrusted inputs
-as unsafe and use isolation and external resource controls until these gaps are
-addressed.
+bypasses ZIP limits. Treat untrusted inputs as unsafe and use isolation and
+external resource controls until these gaps are addressed.
+
+ZIP CRC-32 is not checked by default. Pass `verifyZipCrc: true` to
+`CdrDocument.open` or `CdrArchive.open` to verify the size and CRC of **every**
+ZIP entry before parsing, including normally unused entries. The call throws on
+mismatch, decompression failure, or an unsupported compression method; bare
+RIFF has no ZIP CRC to check. Verification decompresses entries and normal
+parsing may decompress them again, so apply budgets and allow extra time and
+memory. `ZipEntry.verifyCrc()` and `ZipArchive.verifyCrc()` are also available
+for explicit checks. CRC-32 detects accidental corruption, not authenticity or
+malicious tampering; it is not a security boundary.
 
 ## Object model at a glance
 

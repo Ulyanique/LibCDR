@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 /** Read-only inventory of CDR diagnostics. Input defaults to ./samples.
- * Example: node tools/corpus-audit.mjs samples > corpus-report.json
+ * Example: node tools/corpus-audit.mjs samples --verify-zip-crc > corpus-report.json
  * Individual failures are included in the output and result in exit code 1.
  */
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { resolve, join, relative } from 'node:path';
 import { CdrDocument } from '../js/src/index.js';
 
-const root = resolve(process.argv[2] ?? 'samples');
+const args = process.argv.slice(2);
+const verifyZipCrc = args.includes('--verify-zip-crc');
+const paths = args.filter((arg) => arg !== '--verify-zip-crc');
+if (paths.length > 1 || paths.some((arg) => arg.startsWith('--'))) {
+  throw new Error('Usage: corpus-audit.mjs [path] [--verify-zip-crc]');
+}
+const root = resolve(paths[0] ?? 'samples');
 async function filesAt(path) {
   const info = await stat(path);
   if (info.isFile()) return /\.cdr$/i.test(path) ? [path] : [];
@@ -30,9 +36,10 @@ const reports = [];
 for (const path of files) {
   const name = relative(root, path) || path.split(/[\\/]/).pop();
   try {
-    const doc = CdrDocument.open(new Uint8Array(await readFile(path)));
+    const doc = CdrDocument.open(new Uint8Array(await readFile(path)), { verifyZipCrc });
     const d = doc.diagnostics();
-    const report = { file: name, pages: d.pages, objects: d.objects, drawable: d.drawable,
+    const zipIntegrity = doc.archive.zip ? (verifyZipCrc ? 'verified' : 'not-checked') : 'not-applicable';
+    const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
       geometryFallbacks: d.geometryFallbacks,

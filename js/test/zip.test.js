@@ -103,6 +103,46 @@ test('zip: configurable limits reject oversized archives before any entry is rea
   assert.throws(() => openDocument(forged), /maxZipEntryBytes/);
 });
 
+test('zip: optional CRC verification checks stored and deflated entries, including unused entries', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr')));
+  const zip = ZipArchive.parse(bytes);
+  const stored = zip.entries.find((entry) => entry.method === 0 && entry.uncompressedSize > 0);
+  const deflated = zip.entries.find((entry) => entry.method === 8 && entry.uncompressedSize > 0);
+  assert.ok(stored && deflated, 'fixture exercises both compression methods');
+  stored.verifyCrc();
+  deflated.verifyCrc();
+  zip.verifyCrc();
+  stored.crc ^= 1;
+  assert.throws(() => stored.verifyCrc(), /CRC-32 mismatch/);
+  stored.crc ^= 1;
+  stored.rawData[0] ^= 1;
+  assert.throws(() => stored.verifyCrc(), /CRC-32 mismatch/);
+  stored.rawData[0] ^= 1;
+  deflated.crc ^= 1;
+  assert.throws(() => zip.verifyCrc(), /CRC-32 mismatch/);
+  deflated.crc ^= 1;
+  stored.uncompressedSize++;
+  assert.throws(() => stored.verifyCrc(), /ZIP size mismatch/);
+  stored.setData('replacement');
+  stored.verifyCrc();
+  const originalMethod = deflated.method;
+  deflated.method = 99;
+  assert.throws(() => deflated.verifyCrc(), /unsupported ZIP compression method/);
+  deflated.method = originalMethod;
+
+  const damaged = bytes.slice();
+  const view = new DataView(damaged.buffer, damaged.byteOffset, damaged.byteLength);
+  let pos = zip.centralDirectoryOffset;
+  for (let i = 1; i < zip.entries.length; i++) {
+    pos += 46 + view.getUint16(pos + 28, true) + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
+  }
+  view.setUint32(pos + 16, view.getUint32(pos + 16, true) ^ 1, true);
+  assert.doesNotThrow(() => CdrDocument.open(damaged));
+  assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true }), /CRC-32 mismatch/);
+  assert.doesNotThrow(() => CdrDocument.open(bytes, { verifyZipCrc: true }));
+  assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true, maxZipEntries: 0 }), /maxZipEntries/);
+});
+
 test('zip: valid ZIP64 end record remains readable', () => {
   const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
   const archive = ZipArchive.parse(original);
