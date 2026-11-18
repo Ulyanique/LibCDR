@@ -42,6 +42,16 @@ export const ptToUnits = (pt) => pt * UNITS_PER_POINT;
  * @property {number} m
  * @property {number} y
  * @property {number} k
+ * @property {SpotColorInfo} [spot] original spot identity, with an approximate alternate colour
+ */
+
+/**
+ * @typedef {object} SpotColorInfo
+ * @property {string} palette
+ * @property {number} index
+ * @property {number} tint percentage as stored, not applied to the alternate
+ * @property {string} paletteId
+ * @property {string} name
  */
 
 /**
@@ -524,11 +534,30 @@ export function scaleCmyk100(value) {
  * `CMYK,USER,0,0,0,100,100,00000000-0000-0000-0000-000000000000`.
  *
  * @param {string} text
- * @returns {CmykColor|{space: 'rgb', r: number, g: number, b: number}|null}
+ * @returns {CmykColor|{space: 'rgb', r: number, g: number, b: number, spot?: SpotColorInfo}|null}
  */
 export function parseColorString(text) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
+  // The first embedded process colour is an alternate, not the identity of
+  // the spot ink. Keep both; as in libcdr, the stored tint is not yet applied.
+  // Do not search for a random nested process colour if the spot header is
+  // malformed: it could give an unrelated or misleading colour.
+  if (/^SPOT,/i.test(trimmed)) {
+    const match = /^SPOT,([^,]+),(\d+),(\d+),([^,]+),~,([^,]+),(\d+),(.+)$/i.exec(trimmed);
+    if (!match || Number(match[3]) > 100) return null;
+    const count = Number(match[6]);
+    if (count < 1 || count > 16) return null;
+    // Only the stated alternate records count; trailing palette metadata is
+    // not another colour. Prefer the first alternate we can actually decode.
+    const alternatives = match[7].split(',~,').slice(0, count);
+    for (const value of alternatives) {
+      if (!/^(?:CMYK(?:100|255)?|RGB(?:255)?),USER,/i.test(value)) continue;
+      const alternate = parseColorString(value);
+      if (alternate) return { ...alternate, spot: { palette: match[1], index: Number(match[2]), tint: Number(match[3]), paletteId: match[4], name: match[5] } };
+    }
+    return null;
+  }
   // `CMYK100,USER` and `CMYK255,USER` both store 0..255 channels.
   const cmyk255 = /CMYK(?:100|255),USER,(\d+),(\d+),(\d+),(\d+)/.exec(trimmed);
   if (cmyk255) {

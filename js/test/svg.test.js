@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, cmykToCss, documentToSvg, fontStack } from '../src/index.js';
+import { CdrDocument, cmykToCss, decodeLoda, documentToSvg, extractOutline, fontStack, rewriteLodaJson } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -44,6 +44,42 @@ test('svg: document envelope and coordinate flip', () => {
   assert.match(svg, /<g id="page-1" data-page="1">/);
   assert.match(svg, /<g class="layer" data-layer="/);
   assertBalanced(svg);
+});
+
+test('svg: text and shape outlines preserve behind-fill paint order', () => {
+  const raw = new TextEncoder().encode(JSON.stringify({ fill: {}, outline: {
+    width: '10000', color: 'RGB255,USER,255,255,255,100,guid',
+    behindFill: '1', endCaps: '1', joinType: '1', miterLimit: '5',
+  } }));
+  const decoded = extractOutline(raw);
+  assert.equal(decoded.behindFill, true);
+  assert.equal(extractOutline(new TextEncoder().encode('{"fill":{},"outline":{"width":"10000","behindFill":"0"}}')).behindFill, false);
+  assert.equal(extractOutline(new TextEncoder().encode('{"fill":{},"outline":{"width":"10000"}}')).behindFill, null);
+
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find((o) => o.text);
+  const modified = rewriteLodaJson(object.loda.raw, (text) => {
+    const json = JSON.parse(text);
+    json.outline = { width: '10000', color: 'RGB255,USER,255,255,255,100,guid', behindFill: '1', joinType: '1' };
+    return JSON.stringify(json);
+  });
+  /** @type {any} */ (doc)._applyLoda(object, decodeLoda(modified));
+  assert.equal(object.stroke.behindFill, true);
+  assert.equal(object.toJSON().stroke.behindFill, true);
+  const text = doc.toSVG().match(/<text\b[^>]*>/)[0];
+  assert.match(text, /stroke="#ffffff"/i);
+  assert.match(text, /stroke-width="1"/);
+  assert.match(text, /paint-order="stroke fill"/);
+  assert.match(text, /stroke-linejoin="round"/);
+  object.stroke.behindFill = false;
+  assert.doesNotMatch(doc.toSVG().match(/<text\b[^>]*>/)[0], /paint-order/);
+  object.stroke = null;
+  assert.doesNotMatch(doc.toSVG().match(/<text\b[^>]*>/)[0], /stroke=/);
+
+  const shape = open('re02_rect');
+  const rect = [...shape.objects()].find((o) => o.geometry);
+  rect.stroke = { color: { space: 'rgb', r: 1, g: 2, b: 3 }, widthPt: 1, widthMm: 1, behindFill: true };
+  assert.match(shape.toSVG(), /<path\b[^>]*paint-order="stroke fill"/);
 });
 
 test('svg: path geometry keeps absolute millimetres and the trfd matrix', () => {

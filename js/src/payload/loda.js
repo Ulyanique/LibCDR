@@ -311,7 +311,8 @@ export function extractInlineJson(bytes) {
  * though `primaryColor`/`secondaryColor` still carry the default colour
  * slots. When a fill is applied, the colour model may be `CMYK,USER`
  * (channels 0..100), `CMYK100,USER` / `CMYK255,USER` (0..255) or
- * `RGB255,USER`; all are normalised to 0..255 CMYK.
+ * `RGB255,USER`; CMYK and RGB channels are normalised to 0..255 in their
+ * respective colour spaces.
  *
  * Two writer generations number the fill types differently. The current
  * writer (Corel 2019+, also when saving older formats) writes
@@ -325,7 +326,7 @@ export function extractInlineJson(bytes) {
  * `CMYK255,USER` slot colour, rendered unfilled by Corel).
  *
  * @param {Uint8Array} bytes
- * @returns {import('./common.js').CmykColor|null}
+ * @returns {import('./common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null}
  */
 export function extractFill(bytes) {
   const inline = extractInlineJson(bytes);
@@ -340,8 +341,7 @@ export function extractFill(bytes) {
     primary.endsWith('00000000-0000-0000-0000-000000000000');
   const solid = type === 1 || legacySolid;
   if (!solid) return null;
-  const color = parseColorString(primary);
-  return color && color.space === 'cmyk' ? color : null;
+  return parseColorString(primary);
 }
 
 /**
@@ -354,7 +354,7 @@ export function extractFill(bytes) {
  * −53.6° in Y-up page coordinates) to within a degree.
  *
  * @param {Uint8Array} bytes
- * @returns {{angle: number, from: import('./common.js').CmykColor|null, to: import('./common.js').CmykColor|null}|null}
+ * @returns {{angle: number, from: import('./common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}, to: import('./common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}}|null}
  */
 export function extractFountain(bytes) {
   const inline = extractInlineJson(bytes);
@@ -366,7 +366,7 @@ export function extractFountain(bytes) {
   if (!Number.isFinite(angle)) return null;
   const from = typeof fill.primaryColor === 'string' ? parseColorString(fill.primaryColor) : null;
   const to = typeof fill.secondaryColor === 'string' ? parseColorString(fill.secondaryColor) : null;
-  if (!from || from.space !== 'cmyk' || !to || to.space !== 'cmyk') return null;
+  if (!from || !to) return null;
   return { angle, from, to };
 }
 
@@ -434,12 +434,13 @@ export function extractFillDescriptor(bytes) {
 
 /**
  * @typedef {object} LodaOutline
- * @property {import('./common.js').CmykColor|null} color
+ * @property {import('./common.js').CmykColor|{space:'rgb',r:number,g:number,b:number}|null} color
  * @property {number|null} widthRaw
  * @property {number|null} widthPt
  * @property {number|null} caps 0 butt, 1 round, 2 square
  * @property {number|null} join 0 miter, 1 round, 2 bevel
  * @property {number|null} miterLimit
+ * @property {boolean|null} behindFill
  */
 
 /**
@@ -461,7 +462,7 @@ export function extractOutline(bytes) {
   if (widthRaw === 0) return null; // explicit "no stroke"
   const color = typeof outline.color === 'string' ? parseColorString(outline.color) : null;
   return {
-    color: color && color.space === 'cmyk' ? color : null,
+    color,
     widthRaw: Number.isFinite(widthRaw) ? widthRaw : null,
     widthPt: Number.isFinite(widthRaw) ? unitsToPt(widthRaw) : null,
     // Outline enums, as Corel numbers them: caps 0 butt / 1 round / 2 square,
@@ -471,6 +472,10 @@ export function extractOutline(bytes) {
     caps: readOutlineEnum(outline.endCaps),
     join: readOutlineEnum(outline.joinType),
     miterLimit: readOutlineNumber(outline.miterLimit),
+    behindFill: outline.behindFill === '1' || outline.behindFill === 1 || outline.behindFill === true
+      ? true
+      : outline.behindFill === '0' || outline.behindFill === 0 || outline.behindFill === false
+        ? false : null,
   };
 }
 

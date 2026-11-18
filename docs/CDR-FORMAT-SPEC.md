@@ -375,6 +375,11 @@ Notes:
   mistake.
 * `LIST 'grp'` nests `LIST 'obj '` children; a group's own `trfd`/`bbox` apply
   to the children (verified `re13` → `re24`).
+* **Likely:** `LIST 'lnkg'` can represent a linked group with `obj` children,
+  as in the real X8 files `BAJU.cdr` and `BANNER.cdr` from `oneight2/uniga`;
+  LibreOffice/libcdr also treats `lnkg` as a group. An `lnkg` without drawable
+  children may instead describe a layer, so it must not become an empty object.
+  Rendering and transforms for linked groups need further differential testing.
 * Layer order inside `layr` is not document order; objects are ordered by
   `usdn` (immediate counter).
 * `masterPage.dat` contains `Направляющие` (guides), `Рабочий стол` (desktop)
@@ -435,6 +440,7 @@ All decoders live in [`js/src/payload/`](../js/src/payload) (port of
 | `obbx` | 32 B | tight quad + loose/control-point quad | Likely |
 | `trfd` | 96 B | `u32 size`, 6 × `f64` matrix at `0x28`; pre-X5: argument table, matrix at `0x20` (§2.8). X3 (`CDRD`) records carry a `[u32 version][u32 size]` header before the `0x08` type word, and several matrix records **compose in table order** (placement, then flip) | Verified |
 | `loda` | var | object/layer blob: header, section table, geometry, inline JSON, UTF-16 names | Verified (see §8) |
+| `ppdt` | 6 + 12×N B (32-bit) | Spline control points for `loda` type 38: `u16` count, 4-byte header, N pairs of `i32` coordinates, then N `u32` segment flags. A nonzero flag ends a segment; segments of 4+ points are clamped uniform cubic B-splines, shorter ones are lines or quadratics. Decoded to cubic Béziers. The 16-bit-coordinate form is not yet supported. Based on libcdr's format handling and real X8 `wisuda.cdr` / `BANNER.cdr` (oneight2/uniga); visual precision needs further verification | Likely |
 | `fild` | 8+ B | style resource: `u32 fillId`, then a **tag chain** (`u32 id, u32 length`) until `id == 1`, then `u16 fillType` and its body: solid = `01 0C 00 00 00` + colour block, fountain = a stop table (§7.1). Older records put a `2400` tag + GUID in front of the chain. An 8-byte record is "no fill"; pre-X5 solid: type + colour at `0x08` (§2.8) | Verified |
 | `outl` | 237 / 293 B | style resource: same tag chain, then `u16 lineType, u16 caps, u16 join, i32 width, u16 stretch, [2], i32 angle, [46]`, colour block, `[16]`, dash table (§7.1) | Verified |
 | `font` | var | `u32 fontId`, `u32 nameSlotBytes (64)`, 10 style bytes, UTF-16LE family slot, 6-byte gap, script slot, 3 × u32, PostScript slot | Likely |
@@ -793,19 +799,22 @@ Outline block:
 
 Two different outline blocks appear in a document:
 
-* **object payloads** (one per shape) carry only `color`, `overprint` and
-  `width` — verified on every object blob in the corpus;
+* **object payloads** in the original synthetic corpus often carry only
+  `color`, `overprint` and `width`; real X8 documents can also include the
+  full outline properties directly in an object's JSON;
 * **style payloads** (the long one, 733 bytes in `re10`/`re17`) carry the full
   property set: `angle`, `aspect`, `behindFill`, `dashAdjust`, `dashDotSpec`,
   `dotLength`, `endCaps`, `joinType`, `justification`, arrow ids, `matrix`,
   `miterLimit`, `scaleWithObject`, `screenSpec`, `shareArrow`, `type`,
   `variableAttributes`.
 
-That split is why the writer can restyle colour and width of a single object but
-cannot give it round caps: `endCaps` / `joinType` / `miterLimit` exist only on
-the shared style payload. `applyAppearance()` therefore rewrites those keys
-**only where they are present** and `buildShapeDocument()` warns when an SVG
-stroke asks for caps the template cannot store.
+The writer can only change properties present in its chosen template:
+`applyAppearance()` rewrites these keys **only where they are present** and
+`buildShapeDocument()` warns when an SVG stroke asks for caps the template
+cannot store. On reading, `behindFill: "1"` is retained as
+`stroke.behindFill` and exported as SVG `paint-order="stroke fill"`. Real X8
+files from `oneight2/uniga` contain this flag on both text and shapes; it does
+not imply that all text or shapes use behind-fill order.
 
 Enum values follow Corel's numbering, which is also what the binary `outl` chunk
 uses (`libcdr` maps 1 → round, 2 → square for caps and 1 → round, 2 → bevel for
@@ -823,8 +832,17 @@ joins, everything else → butt / miter):
 * A fill is *applied* only when `fill.type == 1` (solid). Objects that carry the
   colour slots but no `type` (`re02`, `re21`, `re22`) are **unfilled**.
 * Colour models: `CMYK,USER` (channels 0..100), `CMYK100,USER` and
-  `CMYK255,USER` (channels 0..255), `RGB255,USER`. All are normalised to
-  0..255 CMYK.
+  `CMYK255,USER` (channels 0..255), `RGB255,USER` (0..255 RGB). Channels
+  are normalised to 0..255 in their respective colour spaces; RGB fills,
+  outlines and gradient endpoints remain RGB. Real X8 `BANNER.cdr` and
+  `wisuda.cdr` (oneight2/uniga) contain solid RGB fills. Inline `SPOT` colours
+  can embed process-colour alternatives after their palette, index, tint and
+  name. The reader preserves that spot identity on the chosen alternate and
+  diagnostics report objects with spot colours, non-100% tint and missing
+  alternatives. Rendering uses an approximate alternate and **does not apply
+  tint**; accurate spot rendering remains open (libcdr also leaves tint as a
+  TODO). This diagnostic covers inline solid fill, gradient endpoints and
+  outlines, not every binary palette or gradient stop.
 * `outline.width` is ASCII page units; `"0"` means no stroke.
 * The trailing UUID is the palette/style id, preserved verbatim.
 
@@ -859,16 +877,23 @@ Each argument starts at its offset and begins with a `u32` type tag:
 | `0x64` (100) | transform matrix (X4+; `trfd`) |
 | `0xc8` (200) | style id |
 | `0x2af8` (11000) | polygon transform |
-| `0x1f40` (8000) | **fill opacity**: skip 10 bytes (`< 1300`) or 14 bytes, then `u16 / 1000` |
+| `0x1f40` (8000) | **fill opacity**: in legacy layouts, skip 10 bytes (`< 1300`) or 14 bytes, then `u16 / 1000`; wrapped `0x514` records store transparency percentage as `f64` at record offset 69 (req05, v15–v27) |
 | `0x4aba` (19130) | page size |
 
-The opacity argument is the only place a translucent fill could be stored — it
-is **not** part of the inline JSON (`"transparency": {}` is empty in every
-corpus blob). It is decoded into `object.opacity` (trying the 14-byte layout
-first; a per-mille value above 1000 cannot exist, which disambiguates the two
-skips without knowing the document version) and exported as `fill-opacity`.
-No corpus file carries the argument yet, so the layout rests on upstream's
-`readOpacity` plus synthetic-payload tests (see `tools/oracle`).
+Uniform opacity is decoded into `object.opacity`, retained in JSON, and exported
+as SVG `fill-opacity` for shapes and text. The req05 files establish wrapped
+uniform transparency for versions 15–27; modern inline JSON sometimes also
+contains `uniformTransparency`, but does not reliably repeat every value.
+The older per-mille layout still relies on upstream and synthetic tests.
+
+Non-uniform transparency also occurs in inline JSON: `transparency.fill.type = 2`
+in the real X8 `wisuda.cdr` and `BANNER.cdr` (oneight2/uniga) describes a
+fountain-like effect with angle, scale and start/end transparency. The model
+retains the entire descriptor as `object.transparency` and reports it in
+`diagnostics().transparencyEffects`; it is **not yet rendered**. Other
+non-uniform inline types are flagged separately. The meaning of all effect
+parameters, binary-only effects and whether type 0 denotes disabled transparency
+remain open.
 
 ### 8.4 Story strings (`txsm`) — mixed byte widths
 

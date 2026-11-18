@@ -438,7 +438,18 @@ export declare function pageSizeMm(metadata: CdrMetadata): { width: number; heig
 // Colours and units
 // ──────────────────────────────────────────────────────────────────────────────
 
+export interface SpotColorInfo {
+  palette: string;
+  index: number;
+  /** Stored percentage; not yet applied to the alternate process colour. */
+  tint: number;
+  paletteId: string;
+  name: string;
+}
+
 export interface CmykColor {
+  /** Spot identity, if this process colour is an approximate alternate. */
+  spot?: SpotColorInfo;
   space: 'cmyk';
   c: number;
   m: number;
@@ -447,6 +458,8 @@ export interface CmykColor {
 }
 
 export interface RgbColor {
+  /** Spot identity, if this process colour is an approximate alternate. */
+  spot?: SpotColorInfo;
   space: 'rgb';
   r: number;
   g: number;
@@ -616,6 +629,17 @@ export interface DecodedOutl {
   confidence: Confidence;
 }
 
+export interface LodaOutline {
+  widthRaw: number | null;
+  widthPt: number | null;
+  color: CmykColor | RgbColor | null;
+  caps: number | null;
+  join: number | null;
+  miterLimit: number | null;
+  /** Whether Corel paints the outline behind the fill, if specified. */
+  behindFill: boolean | null;
+}
+
 export interface DecodedFild {
   color: CmykColor | RgbColor | null;
   raw: Uint8Array;
@@ -649,7 +673,7 @@ export interface DecodedLoda {
   fill: CmykColor | RgbColor | null;
   fountain: FountainFill | null;
   fillDescriptor: { type: number | null; primaryColor: string | null; secondaryColor: string | null } | null;
-  outline: DecodedOutl | null;
+  outline: LodaOutline | null;
   fontFamily: string | null;
   inlineJson: Record<string, unknown> | null;
   strings: string[];
@@ -769,11 +793,11 @@ export declare function extractFill(bytes: Uint8Array): CmykColor | RgbColor | n
 export interface FountainFill {
   /** degrees, counter-clockwise from +X in page space */
   angle: number;
-  from: CmykColor | null;
-  to: CmykColor | null;
+  from: CmykColor | RgbColor | null;
+  to: CmykColor | RgbColor | null;
 }
 export declare function extractFountain(bytes: Uint8Array): FountainFill | null;
-export declare function extractOutline(bytes: Uint8Array): DecodedOutl | null;
+export declare function extractOutline(bytes: Uint8Array): LodaOutline | null;
 export declare function extractFontFamily(bytes: Uint8Array): string | null;
 export declare function findGeometrySection(bytes: Uint8Array): number;
 /** Locate the geometry section through the payload directory (authoritative). */
@@ -1044,6 +1068,8 @@ export declare class CdrObject {
   } | null;
   /** Fill opacity 0..1 from the `0x1f40` `loda` argument, or `null`. */
   opacity: number | null;
+  /** Non-uniform inline transparency, retained but not yet rendered. */
+  transparency: { kind: 'gradient' | 'other'; fillType: number; source: 'inline-json'; rendered: false; raw: Record<string, unknown> } | null;
   /** Raster an object of `loda` type code 5 paints. */
   bitmap: CdrBitmap | null;
   /**
@@ -1053,7 +1079,7 @@ export declare class CdrObject {
    * whether the presentation Corel draws was carved out into `bitmap`.
    */
   ole: { storage: string; native: string | null; presented: boolean } | null;
-  stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null } | null;
+  stroke: { color: CmykColor | RgbColor | null; widthPt: number | null; widthMm: number | null; caps?: number | null; join?: number | null; miterLimit?: number | null; behindFill?: boolean | null } | null;
   text: {
     content: string;
     fontFamily: string | null;
@@ -1140,6 +1166,10 @@ export interface DocumentDiagnostics {
     style: { resolved: number; empty: number; unresolved: number; missing: number[] };
   };
   unknownChunks: { name: string; path: string; count: number; size: number }[];
+  /** Objects with inline spot colours; rendering uses process alternates, without applying tint. */
+  spotColors: { objects: number; tinted: number; missingAlternate: number };
+  /** Non-uniform inline transparency effects retained but not rendered. */
+  transparencyEffects: { gradient: number; other: number };
   embeddedFonts: { families: number; embeddings: number };
 }
 

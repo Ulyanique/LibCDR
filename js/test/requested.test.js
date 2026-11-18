@@ -42,6 +42,8 @@ test('requested: req05 transparency ladder decodes 0/50/80 % (v15-v27)', () => {
     assert.equal(squares[0].opacity, null, `${name}: left square is opaque`);
     assert.ok(Math.abs((squares[1].opacity ?? 0) - 0.5) < 1e-9, `${name}: middle square is 50 % transparent`);
     assert.ok(Math.abs((squares[2].opacity ?? 0) - 0.2) < 1e-9, `${name}: right square is 80 % transparent`);
+    assert.equal(squares[1].toJSON().opacity, squares[1].opacity, `${name}: JSON retains opacity`);
+    assert.deepEqual(doc.diagnostics().transparencyEffects, { gradient: 0, other: 0 }, `${name}: uniform transparency is not a gradient`);
     const svg = doc.toSVG({ pageIndex: 1 });
     assert.match(svg, /fill-opacity="0\.5"/, name);
     assert.match(svg, /fill-opacity="0\.2"/, name);

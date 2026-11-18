@@ -300,7 +300,7 @@ function renderObject(object, options, out, defs, rasters) {
         rasters,
       ) ?? flatFill;
     out.push(
-      `        <rect${id} x="${fmt(object.bbox.x, 4)}" y="${fmt(object.bbox.y, 4)}" width="${fmt(object.bbox.width, 4)}" height="${fmt(object.bbox.height, 4)}" fill="${fill}" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"/>`,
+      `        <rect${id} x="${fmt(object.bbox.x, 4)}" y="${fmt(object.bbox.y, 4)}" width="${fmt(object.bbox.width, 4)}" height="${fmt(object.bbox.height, 4)}" fill="${fill}"${opacityAttr} stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"/>`,
     );
   }
 }
@@ -392,9 +392,16 @@ function renderText(object, options, out) {
     .join('');
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
+  // A text object may have a real outline just like a path. Do not use the
+  // viewer's fallback stroke: unoutlined text should stay unoutlined.
+  const stroke = strokePaint(object, false, options);
+  const strokeAttr = stroke.color === 'none' ? ''
+    : ` stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}`;
+  const opacityAttr = typeof object.opacity === 'number' && object.opacity < 1
+    ? ` fill-opacity="${fmt(object.opacity, 3)}"` : '';
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
   out.push(
-    `          <text x="0" y="0" fill="${fill}" font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
+    `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
 }
@@ -817,13 +824,14 @@ function strokePaint(object, fillIsNone, options) {
  * 2 bevel, i.e. the SVG order, so the values travel unchanged. Defaults are
  * omitted to keep the markup quiet.
  *
- * @param {{caps?: number|null, join?: number|null, miterLimit?: number|null}} stroke
+ * @param {{caps?: number|null, join?: number|null, miterLimit?: number|null, behindFill?: boolean|null}} stroke
  * @returns {string}
  */
 function strokeAttrs(stroke) {
   const caps = ['butt', 'round', 'square'][stroke.caps ?? 0] ?? 'butt';
   const join = ['miter', 'round', 'bevel'][stroke.join ?? 0] ?? 'miter';
   let attrs = '';
+  if (stroke.behindFill === true) attrs += ' paint-order="stroke fill"';
   if (caps !== 'butt') attrs += ` stroke-linecap="${caps}"`;
   if (join !== 'miter') attrs += ` stroke-linejoin="${join}"`;
   if (Number.isFinite(stroke.miterLimit) && stroke.miterLimit !== 4) {

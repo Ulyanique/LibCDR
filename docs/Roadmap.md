@@ -1,5 +1,9 @@
 # Roadmap
 
+For the JavaScript library, browser application, repository hardening and the
+single-file distribution plan, see [JS-ROADMAP.md](JS-ROADMAP.md). The phases
+below primarily describe the earlier Rust track.
+
 ## Phase 1 — Container & sidecars (hardening)
 
 - [x] Workspace layout

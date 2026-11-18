@@ -74,6 +74,15 @@ test('web: describe() summarises a document for the UI', () => {
   assert.deepEqual(info.diagnostics.unknownChunks, [], 'every chunk in this file is decoded, so none are reported as lost');
 });
 
+test('web: a failed diagnostic report is not presented as zero losses', () => {
+  const doc = open('re02_rect.cdr');
+  doc.diagnostics = () => { throw new Error('broken style table'); };
+  const info = describe(doc);
+  assert.equal(info.diagnostics, null);
+  assert.equal(info.diagnosticsError, 'broken style table');
+  assert.equal(info.objects, 1);
+});
+
 test('web: describe() counts the objects it could not decode', () => {
   const info = describe(open('re13_group.cdr'));
   // The group's two shapes are decoded; the group itself is not a gap.

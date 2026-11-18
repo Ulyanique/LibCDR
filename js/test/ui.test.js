@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { CdrDocument, parseColorString } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -288,6 +289,46 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   const reportText = report.textContent ?? '';
   assert.match(reportText, /20 ×1/, 'the polygon is counted under its type code');
   assert.match(reportText, /shape ×4/, 'and the objects are counted by kind');
+});
+
+test('ui: spot colours are flagged as approximate', async () => {
+  const originalOpen = CdrDocument.open;
+  const spot = 'SPOT,USER,13,31,palette,~,Example Green,1,CMYK255,USER,242,0,148,0,100,zero';
+  CdrDocument.open = function (...args) {
+    const doc = originalOpen.apply(this, args);
+    const object = [...doc.objects()].find((o) => o.loda);
+    object.loda.inlineJson.fill = { type: '1', primaryColor: spot };
+    object.fill = parseColorString(spot);
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'spot.cdr', { type: 'application/zip' }));
+    await until(() => !byId(document, 'notice').hidden && /Плашечные цвета/.test(byId(document, 'notice').textContent ?? ''), 'spot warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Плашечные цвета/);
+    assert.match(byId(document, 'notice').textContent ?? '', /оттенок пока не применяется/);
+    assert.match(byId(document, 'notice').textContent ?? '', /1 объект с оттенком не 100 %/);
+  } finally {
+    CdrDocument.open = originalOpen;
+  }
+});
+
+test('ui: unsupported transparency is visible instead of silently omitted', async () => {
+  const originalOpen = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = originalOpen.apply(this, args);
+    const object = [...doc.objects()].find((o) => o.loda);
+    const loda = { ...object.loda, inlineJson: { ...object.loda.inlineJson, transparency: { fill: { type: '2' }, startTransparency: '0', endTransparency: '1' } } };
+    /** @type {any} */ (doc)._applyLoda(object, loda);
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'mask.cdr', { type: 'application/zip' }));
+    await until(() => !byId(document, 'notice').hidden && /Неоднородная прозрачность/.test(byId(document, 'notice').textContent ?? ''), 'transparency warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Прозрачность не рисуем/);
+    assert.match(byId(document, 'notice').textContent ?? '', /1 объект/);
+  } finally {
+    CdrDocument.open = originalOpen;
+  }
 });
 
 test('ui: zoom controls, fit and page navigation behave', async () => {

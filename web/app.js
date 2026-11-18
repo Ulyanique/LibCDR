@@ -412,6 +412,9 @@ async function loadCdr(file) {
     fact('Объекты', String(info.objects)),
     fact('Лист', `${round(info.pageSizeMm.width)} × ${round(info.pageSizeMm.height)} мм`),
   );
+  if (info.diagnosticsError !== null) {
+    ui.facts.append(fact('Диагностика', 'Ошибка', 'warn'));
+  }
   const unsupported = info.diagnostics?.unsupported ?? 0;
   if (unsupported > 0) {
     // Say it out loud: a file that draws nothing is a decoder gap, not a bug
@@ -433,6 +436,15 @@ async function loadCdr(file) {
     // Decoded and drawable, just not on the sheet: the viewer frames the
     // content so it is seen, and this fact says why the frame is not the page.
     ui.facts.append(fact('Вне листа', String(outsidePage), 'warn'));
+  }
+  const spotColors = info.diagnostics?.spotColors;
+  if (spotColors?.objects) {
+    ui.facts.append(fact('Плашечные цвета', String(spotColors.objects), 'warn'));
+  }
+  const effects = info.diagnostics?.transparencyEffects;
+  const unrenderedTransparency = (effects?.gradient ?? 0) + (effects?.other ?? 0);
+  if (unrenderedTransparency > 0) {
+    ui.facts.append(fact('Прозрачность не рисуем', String(unrenderedTransparency), 'warn'));
   }
   const patternFills = info.diagnostics?.patternFills ?? 0;
   if (patternFills > 0) {
@@ -567,6 +579,16 @@ async function loadCdr(file) {
       'Растры попадают в SVG как встроенные PNG (до 512 px по длинной стороне); ' +
         'полноразмерные копии — ниже.',
     );
+  }
+  if (unrenderedTransparency > 0) {
+    notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
+  }
+  if (info.diagnostics?.spotColors?.objects) {
+    const spot = info.diagnostics.spotColors;
+    notes.push(`Плашечные цвета: ${spot.objects} объектов. Вместо краски используется приближённый составной цвет; оттенок пока не применяется${spot.tinted ? ` (${spot.tinted} ${plural(spot.tinted, 'объект', 'объекта', 'объектов')} с оттенком не 100 %)` : ''}${spot.missingAlternate ? `; у ${spot.missingAlternate} ${plural(spot.missingAlternate, 'объекта', 'объектов', 'объектов')} альтернативный цвет не распознан` : ''}.`);
+  }
+  if (info.diagnosticsError !== null) {
+    notes.push(`Не удалось выполнить диагностику разбора: ${info.diagnosticsError}. Полнота отображения неизвестна.`);
   }
   if (info.warnings.length > 0) {
     notes.push(`Предупреждения парсера: ${info.warnings.join('; ')}`);
@@ -1059,11 +1081,13 @@ function previewInk(color, targets) {
       [color.r, color.g, color.b]
         .map((channel) => Math.max(0, Math.min(255, Math.round(channel))).toString(16).padStart(2, '0'))
         .join('');
-    return { css: hex, label: hex.toUpperCase() };
+    const label = color.spot ? `${color.spot.name} ${color.spot.tint}% (альтернатива ${hex.toUpperCase()})` : hex.toUpperCase();
+    return { css: hex, label };
   }
   if (!('c' in color)) return null;
   const pct = (value) => Math.round(((value ?? 0) / 255) * 100);
-  const label = `C${pct(color.c)} M${pct(color.m)} Y${pct(color.y)} K${pct(color.k)}`;
+  const process = `C${pct(color.c)} M${pct(color.m)} Y${pct(color.y)} K${pct(color.k)}`;
+  const label = color.spot ? `${color.spot.name} ${color.spot.tint}% (альтернатива ${process})` : process;
   return { css: cmykToCss(color, targets), label };
 }
 

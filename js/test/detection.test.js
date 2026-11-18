@@ -102,6 +102,22 @@ test('detection: a group keeps its children in paint order', () => {
   assert.equal(group.children.length, 3);
 });
 
+test('detection: linked groups remain in their layer and preserve paint order', () => {
+  // A real Corel X8 drawing (oneight2/uniga, BAJU.cdr) contains lnkg groups
+  // alongside ordinary objects; a descriptor-only lnkg is not a group.
+  const linked = listNode('LIST', [drawable('obj', 2000), drawable('obj', 4000)], 'lnkg');
+  const descriptor = listNode('LIST', [leafNode('flgs', new Uint8Array(4))], 'lnkg');
+  const layers = lower([
+    listNode('LIST', [listNode('LIST', [drawable('obj', 0), descriptor, linked, drawable('obj', 6000)], 'layr')], 'gobj'),
+  ]);
+  assert.equal(layers.length, 1);
+  const objects = layers[0].objects;
+  assert.deepEqual(objects.map((o) => o.source), ['obj', 'lnkg', 'obj']);
+  assert.equal(objects[1].kind, 'group');
+  assert.equal(objects[1].children.length, 2);
+  assert.ok(flatten(layers).every((o) => !o.salvaged));
+});
+
 test('detection: an object the walk cannot reach is salvaged, not dropped', () => {
   // `obj` → `lgob` → `obj`: the inner shape is not a direct child of the
   // outer object, so the ordinary recursion never sees it.

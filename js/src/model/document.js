@@ -38,6 +38,7 @@ import {
 import { decodeStlt, decodeStltTextStyles, decodeObjectStyleTable } from '../payload/stlt.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
+import { decodeSpline } from '../payload/spline.js';
 import { decodeFont, embeddedFontNames } from '../payload/font.js';
 import { decodeEmbeddedFont, extractEmbeddedFontData } from '../container/embedded-font.js';
 import { decodeFild, decodeBmpf } from '../payload/fild.js';
@@ -54,6 +55,7 @@ import { parseCompoundFile, extractOlePresentationBitmap } from '../container/cf
 import {
   UNITS_PER_MM,
   extractUtf16StringsAnyParity,
+  parseColorString,
   ptToUnits,
   unitsToPt,
 } from '../payload/common.js';
@@ -185,10 +187,12 @@ export class CdrObject {
      * @type {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number, identity: boolean}|null}
      */
     this.fillTile = init.fillTile ?? null;
-    /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null}|null} */
+    /** @type {{color: object|null, widthPt: number|null, widthMm: number|null, caps?: number|null, join?: number|null, miterLimit?: number|null, behindFill?: boolean|null}|null} */
     this.stroke = init.stroke ?? null;
     /** @type {number|null} fill opacity 0..1 from the `0x1f40` `loda` argument */
     this.opacity = init.opacity ?? null;
+    /** @type {{kind:'gradient'|'other', fillType:number, source:'inline-json', rendered:false, raw:object}|null} */
+    this.transparency = init.transparency ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null}|null} */
     this.text = init.text ?? null;
     /** @type {CdrObject[]} */
@@ -322,6 +326,8 @@ export class CdrObject {
       transform: this.transform,
       geometry: summarizeGeometry(this.geometry),
       fill: this.fill,
+      opacity: this.opacity,
+      transparency: this.transparency,
       fillGradient: this.fillGradient,
       fillPattern: this.fillPattern
         ? {
@@ -781,6 +787,8 @@ export class CdrDocument {
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
    *   master: {objects: number, drawable: number, chunks: number},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
+   *   spotColors: {objects: number, tinted: number, missingAlternate: number},
+   *   transparencyEffects: {gradient: number, other: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
    *
    * `styles` counts how every `fillId` / `outlineId` reference resolved:
@@ -809,6 +817,10 @@ export class CdrDocument {
         style: summarizeStyles(this._styles.style),
       },
       unknownChunks: [],
+      // Spot identities survive in inline JSON, but rendering uses an
+      // approximate process alternate and does not yet apply spot tint.
+      spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
+      transparencyEffects: { gradient: 0, other: 0 },
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();
@@ -840,6 +852,29 @@ export class CdrDocument {
       report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
       if (object.kind === 'group') report.groups += 1;
       if (object.salvaged) report.salvaged += 1;
+      if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
+      else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
+      // Inspect the original descriptors, including spot inks whose alternate
+      // could not be decoded and therefore never made it into object.fill.
+      const inline = object.loda?.inlineJson;
+      const fill = inline?.fill;
+      const outline = inline?.outline;
+      const spotStrings = [];
+      if (Number(fill?.type) === 1 || Number(fill?.type) === 2) {
+        spotStrings.push(fill?.primaryColor);
+        if (Number(fill?.type) === 2) spotStrings.push(fill?.secondaryColor);
+      }
+      if (outline && Number(outline.width) !== 0) spotStrings.push(outline.color);
+      const spots = spotStrings.filter((value) => typeof value === 'string' && /^SPOT,/i.test(value));
+      if (spots.length) {
+        report.spotColors.objects += 1;
+        const decoded = spots.map((value) => parseColorString(value));
+        if (spots.some((value) => {
+          const tint = /^SPOT,[^,]+,\d+,(\d+),/i.exec(value);
+          return tint && Number(tint[1]) <= 100 && Number(tint[1]) !== 100;
+        })) report.spotColors.tinted += 1;
+        if (decoded.some((color) => !color)) report.spotColors.missingAlternate += 1;
+      }
       const hasShape = Boolean(object.geometry || object.bitmap || object.text);
       // A guide is understood, just not drawing content: it is a non-printing
       // rule, so counting it as "unsupported" would hide forty objects that are
@@ -1476,7 +1511,7 @@ export class CdrDocument {
     /** @type {import('../riff.js').RiffChunk[]} */
     const roots = [];
     for (const node of riff.root.walk()) {
-      if (!node.isList || (node.form !== 'obj' && node.form !== 'grp')) continue;
+      if (!isDrawableNode(node)) continue;
       if (this._lowered.has(node.offset)) continue;
       // Only the outermost drawable of a branch: lowering it takes its
       // descendants along, and an inner `obj` in its own layer would be a
@@ -1484,7 +1519,7 @@ export class CdrDocument {
       let ancestor = node.parent;
       let nested = false;
       while (ancestor) {
-        if (ancestor.isList && (ancestor.form === 'obj' || ancestor.form === 'grp')) {
+        if (isDrawableNode(ancestor)) {
           nested = true;
           break;
         }
@@ -1794,7 +1829,7 @@ export class CdrDocument {
      */
     const drawables = (container) =>
       container.children.filter(
-        (node) => node.isList && (node.form === 'obj' || node.form === 'grp'),
+        (node) => isDrawableNode(node),
       );
 
     /** @param {import('../riff.js').RiffChunk} layr */
@@ -1821,7 +1856,7 @@ export class CdrDocument {
       // in `layr`. Read the box and the id from there too, so the legacy layer
       // is as described as the X7 one.
       let bbox = null;
-      const lnkg = layr.children.find((c) => c.isList && c.form === 'lnkg');
+      const lnkg = layr.children.find((c) => c.isList && c.form === 'lnkg' && !isDrawableNode(c));
       if (lnkg) {
         if (!spriteId) {
           const inner = lnkg.children.find((c) => !c.isList && c.name === 'spid');
@@ -1888,13 +1923,12 @@ export class CdrDocument {
     // that looks empty. Each salvaged object is flagged so the viewer and the
     // diagnostics can say so.
     const loose = pageChunk.children.filter(
-      (node) => node.isList && (node.form === 'obj' || node.form === 'grp') && !visited.has(node.offset),
+      (node) => isDrawableNode(node) && !visited.has(node.offset),
     );
     const orphans = [...pageChunk.walk()].filter(
       (node) =>
-        node.isList &&
+        isDrawableNode(node) &&
         node !== pageChunk &&
-        (node.form === 'obj' || node.form === 'grp') &&
         !visited.has(node.offset),
     );
     const seen = new Set();
@@ -1951,7 +1985,7 @@ export class CdrDocument {
    */
   _lowerObject(node, helpers, visited, salvaged = false) {
     if (visited) visited.add(node.offset);
-    const isGroup = node.form === 'grp';
+    const isGroup = node.form === 'grp' || node.form === 'lnkg';
     const object = new CdrObject({
       id: this._nextId++,
       kind: isGroup ? 'group' : 'unknown',
@@ -1966,8 +2000,7 @@ export class CdrDocument {
     /** @type {CdrObject[]} */
     const children = [];
     for (const child of node.children) {
-      if (!child.isList) continue;
-      if (child.form !== 'obj' && child.form !== 'grp') continue;
+      if (!isDrawableNode(child)) continue;
       const lowered = this._lowerObject(child, helpers, visited, salvaged);
       if (lowered) children.push(lowered);
     }
@@ -2010,8 +2043,10 @@ export class CdrDocument {
     // child's trfd).
     const ownChunks = ownScopeChunks(node);
     const lgob = node.children.find((c) => c.isList && c.form === 'lgob');
-    const scope = lgob ?? node;
-    for (const chunk of scope.walk()) {
+    // Without an lgob, scan only this object's scope: a linked group may
+    // otherwise pick up its first child's transform and loda as its own.
+    const scopeChunks = lgob ? [...lgob.walk()] : ownChunks;
+    for (const chunk of scopeChunks) {
       if (chunk.name === 'trfd') {
         const payload = helpers.payloadFor(chunk);
         if (!payload) continue;
@@ -2026,7 +2061,7 @@ export class CdrDocument {
     }
 
     // Per-object `loda` (geometry + inline appearance).
-    for (const chunk of scope.walk()) {
+    for (const chunk of scopeChunks) {
       if (chunk.name === 'loda') {
         const payload = helpers.payloadFor(chunk);
         if (!payload) continue;
@@ -2170,7 +2205,23 @@ export class CdrDocument {
       }
     }
 
+    // Type 38 stores its spline control points in ppdt, not in the loda
+    // geometry argument. Keep the chunk unknown if decoding fails. Older
+    // pre-v6 files use 16-bit coordinates and are deliberately not guessed.
+    let splineDecoded = false;
+    if (object.loda?.typeCode === 38 && (this.version?.coreVersion ?? 0) >= 600) {
+      const ppdts = ownChunks.filter((c) => c.name === 'ppdt');
+      // Multiple tables have unclear ownership; leave them visible rather
+      // than silently discarding all but the first.
+      const payload = ppdts.length === 1 ? helpers.payloadFor(ppdts[0]) : null;
+      const spline = payload ? decodeSpline(payload) : null;
+      if (spline) {
+        this._setGeometry(object, spline, 1, 1);
+        splineDecoded = true;
+      }
+    }
     object.unknown = this._collectUnknown(node, helpers.payloadFor, helpers.refFor, OBJECT_CONSUMED);
+    if (splineDecoded) object.unknown = object.unknown.filter((entry) => entry.name !== 'ppdt');
     return object;
   }
 
@@ -2595,6 +2646,22 @@ export class CdrDocument {
     }
     if (loda.fill) object.fill = loda.fill;
     if (typeof loda.opacity === 'number') object.opacity = loda.opacity;
+    // Unlike uniform alpha, non-uniform transparency needs a mask. Preserve
+    // its full JSON descriptor and report it instead of silently painting the
+    // shape opaque. Type 0/1 may be default/none or uniform; only type 2 and
+    // higher are treated as a non-uniform effect here.
+    const transparency = loda.inlineJson?.transparency;
+    const transparencyType = Number(transparency?.fill?.type);
+    object.transparency = null;
+    if (Number.isInteger(transparencyType) && transparencyType >= 2) {
+      object.transparency = {
+        kind: transparencyType === 2 ? 'gradient' : 'other',
+        fillType: transparencyType,
+        source: 'inline-json',
+        rendered: false,
+        raw: transparency,
+      };
+    }
     if (loda.fountain) {
       // Keep a solid colour as well: consumers that cannot draw a gradient
       // still show the object instead of dropping it.
@@ -2609,6 +2676,7 @@ export class CdrDocument {
         caps: loda.outline.caps,
         join: loda.outline.join,
         miterLimit: loda.outline.miterLimit,
+        behindFill: loda.outline.behindFill,
       };
     }
     this._applyStyleIds(object, loda);
@@ -2941,7 +3009,7 @@ export class CdrDocument {
     const visit = (parent, prefix, skipDrawables) => {
       for (const child of parent.children) {
         if (child.isList) {
-          if (skipDrawables && ['obj', 'grp', 'gobj', 'layr'].includes(child.form)) continue;
+          if (isDrawableNode(child) || (skipDrawables && ['gobj', 'layr'].includes(child.form))) continue;
           visit(child, prefix ? `${prefix}/${child.form}` : child.form, false);
           continue;
         }
@@ -2964,6 +3032,19 @@ export class CdrDocument {
 }
 
 /**
+ * Linked groups (`lnkg`) can also be layer descriptors. Only treat one as
+ * a drawable when it directly contains a drawable; descriptor-only lists
+ * must not create phantom objects. libcdr also treats lnkg as a group.
+ * @param {import('../riff.js').RiffChunk} node
+ * @returns {boolean}
+ */
+function isDrawableNode(node) {
+  if (!node.isList) return false;
+  if (node.form === 'obj' || node.form === 'grp') return true;
+  return node.form === 'lnkg' && node.children.some(isDrawableNode);
+}
+
+/**
  * All chunks belonging to a single `LIST obj` / `LIST grp`, excluding nested
  * child objects (`LIST obj` / `LIST grp` deeper in the tree).
  *
@@ -2975,7 +3056,7 @@ function ownScopeChunks(node) {
   const out = [];
   const visit = (current) => {
     for (const child of current.children) {
-      if (child.isList && (child.form === 'obj' || child.form === 'grp')) continue;
+      if (isDrawableNode(child)) continue;
       out.push(child);
       if (child.isList) visit(child);
     }

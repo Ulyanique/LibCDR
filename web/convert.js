@@ -40,7 +40,10 @@ export function openDocument(input) {
  *   diagnostics: {unsupported: number, guides: number, salvaged: number,
  *     outsidePage: number, patternFills: number,
  *     objects: number, types: Record<string, number>,
- *     unknownChunks: {name: string, path: string, count: number, size: number}[]},
+ *     spotColors: {objects: number, tinted: number, missingAlternate: number},
+ *     transparencyEffects: {gradient: number, other: number},
+ *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
+ *   diagnosticsError: string|null,
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
  */
@@ -60,6 +63,27 @@ export function describe(doc) {
   } catch {
     bitmaps = [];
   }
+  let diagnosticsError = null;
+  const diagnostics = (() => {
+    try {
+      const report = doc.diagnostics();
+      return {
+        unsupported: report.unsupported,
+        guides: report.guides,
+        salvaged: report.salvaged,
+        outsidePage: report.outsidePage ?? 0,
+        patternFills: report.styles?.fill?.unsupported ?? 0,
+        objects: report.objects,
+        types: report.types,
+        spotColors: report.spotColors,
+        transparencyEffects: report.transparencyEffects,
+        unknownChunks: report.unknownChunks.slice(0, 8),
+      };
+    } catch (error) {
+      diagnosticsError = error instanceof Error ? error.message : String(error);
+      return null;
+    }
+  })();
   return {
     product: summary.product ?? null,
     coreVersion: summary.coreVersion ?? null,
@@ -68,27 +92,9 @@ export function describe(doc) {
     pages: summary.pages,
     layers: summary.layers,
     objects: summary.objects,
-    // What the parser could and could not decode: the viewer says so instead of
-    // quietly drawing an empty page.
-    diagnostics: (() => {
-      try {
-        const report = doc.diagnostics();
-        return {
-          unsupported: report.unsupported,
-          guides: report.guides,
-          salvaged: report.salvaged,
-          outsidePage: report.outsidePage ?? 0,
-          patternFills: report.styles?.fill?.unsupported ?? 0,
-          objects: report.objects,
-          types: report.types,
-          // A file that draws nothing should name what it does contain: the
-          // chunk names are the one useful thing a bug report can carry.
-          unknownChunks: report.unknownChunks.slice(0, 8),
-        };
-      } catch {
-        return { unsupported: 0, guides: 0, salvaged: 0, outsidePage: 0, patternFills: 0, objects: 0, types: {}, unknownChunks: [] };
-      }
-    })(),
+    // A failed report is unknown, not a clean report with zero losses.
+    diagnostics,
+    diagnosticsError,
     pageSizeMm: summary.pageSizeMm,
     fonts: summary.fonts,
     // The press the document was saved for; the preview is rendered through it.
