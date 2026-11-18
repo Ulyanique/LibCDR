@@ -233,6 +233,19 @@ test('ui: an oversized BMP preview reports the limit without hiding the CDR', as
   assert.equal(byId(document, 'viewer-page').hidden, false);
 });
 
+test('ui: oversized PNG preview is reported without hiding the CDR', async () => {
+  const archive = CdrArchive.open(page('test.cdr'));
+  const entry = archive.zip.entry('previews/page1.png');
+  const png = entry.data().slice();
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  view.setUint32(16, 5000, false);
+  view.setUint32(20, 5000, false);
+  entry.setData(png);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-png.cdr', { type: 'application/zip' }));
+  await until(() => /Эскиз Corel не показан.*PNG preview.*maxPixels/.test(byId(document, 'preview-caption').textContent ?? ''), 'the PNG preview limit warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
 test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   drop(window, new File([page('test.cdr')], 'test.cdr', { type: 'application/zip' }));
 

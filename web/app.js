@@ -5,7 +5,7 @@
  * DOM, drag & drop and downloads around them.
  */
 
-import { bitmapToPng, cmykToCss, inkTargetsFor, ResourceLimitError } from '../js/src/index.js';
+import { bitmapToPng, cmykToCss, inkTargetsFor, BinaryError } from '../js/src/index.js';
 import {
   openDocument,
   describe,
@@ -1243,7 +1243,7 @@ async function measureFidelity(page, svgUrl, token, pageMm) {
   try {
     preview = previewPng(doc, page);
   } catch (error) {
-    if (!(error instanceof ResourceLimitError)) throw error;
+    if (!(error instanceof BinaryError)) throw error;
     const warning = `Эскиз Corel не показан: ${error.message}`;
     if (!doc.warnings.includes(warning)) doc.warnings.push(warning);
     if (token === state.fidelityToken) ui.caption.textContent += ` · ${warning}`;

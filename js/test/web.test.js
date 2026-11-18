@@ -788,6 +788,36 @@ test('web: previewPng() finds CorelDRAW’s own thumbnail', () => {
   assert.equal(previewPng(doc, 2), null, 'single-page documents have one preview');
 });
 
+test('web: PNG preview dimensions and byte size are checked before browser decoding', () => {
+  const doc = open('test.cdr');
+  const entry = doc.archive.zip.entry('previews/page1.png');
+  const original = entry.data();
+  const oversized = original.slice();
+  new DataView(oversized.buffer, oversized.byteOffset, oversized.byteLength).setUint32(16, 5000, false);
+  new DataView(oversized.buffer, oversized.byteOffset, oversized.byteLength).setUint32(20, 5000, false);
+  entry.setData(oversized);
+  assert.throws(() => previewPng(doc, 1), /maxPixels/);
+  const boundary = original.slice();
+  const header = new DataView(boundary.buffer, boundary.byteOffset, boundary.byteLength);
+  header.setUint32(16, 2048, false);
+  header.setUint32(20, 2048, false);
+  entry.setData(boundary);
+  assert.equal(previewPng(doc, 1).bytes.length, boundary.length);
+  header.setUint32(16, 0, false);
+  entry.setData(boundary);
+  assert.throws(() => previewPng(doc, 1), /invalid PNG preview dimensions/);
+
+  const malformed = original.slice();
+  malformed[0] = 0;
+  entry.setData(malformed);
+  assert.throws(() => previewPng(doc, 1), /signature\/IHDR/);
+
+  // Declared size is checked before inflating or reading any bytes.
+  entry.uncompressedSize = 16 * 1024 * 1024 + 1;
+  entry.data = () => { throw new Error('unexpected read'); };
+  assert.throws(() => previewPng(doc, 1), /PNG preview exceeds/);
+});
+
 test('web: previewPng() follows the page index', () => {
   const doc = open('re25_page2.cdr');
   assert.ok(previewPng(doc, 1));

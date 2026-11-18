@@ -19,10 +19,34 @@
 
 import { base64Encode } from '../js/src/bitmap/base64.js';
 import { bmpToPng, dibToPng } from '../js/src/bitmap/bmp.js';
-import { ResourceLimitError } from '../js/src/errors.js';
+import { BinaryError, ResourceLimitError } from '../js/src/errors.js';
 
-// RGBA decoding and PNG encoding make several copies per pixel.
-const MAX_BMP_PREVIEW_PIXELS = 16 * 1024 * 1024;
+// Decoding and comparison can keep several RGBA copies alive at once.
+const MAX_PREVIEW_PIXELS = 4 * 1024 * 1024;
+const MAX_PNG_PREVIEW_BYTES = 16 * 1024 * 1024;
+
+/** Inspect PNG dimensions before passing untrusted bytes to the browser decoder.
+ * This does not validate CRCs, compressed data, animation or metadata.
+ * @param {Uint8Array} bytes
+ */
+function checkPngPreview(bytes) {
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 33 || !signature.every((byte, i) => bytes[i] === byte)) {
+    throw new BinaryError('PNG preview has a missing or truncated signature/IHDR');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(8, false) !== 13 || String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') {
+    throw new BinaryError('PNG preview must start with a 13-byte IHDR');
+  }
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (!width || !height || width > 0x7fffffff || height > 0x7fffffff) {
+    throw new BinaryError(`invalid PNG preview dimensions ${width}×${height}`);
+  }
+  if (width * height > MAX_PREVIEW_PIXELS) {
+    throw new ResourceLimitError(`PNG preview ${width}×${height} exceeds maxPixels ${MAX_PREVIEW_PIXELS}`);
+  }
+}
 
 /** Default channel tolerance: 24/255 ≈ 10 %, the usual "just noticeable" bar. */
 export const DEFAULT_TOLERANCE = 24;
@@ -50,11 +74,18 @@ export function previewPng(doc, pageIndex) {
     try {
       const entry = doc.archive.zip?.entry(name);
       if (!entry) continue;
+      if (name.endsWith('.png') && Math.max(entry.uncompressedSize, entry.method === 0 ? entry.compressedSize : 0) > MAX_PNG_PREVIEW_BYTES) {
+        throw new ResourceLimitError(`PNG preview exceeds ${MAX_PNG_PREVIEW_BYTES} bytes`);
+      }
       const bytes = entry.data();
       if (!bytes || bytes.length === 0) continue;
-      return { name, bytes: name.endsWith('.bmp') ? bmpToPng(bytes, { maxPixels: MAX_BMP_PREVIEW_PIXELS }) : bytes };
+      if (name.endsWith('.png')) {
+        if (bytes.length > MAX_PNG_PREVIEW_BYTES) throw new ResourceLimitError(`PNG preview exceeds ${MAX_PNG_PREVIEW_BYTES} bytes`);
+        checkPngPreview(bytes);
+      }
+      return { name, bytes: name.endsWith('.bmp') ? bmpToPng(bytes, { maxPixels: MAX_PREVIEW_PIXELS }) : bytes };
     } catch (error) {
-      if (error instanceof ResourceLimitError) throw error;
+      if (error instanceof ResourceLimitError || (name.endsWith('.png') && error instanceof BinaryError)) throw error;
       /* try the next preview flavour */
     }
   }
@@ -78,7 +109,7 @@ function dispPreview(doc, pageIndex) {
   if (!chunk) return null;
   try {
     const dib = riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
-    return { name: 'DISP', bytes: dibToPng(dib, { maxPixels: MAX_BMP_PREVIEW_PIXELS }) };
+    return { name: 'DISP', bytes: dibToPng(dib, { maxPixels: MAX_PREVIEW_PIXELS }) };
   } catch (error) {
     if (error instanceof ResourceLimitError) throw error;
     return null;
