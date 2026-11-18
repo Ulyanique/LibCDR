@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Surface unreadable or unrecognised embedded fonts in document diagnostics and
+  the viewer; report raster-scan failures instead of treating them as no rasters.
 - Reject ZIP central-directory and ZIP64 records that extend outside their
   declared bounds, including truncated ZIP64 extra fields.
 - Preserve per-object geometry approximation flags in JSON summaries and when

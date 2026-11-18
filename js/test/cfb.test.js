@@ -194,6 +194,36 @@ test('embedded fonts: an XOR-obfuscated sfnt names itself', async () => {
   assert.equal(decodeEmbeddedFont(new Uint8Array(64)), null);
 });
 
+test('embedded fonts: unreadable and undecodable entries are reported on the first diagnostic pass', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../samples/re07_text_arial12.cdr', import.meta.url)));
+  const doc = CdrDocument.open(bytes);
+  const entry = doc.archive.entries.find((item) => /^embed\/embedding\d+$/i.test(item.name)).name;
+  doc.archive.replaceEntry(entry, new Uint8Array(64));
+  const report = doc.diagnostics();
+  assert.equal(report.embeddedFonts.embeddings, 1);
+  assert.ok(report.warnings.some((warning) => warning.includes(entry) && warning.includes('could not be decoded')));
+  assert.equal(doc.embeddedFontBytes(entry), null);
+  assert.equal(doc.diagnostics().warnings.filter((warning) => warning.includes(entry)).length, 1);
+
+  const broken = CdrDocument.open(bytes);
+  const original = broken.archive.read.bind(broken.archive);
+  broken.archive.read = (name) => {
+    if (name === 'font/fontTable.dat') throw new Error('damaged font table');
+    return original(name);
+  };
+  assert.ok(broken.archive.has('font/fontTable.dat'));
+  assert.ok(broken.diagnostics().warnings.some((warning) => warning.includes('damaged font table')));
+  assert.equal(broken.diagnostics().warnings.filter((warning) => warning.includes('damaged font table')).length, 1);
+
+  const limited = CdrDocument.open(bytes);
+  const limitedRead = limited.archive.read.bind(limited.archive);
+  limited.archive.read = (name) => {
+    if (name === 'font/fontTable.dat') throw new ResourceLimitError('font budget exceeded');
+    return limitedRead(name);
+  };
+  assert.throws(() => limited.embeddedFonts(), ResourceLimitError);
+});
+
 test('embedded fonts: the sample documents carry a real Arial', async () => {
   const { CdrDocument } = await import('../src/index.js');
   const { readFileSync } = await import('node:fs');

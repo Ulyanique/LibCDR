@@ -103,6 +103,10 @@ reporting when it cannot show a preview. PNG dimensions are checked before
 browser decoding, but this does not validate or limit compressed data inside
 PNG chunks. Malformed `Bitmaps.dat` records with incomplete pixel layouts are
 not exposed as images; a warning notes that subsequent records were not scanned.
+Unreadable or unrecognised embedded fonts are reported in document warnings and
+`diagnostics()` when fonts are inspected; a missing font table is not itself an
+error. Font family extraction is heuristic and a clean report does not prove
+that every font or text run is rendered correctly.
 
 These limits are not a complete security boundary or a memory/time budget:
 other raster paths, PNG chunk decompression, nested formats, repeated reads,

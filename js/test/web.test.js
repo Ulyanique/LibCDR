@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, bitmapToRgb, cmykToRgb, inkTargetsFor, parseBitmaps } from '../src/index.js';
+import { CdrDocument, ResourceLimitError, bitmapToRgb, cmykToRgb, inkTargetsFor, parseBitmaps } from '../src/index.js';
 import {
   openDocument,
   describe,
@@ -67,6 +67,7 @@ test('web: describe() summarises a document for the UI', () => {
   assert.equal(info.objects, 1);
   assert.deepEqual(info.pageSizeMm, { width: 210, height: 297 });
   assert.deepEqual(info.bitmaps, []);
+  assert.equal(info.bitmapError, null);
   assert.deepEqual(info.warnings, []);
   // Every page reports its own millimetres: a document may mix page sizes.
   assert.deepEqual(info.pageList, [
@@ -81,6 +82,16 @@ test('web: describe() summarises a document for the UI', () => {
   assert.deepEqual(info.diagnostics.unknownChunks, [], 'every chunk in this file is decoded, so none are reported as lost');
 });
 
+test('web: unreadable rasters are not reported as a clean empty list', () => {
+  const doc = open('re02_rect.cdr');
+  doc.bitmaps = () => { throw new Error('broken bitmap stream'); };
+  const info = describe(doc);
+  assert.deepEqual(info.bitmaps, []);
+  assert.equal(info.bitmapError, 'broken bitmap stream');
+  doc.bitmaps = () => { throw new ResourceLimitError('bitmap budget exceeded'); };
+  assert.throws(() => describe(doc), ResourceLimitError);
+});
+
 test('web: a failed diagnostic report is not presented as zero losses', () => {
   const doc = open('re02_rect.cdr');
   doc.diagnostics = () => { throw new Error('broken style table'); };
@@ -88,6 +99,8 @@ test('web: a failed diagnostic report is not presented as zero losses', () => {
   assert.equal(info.diagnostics, null);
   assert.equal(info.diagnosticsError, 'broken style table');
   assert.equal(info.objects, 1);
+  doc.diagnostics = () => { throw new ResourceLimitError('font budget exceeded'); };
+  assert.throws(() => describe(doc), ResourceLimitError);
 });
 
 test('web: describe() counts the objects it could not decode', () => {

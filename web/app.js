@@ -364,17 +364,18 @@ async function loadCdr(file) {
   clearResult();
   setStatus('Разбираем контейнер и строим граф документа…');
   let doc;
+  let info;
   let bytes;
   try {
     // Reject oversized uploads before File.arrayBuffer allocates a copy.
     if (file.size > 128 * 1024 * 1024) throw new Error('размер CDR превышает 128 МиБ');
     bytes = await readFileBytes(file);
     doc = openDocument(bytes);
+    info = describe(doc);
   } catch (error) {
     setStatus(`Не удалось прочитать файл: ${messageOf(error)}`, 'error');
     return;
   }
-  const info = describe(doc);
   state.doc = doc;
   state.info = info;
   state.fileName = file.name;
@@ -459,6 +460,9 @@ async function loadCdr(file) {
     // The records exist (pattern / bitmap fills) but are not painted yet:
     // name the loss instead of letting the shapes look merely unfilled.
     ui.facts.append(fact('Паттерны не рисуем', String(patternFills), 'warn'));
+  }
+  if (info.bitmapError !== null) {
+    ui.facts.append(fact('Растры', 'Ошибка чтения', 'warn'));
   }
   if (info.bitmaps.length > 0) {
     ui.facts.append(
@@ -547,7 +551,7 @@ async function loadCdr(file) {
     anchor = report;
   }
 
-  renderRasters(doc);
+  if (info.bitmapError === null) renderRasters(doc);
 
   /** @type {string[]} */
   const notes = [];
@@ -597,6 +601,9 @@ async function loadCdr(file) {
   }
   if (info.diagnosticsError !== null) {
     notes.push(`Не удалось выполнить диагностику разбора: ${info.diagnosticsError}. Полнота отображения неизвестна.`);
+  }
+  if (info.bitmapError !== null) {
+    notes.push(`Не удалось прочитать растры: ${info.bitmapError}. Наличие и полнота растров неизвестны.`);
   }
   if (info.warnings.length > 0) {
     notes.push(`Предупреждения парсера: ${info.warnings.join('; ')}`);

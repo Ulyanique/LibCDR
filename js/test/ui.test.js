@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { CdrArchive, CdrDocument, parseColorString, writeArchive } from '../src/index.js';
+import { CdrArchive, CdrDocument, ResourceLimitError, parseColorString, writeArchive } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -339,6 +339,49 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   const reportText = report.textContent ?? '';
   assert.match(reportText, /20 ×1/, 'the polygon is counted under its type code');
   assert.match(reportText, /shape ×4/, 'and the objects are counted by kind');
+});
+
+test('ui: a damaged embedded font is reported without hiding the document', async () => {
+  const archive = CdrArchive.open(page('re07_text_arial12.cdr'));
+  const embedding = archive.zip.entries.find((entry) => /^embed\/embedding\d+$/i.test(entry.name));
+  assert.ok(embedding);
+  embedding.setData(new Uint8Array(64));
+  drop(window, new File([writeArchive(archive.zip)], 'bad-font.cdr', { type: 'application/zip' }));
+  await until(() => /embedded font .*could not be decoded/.test(byId(document, 'notice').textContent ?? ''), 'the font warning');
+  assert.equal(byId(document, 'result').hidden, false);
+});
+
+test('ui: a resource limit during description stops opening visibly', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.bitmaps = () => { throw new ResourceLimitError('bitmap budget exceeded'); };
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'limited.cdr', { type: 'application/zip' }));
+    await until(() => /Не удалось прочитать файл:.*bitmap budget exceeded/.test(byId(document, 'status').textContent ?? ''), 'the budget error');
+    assert.equal(byId(document, 'result').hidden, true);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: a failed raster scan is visible and does not prevent viewing', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.bitmaps = () => { throw new Error('broken bitmap stream'); };
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'bad-raster.cdr', { type: 'application/zip' }));
+    await until(() => /broken bitmap stream/.test(byId(document, 'notice').textContent ?? ''), 'the raster warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Ошибка чтения/);
+    assert.equal(byId(document, 'result').hidden, false);
+  } finally {
+    CdrDocument.open = original;
+  }
 });
 
 test('ui: approximated geometry is visible in document facts', async () => {

@@ -713,11 +713,14 @@ export class CdrDocument {
     if (this._embeddedFonts) return this._embeddedFonts;
     /** @type {string[]} */
     let families = [];
-    try {
-      const table = this.archive.read('font/fontTable.dat');
-      if (table) families = embeddedFontNames(table);
-    } catch {
-      /* an unreadable table just means no names to report */
+    if (this.archive.has('font/fontTable.dat')) {
+      try {
+        const table = this.archive.read('font/fontTable.dat');
+        if (table) families = embeddedFontNames(table);
+      } catch (error) {
+        if (error instanceof ResourceLimitError) throw error;
+        this._warnOnce(`embedded font table could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     const embeddings = (this.archive.entries ?? [])
       .filter((entry) => /^embed\/embedding\d+$/i.test(entry.name ?? ''))
@@ -729,14 +732,23 @@ export class CdrDocument {
           if (decoded) {
             info.format = decoded.format;
             info.family = decoded.family;
+            if (!decoded.family) this._warnOnce(`embedded font '${entry.name}' has no recognised family; SVG embedding may be unavailable`);
+          } else {
+            this._warnOnce(`embedded font '${entry.name}' could not be decoded`);
           }
-        } catch {
-          /* a payload that does not decode keeps its nulls */
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          this._warnOnce(`embedded font '${entry.name}' could not be read: ${error instanceof Error ? error.message : String(error)}`);
         }
         return info;
       });
     this._embeddedFonts = { families, embeddings };
     return this._embeddedFonts;
+  }
+
+  /** Record a recoverable parsing warning once, even across repeated reads. @private */
+  _warnOnce(message) {
+    if (!this.warnings.includes(message)) this.warnings.push(message);
   }
 
   /**
@@ -750,8 +762,12 @@ export class CdrDocument {
   embeddedFontBytes(entry) {
     try {
       const payload = this.archive.read(entry);
-      return payload ? extractEmbeddedFontData(payload) : null;
-    } catch {
+      const font = payload ? extractEmbeddedFontData(payload) : null;
+      if (!font) this._warnOnce(`embedded font '${entry}' could not be decoded`);
+      return font;
+    } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
+      this._warnOnce(`embedded font '${entry}' could not be read: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -815,6 +831,7 @@ export class CdrDocument {
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
+   *   embeddedFonts: {families: number, embeddings: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[],
    *   warnings: string[]}}
    *
@@ -854,6 +871,8 @@ export class CdrDocument {
     };
     const embedded = this.embeddedFonts();
     report.embeddedFonts = { families: embedded.families.length, embeddings: embedded.embeddings.length };
+    // Font decoding is lazy and may have added warnings during this call.
+    report.warnings = [...this.warnings];
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
     const chunks = new Map();
     /** @param {any[]} unknown */

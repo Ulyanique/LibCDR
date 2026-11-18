@@ -9,6 +9,7 @@
 
 import {
   CdrDocument,
+  ResourceLimitError,
   bitmapThumbnail,
   bitmapToRgb,
   encodePng,
@@ -53,6 +54,7 @@ export function openDocument(input) {
  *     geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
  *   diagnosticsError: string|null,
+ *   bitmapError: string|null,
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
  */
@@ -60,6 +62,7 @@ export function describe(doc) {
   const summary = doc.summary();
   /** @type {any[]} */
   let bitmaps = [];
+  let bitmapError = null;
   try {
     bitmaps = doc.bitmaps().map((bitmap) => ({
       index: bitmap.index,
@@ -69,8 +72,9 @@ export function describe(doc) {
       stride: bitmap.stride,
       bytes: bitmap.pixelBytes,
     }));
-  } catch {
-    bitmaps = [];
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    bitmapError = error instanceof Error ? error.message : String(error);
   }
   let diagnosticsError = null;
   const diagnostics = (() => {
@@ -90,6 +94,7 @@ export function describe(doc) {
         unknownChunks: report.unknownChunks.slice(0, 8),
       };
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       diagnosticsError = error instanceof Error ? error.message : String(error);
       return null;
     }
@@ -110,6 +115,7 @@ export function describe(doc) {
     // The press the document was saved for; the preview is rendered through it.
     colorProfile: doc.metadata?.colorProfile ?? null,
     bitmaps,
+    bitmapError,
     warnings: summary.warnings,
     // Each page carries its own size: a CorelDRAW document may mix A4 and A3,
     // and the viewer has to know which millimetres this page is.
@@ -173,8 +179,10 @@ function embeddedFontData(doc) {
       const bytes = doc.embeddedFontBytes(embedding.entry);
       if (bytes) cached.set(embedding.family, bytes);
     }
-  } catch {
-    // No embeddings in this container: the SVG keeps the fallback stacks.
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    const message = `embedded fonts could not be prepared for SVG: ${error instanceof Error ? error.message : String(error)}`;
+    if (!doc.warnings.includes(message)) doc.warnings.push(message);
   }
   fontDataCache.set(doc, cached);
   return cached;
