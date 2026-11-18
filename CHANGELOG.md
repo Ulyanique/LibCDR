@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inventory X7 text/style/font record links for research and report text objects
+  with unknown sizes, which SVG displays using a 12 pt fallback.
 - Report provisional text style and document-wide font-size fallbacks per object,
   in diagnostics, the viewer and the corpus audit.
 - Optional full ZIP CRC-32 verification before opening a document, per-entry and

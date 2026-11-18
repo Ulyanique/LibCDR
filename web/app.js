@@ -447,9 +447,9 @@ async function loadCdr(file) {
       `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`, 'warn'));
   }
   const textFallbacks = info.diagnostics?.textFallbacks;
-  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize)) {
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
     ui.facts.append(fact('Текст: предположения',
-      `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize}`, 'warn'));
+      `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize} · неизвестный размер ${textFallbacks.missingSize}`, 'warn'));
   }
   const spotColors = info.diagnostics?.spotColors;
   if (spotColors?.objects) {
@@ -597,8 +597,8 @@ async function loadCdr(file) {
         'полноразмерные копии — ниже.',
     );
   }
-  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize)) {
-    notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}. Возможны неверные размеры или начертание.`);
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
+    notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}, неизвестный размер — ${textFallbacks.missingSize}. Для неизвестного размера SVG использует 12 pt; возможны неверные размеры или начертание.`);
   }
   if (unrenderedTransparency > 0) {
     notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
@@ -678,8 +678,8 @@ function diagnosticsBlock(doc) {
   if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
     row('Приближённая геометрия', `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`);
   }
-  if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize) {
-    row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize}`);
+  if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize || report.textFallbacks.missingSize) {
+    row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize} · неизвестный размер ${report.textFallbacks.missingSize}`);
   }
   if (report.unknownChunks.length > 0) {
     const top = report.unknownChunks

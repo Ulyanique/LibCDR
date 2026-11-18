@@ -91,6 +91,16 @@ test('requested: req06 text sizes, weights and the Cyrillic string (v15-v27)', (
   }
 });
 
+test('requested: missing font size is reported when SVG uses its 12 pt default', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'req06_text_sizes/req06_text_sizes_v15.cdr')));
+  const doc = CdrDocument.open(bytes);
+  const object = [...doc.objects()].find((entry) => entry.text?.content === 'Arial 48 Italic');
+  assert.ok(object);
+  object.text.fontSizePt = null;
+  assert.equal(doc.diagnostics().textFallbacks.missingSize, 1);
+  assert.match(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333"/);
+});
+
 test('requested: document-wide text size fallback is marked separately', () => {
   const proto = /** @type {any} */ (CdrDocument.prototype);
   const originalSpnd = proto._textStyleForSpnd;

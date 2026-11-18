@@ -1222,8 +1222,8 @@ export interface DocumentDiagnostics {
   transparencyEffects: { gradient: number; other: number };
   /** Content-page objects whose final geometry was approximated using a box or heuristic. */
   geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
-  /** Content-page text objects using provisional typography fallbacks. */
-  textFallbacks: { spndStyle: number; documentSize: number };
+  /** Content-page text objects with inferred/default sizes; missingSize renders as 12 pt in SVG. */
+  textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
   embeddedFonts: { families: number; embeddings: number };
 }
 

@@ -264,7 +264,8 @@ possible inaccuracy. Synthesized ellipse bounds used in transform edits are
 sampled, not exact. Text objects also expose `inferredSpndStyle` when their
 style uses the provisional `spnd` mapping, and `documentSizeFallback` when a
 document-wide default supplies their size. `diagnostics().textFallbacks` counts
-these content-page objects, but cannot identify every typography error.
+these content-page objects and those with `missingSize` (SVG uses 12 pt for the
+latter), but cannot identify every typography error.
 
 The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
 transforms and text placement, but it is not a round-trip format. A fountain

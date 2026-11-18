@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/** Research inventory for X7 (CoreVersion 1500) style links. Not a renderer.
+ * node tools/inspect-text-style-links.mjs path/to/file.cdr
+ * Only bounded, explicitly recognised layouts are interpreted; text-run
+ * overrides, inheritance and other versions are deliberately not resolved.
+ */
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { CdrDocument, decodeTxsm } from '../js/src/index.js';
+
+function reader(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 0;
+  const need = (n) => {
+    if (!Number.isSafeInteger(n) || n < 0 || n > bytes.length - pos) throw new Error(`truncated or invalid record at ${pos}`);
+  };
+  return {
+    u32() { need(4); const n = view.getUint32(pos, true); pos += 4; return n; },
+    u16() { need(2); const n = view.getUint16(pos, true); pos += 2; return n; },
+    skip(n) { need(n); pos += n; },
+    get pos() { return pos; },
+    get remaining() { return bytes.length - pos; },
+  };
+}
+
+/** Inspect one inline X7 `LIST stlt` payload, including the form word. */
+export function inspectStyleTable15(bytes) {
+  const r = reader(bytes);
+  if (r.u32() !== 0x746c7473) throw new Error('missing stlt form word');
+  const styleCount = r.u32();
+  if (styleCount > 4096) throw new Error('too many styles');
+  const count = (width) => {
+    const n = r.u32();
+    if (n > 4096 || n > Math.floor(r.remaining / width)) throw new Error('invalid record count');
+    return n;
+  };
+  const skipTable = (width) => r.skip(count(width) * width);
+  skipTable(60); // fill records
+  skipTable(12); // outline records
+  const fonts = [];
+  for (let i = 0, n = count(60); i < n; i++) {
+    const id = r.u32(); r.skip(20);
+    const fontId = r.u16(); const encoding = r.u16(); r.skip(8);
+    const sizeRaw = r.u32(); r.skip(8);
+    const flags = r.u32(); r.skip(8);
+    fonts.push({ id, fontId, encoding, sizeRaw, flags });
+  }
+  skipTable(12); // alignment
+  skipTable(52); // spacing
+  skipTable(152); // set5
+  skipTable(784); // tabs
+  for (let i = 0, n = count(60); i < n; i++) {
+    r.skip(44);
+    const extended = r.u32();
+    r.skip(extended ? 68 : 12);
+  }
+  skipTable(28); // indents
+  skipTable(36); // hyphenation
+  skipTable(28); // drop caps
+  skipTable(12); // set11
+  const styles = [];
+  for (let i = 0; i < styleCount; i++) {
+    const kind = r.u32();
+    if (kind < 1 || kind > 3) throw new Error(`unsupported style record kind ${kind}`);
+    const id = r.u32(); const parent = r.u32(); r.skip(8);
+    const nameUnits = r.u32();
+    if (nameUnits > Math.floor(r.remaining / 2)) throw new Error('invalid style name length');
+    r.skip(nameUnits * 2);
+    const fillRecord = r.u32(); const outlineRecord = r.u32();
+    let fontRecord = null;
+    if (kind > 1) { fontRecord = r.u32(); r.skip(16); }
+    if (kind > 2) r.skip(20);
+    styles.push({ id, kind, parent, fillRecord, outlineRecord, fontRecord });
+  }
+  return { fonts, styles, remainingBytes: r.remaining };
+}
+
+/** Read only a single-frame, single-paragraph X7 txsm header. */
+export function inspectTextHeader15(bytes) {
+  const r = reader(bytes);
+  const frameFlag = r.u32();
+  // X7 samples use 0 for a frame and either 1 or all bits set for artistic text.
+  if (frameFlag !== 0 && frameFlag !== 1 && frameFlag !== 0xffffffff) throw new Error('unsupported frame flag');
+  r.skip(33);
+  if (r.u32() !== 1) throw new Error('not a single-frame story');
+  const frameId = r.u32(); r.skip(48);
+  if (r.u32() !== 0) throw new Error('text-on-path layout not inspected');
+  r.skip(8);
+  r.skip(frameFlag ? 4 : 40);
+  if (r.u32() !== 1) throw new Error('not a single-paragraph story');
+  const styleId = r.u32();
+  r.skip(frameFlag ? 2 : 1);
+  const runCount = r.u32();
+  if (runCount > Math.floor(r.remaining / 4)) throw new Error('invalid text-run count');
+  return { frameId, styleId, runCount };
+}
+
+/** Produce raw links only; matching ids do not prove the complete rendering. */
+export function inspectDocument(doc) {
+  if (doc.version?.coreVersion !== 1500 || doc.archive.layout !== 'legacy-x7' || !doc.rootRiff) {
+    throw new Error('only inline X7 (CoreVersion 1500) is supported');
+  }
+  const riff = doc.rootRiff;
+  const tables = [];
+  const stories = [];
+  for (const chunk of riff.root.walk()) {
+    if (chunk.isList && chunk.form === 'stlt') {
+      const bytes = riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + 4 + chunk.dataLength);
+      try {
+        if (chunk.truncated) throw new Error('truncated stlt container');
+        tables.push({ offset: chunk.offset, ...inspectStyleTable15(bytes) });
+      }
+      catch (error) { tables.push({ offset: chunk.offset, error: error instanceof Error ? error.message : String(error) }); }
+    }
+    if (!chunk.isList && chunk.name === 'txsm') {
+      const bytes = riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
+      try {
+        if (chunk.truncated) throw new Error('truncated txsm chunk');
+        const header = inspectTextHeader15(bytes);
+        stories.push({ offset: chunk.offset, text: decodeTxsm(bytes).text, ...header });
+      } catch (error) { stories.push({ offset: chunk.offset, error: error instanceof Error ? error.message : String(error) }); }
+    }
+  }
+  return { coreVersion: doc.version.coreVersion, tables, stories,
+    limitations: ['No inference across multiple tables or duplicate IDs', 'No inheritance, text-run overrides, or rendering is resolved'] };
+}
+
+async function main() {
+  if (process.argv.length !== 3) throw new Error('Usage: inspect-text-style-links.mjs file.cdr');
+  const doc = CdrDocument.open(new Uint8Array(await readFile(process.argv[2])));
+  console.log(JSON.stringify(inspectDocument(doc), null, 2));
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
+}

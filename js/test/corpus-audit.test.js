@@ -23,9 +23,10 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
 test('corpus audit: reports provisional text styles in req06 v15', () => {
   const sample15 = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v15.cdr', import.meta.url));
   const report = JSON.parse(execFileSync(process.execPath, [script, sample15], { encoding: 'utf8' }));
-  assert.deepEqual(report.files[0].textFallbacks, { spndStyle: 5, documentSize: 0 });
+  assert.deepEqual(report.files[0].textFallbacks, { spndStyle: 5, documentSize: 0, missingSize: 0 });
   assert.equal(report.summary.textSpndStyle, 5);
   assert.equal(report.summary.textDocumentSize, 0);
+  assert.equal(report.summary.textMissingSize, 0);
 });
 
 test('corpus audit: optional CRC verification reports failures', () => {

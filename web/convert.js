@@ -52,7 +52,7 @@ export function openDocument(input) {
  *     spotColors: {objects: number, tinted: number, missingAlternate: number},
  *     transparencyEffects: {gradient: number, other: number},
  *     geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
- *     textFallbacks: {spndStyle: number, documentSize: number},
+ *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
  *   diagnosticsError: string|null,
  *   bitmapError: string|null,

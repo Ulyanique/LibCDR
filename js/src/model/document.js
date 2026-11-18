@@ -831,7 +831,7 @@ export class CdrDocument {
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
-   *   textFallbacks: {spndStyle: number, documentSize: number},
+   *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
    *   embeddedFonts: {families: number, embeddings: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[],
    *   warnings: string[]}}
@@ -868,7 +868,7 @@ export class CdrDocument {
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
-      textFallbacks: { spndStyle: 0, documentSize: 0 },
+      textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();
@@ -907,6 +907,7 @@ export class CdrDocument {
       if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
       if (object.text?.inferredSpndStyle) report.textFallbacks.spndStyle += 1;
       if (object.text?.documentSizeFallback) report.textFallbacks.documentSize += 1;
+      if (object.text && !object.text.fontSizePt) report.textFallbacks.missingSize += 1;
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
       // Inspect the original descriptors, including spot inks whose alternate
