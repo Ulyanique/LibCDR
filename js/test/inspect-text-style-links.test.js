@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrDocument } from '../src/index.js';
-import { inspectDocument, inspectStyleTable15, inspectTextHeader15 } from '../../tools/inspect-text-style-links.mjs';
+import { inspectDocument, inspectStyleTable15, inspectTextHeader15, correlateTextStyles15 } from '../../tools/inspect-text-style-links.mjs';
+import { decodeStltTextStyles } from '../src/payload/stlt.js';
 
 const sample = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v15.cdr', import.meta.url));
 const modern = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v16.cdr', import.meta.url));
@@ -32,6 +33,12 @@ test('text style inventory: req06 v15 exposes explicit story, style and font rec
   ]);
   assert.ok('text' in report.stories[2]);
   assert.equal(report.stories[2].text, 'Arial 48 Italic');
+  assert.deepEqual(report.candidates.map((entry) => {
+    assert.ok('sizeRaw' in entry);
+    return [entry.status, entry.sizeRaw];
+  }), [
+    ['candidate', 49389], ['candidate', 63500], ['candidate', 169333], ['candidate', 84667], ['candidate', 42333],
+  ]);
   for (const story of report.stories) {
     assert.ok('runs' in story);
     assert.equal(story.runCount, 1);
@@ -43,6 +50,70 @@ test('text style inventory: req06 v15 exposes explicit story, style and font rec
   }
   const cli = JSON.parse(execFileSync(process.execPath, [script, sample], { encoding: 'utf8' }));
   assert.deepEqual(cli, report);
+});
+
+test('text style inventory: explicit IDs survive reordered X7 style and font records', () => {
+  const doc = open(sample);
+  const report = inspectDocument(doc);
+  const chunk = [...doc.rootRiff.root.walk()].find((entry) => entry.isList && entry.form === 'stlt');
+  const original = doc.rootRiff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + 4 + chunk.dataLength);
+  const reordered = original.slice();
+  const fontRecords = Array.from({ length: 5 }, (_, i) => original.slice(92 + i * 60, 152 + i * 60));
+  fontRecords.reverse().forEach((record, i) => reordered.set(record, 92 + i * 60));
+  const boundaries = [1592, 1664, 1716, 1768, 1820, 1872];
+  const styles = boundaries.slice(0, -1).map((start, i) => original.slice(start, boundaries[i + 1])).reverse();
+  let offset = boundaries[0];
+  for (const record of styles) { reordered.set(record, offset); offset += record.length; }
+  const table = { offset: chunk.offset, ...inspectStyleTable15(reordered) };
+  assert.deepEqual(correlateTextStyles15([table], report.stories), report.candidates);
+  const before = decodeStltTextStyles(original);
+  const after = decodeStltTextStyles(reordered);
+  assert.notEqual(before[1].fontSizePt, after[1].fontSizePt, 'the existing ordinal heuristic changes under reordering');
+});
+
+test('text style inventory: ambiguous or partial cases never produce candidates', () => {
+  const report = inspectDocument(open(sample));
+  const tables = structuredClone(report.tables);
+  const stories = structuredClone(report.stories);
+  const reasons = (ts, ss) => correlateTextStyles15(ts, ss).map((entry) => 'reason' in entry ? entry.reason : 'candidate');
+  assert.deepEqual(reasons([], stories), Array(5).fill('table-missing-ambiguous-or-incomplete'));
+  assert.deepEqual(reasons([tables[0], tables[0]], stories), Array(5).fill('table-missing-ambiguous-or-incomplete'));
+  const incomplete = structuredClone(tables);
+  assert.ok('remainingBytes' in incomplete[0]);
+  incomplete[0].remainingBytes = 1;
+  assert.deepEqual(reasons(incomplete, stories), Array(5).fill('table-missing-ambiguous-or-incomplete'));
+  const duplicate = structuredClone(tables);
+  assert.ok('fonts' in duplicate[0]);
+  duplicate[0].fonts[1].id = duplicate[0].fonts[0].id;
+  assert.deepEqual(reasons(duplicate, stories), Array(5).fill('duplicate-or-zero-id'));
+  const inherited = structuredClone(tables);
+  assert.ok('styles' in inherited[0]);
+  inherited[0].styles[0].parent = 77;
+  assert.equal(reasons(inherited, stories)[0], 'inheritance-not-inspected');
+  const badSize = structuredClone(tables);
+  assert.ok('fonts' in badSize[0]);
+  badSize[0].fonts[1].sizeRaw = 0;
+  assert.equal(reasons(badSize, stories)[0], 'font-size-out-of-range');
+  const noFont = structuredClone(tables);
+  assert.ok('styles' in noFont[0]);
+  noFont[0].styles[0].fontRecord = 999999;
+  assert.equal(reasons(noFont, stories)[0], 'font-record-not-found');
+  const override = structuredClone(stories);
+  assert.ok('runs' in override[0]);
+  override[0].runs[0].flags = 4;
+  assert.equal(reasons(tables, override)[0], 'run-override');
+  const multi = structuredClone(stories);
+  assert.ok('runCount' in multi[0]);
+  multi[0].runCount = 2;
+  assert.equal(reasons(tables, multi)[0], 'unsupported-runs-or-character-layout');
+  const inconsistent = structuredClone(stories);
+  assert.ok('textBytes' in inconsistent[0]);
+  inconsistent[0].textBytes++;
+  assert.equal(reasons(tables, inconsistent)[0], 'unsupported-runs-or-character-layout');
+  const missing = structuredClone(stories);
+  assert.ok('styleId' in missing[0]);
+  missing[0].styleId = 999999;
+  assert.equal(reasons(tables, missing)[0], 'style-not-found');
 });
 
 test('text style inventory: record bounds and unsupported versions are explicit', () => {

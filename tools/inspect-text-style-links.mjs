@@ -129,7 +129,50 @@ export function inspectTextHeader15(bytes) {
   return { frameId, styleId, runCount, runs, characterCount, styleIndices: [...styleIndices].sort((a, b) => a - b), twoByteCharacters, textBytes, remainingBytes: r.remaining };
 }
 
-/** Produce raw links only; matching ids do not prove the complete rendering. */
+/**
+ * Correlate a deliberately narrow single-run subset for research, not rendering.
+ * Duplicate IDs, inheritance, overrides and unparsed records remain unresolved.
+ * @param {any[]} tables
+ * @param {any[]} stories
+ */
+export function correlateTextStyles15(tables, stories) {
+  const result = (story, reason) => ({ offset: story.offset, status: 'unresolved', reason });
+  if (tables.length !== 1 || tables[0].error || tables[0].remainingBytes !== 0) {
+    return stories.map((story) => result(story, 'table-missing-ambiguous-or-incomplete'));
+  }
+  const table = tables[0];
+  const unique = (entries) => {
+    const map = new Map();
+    for (const entry of entries) {
+      if (!entry.id || map.has(entry.id)) return null;
+      map.set(entry.id, entry);
+    }
+    return map;
+  };
+  const styles = unique(table.styles);
+  const fonts = unique(table.fonts);
+  if (!styles || !fonts) return stories.map((story) => result(story, 'duplicate-or-zero-id'));
+  return stories.map((story) => {
+    if (story.error) return result(story, 'unsupported-story');
+    if (typeof story.text !== 'string' || !story.text || story.remainingBytes !== 0 || story.runCount !== 1 || story.characterCount === 0 ||
+        story.styleIndices.length !== 1 || story.styleIndices[0] !== 0 ||
+        story.textBytes !== story.characterCount + story.twoByteCharacters) {
+      return result(story, 'unsupported-runs-or-character-layout');
+    }
+    const run = story.runs[0];
+    if (!run || run.flags !== 0 || (run.flags2 & ~8) !== 0) return result(story, 'run-override');
+    const style = styles.get(story.styleId);
+    if (!style) return result(story, 'style-not-found');
+    if (style.parent !== 0) return result(story, 'inheritance-not-inspected');
+    const font = fonts.get(style.fontRecord);
+    if (!font) return result(story, 'font-record-not-found');
+    if (font.sizeRaw < 3000 || font.sizeRaw > 1200000) return result(story, 'font-size-out-of-range');
+    return { offset: story.offset, status: 'candidate', styleId: story.styleId,
+      fontRecord: font.id, sizeRaw: font.sizeRaw, flags: font.flags };
+  });
+}
+
+/** Produce raw and provisional links only; matching IDs do not prove rendering. */
 export function inspectDocument(doc) {
   if (doc.version?.coreVersion !== 1500 || doc.archive.layout !== 'legacy-x7' || !doc.rootRiff) {
     throw new Error('only inline X7 (CoreVersion 1500) is supported');
@@ -156,7 +199,9 @@ export function inspectDocument(doc) {
     }
   }
   return { coreVersion: doc.version.coreVersion, tables, stories,
-    limitations: ['No inference across multiple tables or duplicate IDs', 'No inheritance, text-run overrides, or rendering is resolved'] };
+    candidates: correlateTextStyles15(tables, stories),
+    limitations: ['Candidates are not applied to rendering and do not prove visual correctness',
+      'No inference across multiple or incomplete tables, duplicate IDs, inheritance, or text-run overrides'] };
 }
 
 async function main() {
