@@ -16,6 +16,8 @@ import { ZipArchive } from '../src/zip/reader.js';
 import { writeArchive } from '../src/zip/writer.js';
 import { inflateRaw, inflateZlib, adler32 } from '../src/zip/inflate.js';
 import { crc32 } from '../src/zip/crc32.js';
+import { CdrDocument } from '../src/model/document.js';
+import { openDocument } from '../../web/convert.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samplesDir = path.resolve(here, '../../samples');
@@ -80,6 +82,25 @@ test('zip: forged entry sizes do not drive an upfront allocation or unlimited ou
   assert.throws(() => entry.data(), /exceeds maxSize/);
   entry.uncompressedSize = 0xffffffff;
   assert.throws(() => entry.data(), /size mismatch/);
+});
+
+test('zip: configurable limits reject oversized archives before any entry is read', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr')));
+  const zip = ZipArchive.parse(bytes);
+  const largest = Math.max(...zip.entries.map((e) => Math.max(e.uncompressedSize, e.method === 0 ? e.compressedSize : 0)));
+  const total = zip.entries.reduce((sum, e) => sum + Math.max(e.uncompressedSize, e.method === 0 ? e.compressedSize : 0), 0);
+  assert.equal(ZipArchive.parse(bytes, { maxZipEntryBytes: largest, maxZipTotalBytes: total, maxZipEntries: zip.entries.length }).entries.length, zip.entries.length);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntryBytes: largest - 1 }), /maxZipEntryBytes/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipTotalBytes: total - 1 }), /maxZipTotalBytes/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntries: zip.entries.length - 1 }), /maxZipEntries/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntries: -1 }), /maxZipEntries/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipTotalBytes: Infinity }), /maxZipTotalBytes/);
+  assert.throws(() => CdrDocument.open(bytes, { maxZipTotalBytes: 0 }), /maxZipTotalBytes/);
+
+  // Forged central directory declaration is rejected even for a lazily read entry.
+  const forged = bytes.slice();
+  new DataView(forged.buffer, forged.byteOffset, forged.byteLength).setUint32(zip.centralDirectoryOffset + 24, 0xfffffffe, true);
+  assert.throws(() => openDocument(forged), /maxZipEntryBytes/);
 });
 
 test('inflateZlib verifies the Adler-32 trailer', () => {

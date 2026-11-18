@@ -69,6 +69,30 @@ for (const bitmap of doc.bitmaps()) {
 doc.write().length === readFileSync('drawing.cdr').length; // true
 ```
 
+## Resource limits and untrusted files
+
+ZIP-based CDRs can be opened with optional preflight limits:
+
+```js
+const doc = CdrDocument.open(bytes, {
+  maxZipEntryBytes: 128 * 1024 * 1024,
+  maxZipTotalBytes: 256 * 1024 * 1024,
+  maxZipEntries: 10000,
+});
+```
+
+These non-negative safe integers are **not enabled by default** in the library.
+The total is the sum of declared uncompressed ZIP entry sizes, including entries
+not read, with stored entries counted at the larger of stored and declared size.
+A DEFLATE entry cannot produce more than its declared size. The web viewer uses
+these example limits and rejects uploaded CDRs over 128 MiB before reading.
+
+These limits are not a complete security boundary or a memory/time budget:
+X7/legacy CPng and other nested decompression, raster allocations, repeated entry
+reads and processing time are not bounded by them. Raw RIFF bypasses ZIP limits;
+ZIP CRC is not checked during reads. Treat untrusted inputs as unsafe and use
+isolation and external resource controls until these gaps are addressed.
+
 ## Object model at a glance
 
 ```js

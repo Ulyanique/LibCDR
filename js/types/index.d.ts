@@ -114,8 +114,16 @@ export declare class ZipEntry {
   setData(payload: Uint8Array): void;
 }
 
+export interface ZipLimits {
+  /** Maximum declared uncompressed bytes of one entry (stored entries also count their stored size). */
+  maxZipEntryBytes?: number;
+  /** Maximum sum of declared uncompressed entry sizes; not a process memory limit. */
+  maxZipTotalBytes?: number;
+  maxZipEntries?: number;
+}
+
 export declare class ZipArchive {
-  static parse(bytes: Uint8Array): ZipArchive;
+  static parse(bytes: Uint8Array, limits?: ZipLimits): ZipArchive;
   readonly entries: ZipEntry[];
   readonly comment: Uint8Array;
   readonly names: string[];
@@ -157,7 +165,7 @@ export declare const DATA_FILE_LIST: 'content/dataFileList.dat';
 
 export type ContainerLayout = 'modern' | 'legacy-x7' | 'unknown';
 
-export interface CdrArchiveOptions {
+export interface CdrArchiveOptions extends ZipLimits {
   strictMimetype?: boolean;
 }
 

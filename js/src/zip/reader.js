@@ -157,10 +157,17 @@ export class ZipArchive {
   /**
    * Parse a ZIP archive from bytes.
    * @param {Uint8Array} bytes
+   * @param {{maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number}} [limits]
    * @returns {ZipArchive}
    */
-  static parse(bytes) {
+  static parse(bytes, limits = {}) {
     if (!(bytes instanceof Uint8Array)) throw new TypeError('ZipArchive.parse expects a Uint8Array');
+    for (const name of ['maxZipEntryBytes', 'maxZipTotalBytes', 'maxZipEntries']) {
+      const value = limits[name];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new RangeError(`${name} must be a non-negative safe integer`);
+      }
+    }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const eocd = findEocd(bytes);
     if (eocd < 0) throw new UnsupportedFormatError('not a ZIP archive: end-of-central-directory record not found');
@@ -185,7 +192,14 @@ export class ZipArchive {
       }
     }
 
+    if (!Number.isSafeInteger(entryCount) || !Number.isSafeInteger(cdOffset) || !Number.isSafeInteger(cdSize)) {
+      throw new BinaryError('ZIP: unsafe ZIP64 directory values');
+    }
+    if (limits.maxZipEntries !== undefined && entryCount > limits.maxZipEntries) {
+      throw new BinaryError(`ZIP: entry count ${entryCount} exceeds maxZipEntries ${limits.maxZipEntries}`);
+    }
     const entries = [];
+    let totalSize = 0;
     let pos = cdOffset;
     for (let i = 0; i < entryCount; i += 1) {
       if (pos + 46 > bytes.length) throw new BinaryError('ZIP: truncated central directory');
@@ -233,6 +247,21 @@ export class ZipArchive {
         if (localHeaderOffset === 0xffffffff) {
           localHeaderOffset = Number(z64field.getBigUint64(p, true));
         }
+      }
+
+      if (![uncompressedSize, compressedSize, localHeaderOffset].every(Number.isSafeInteger)) {
+        throw new BinaryError('ZIP: unsafe ZIP64 entry values');
+      }
+      // Preflight every entry, including ones not normally opened, before the
+      // document parser can catch errors and accidentally hide a limit breach.
+      // Stored data is returned directly, so account for its compressed size too.
+      const budgetSize = method === METHOD_STORED ? Math.max(uncompressedSize, compressedSize) : uncompressedSize;
+      if (limits.maxZipEntryBytes !== undefined && budgetSize > limits.maxZipEntryBytes) {
+        throw new BinaryError(`ZIP: entry '${decodeName(nameBytes)}' exceeds maxZipEntryBytes ${limits.maxZipEntryBytes}`);
+      }
+      totalSize += budgetSize;
+      if (!Number.isSafeInteger(totalSize) || (limits.maxZipTotalBytes !== undefined && totalSize > limits.maxZipTotalBytes)) {
+        throw new BinaryError('ZIP: entries exceed maxZipTotalBytes or safe integer range');
       }
 
       if (localHeaderOffset + 30 > bytes.length) throw new BinaryError('ZIP: bad local header offset');

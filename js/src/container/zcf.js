@@ -114,13 +114,13 @@ export class CdrArchive {
    * Parse a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number}} [options]
    * @returns {CdrArchive}
    */
   static open(input, options = {}) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (isRawRiffDocument(bytes)) return new CdrArchive(bytes, null, options);
-    const zip = ZipArchive.parse(bytes);
+    const zip = ZipArchive.parse(bytes, options);
     return new CdrArchive(bytes, zip, options);
   }
 

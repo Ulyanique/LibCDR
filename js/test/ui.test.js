@@ -209,6 +209,16 @@ beforeEach(() => {
   byId(document, 'reset').click();
 });
 
+test('ui: oversized CDR is rejected before reading its bytes', async () => {
+  const file = new File(['x'], 'large.cdr', { type: 'application/zip' });
+  Object.defineProperty(file, 'size', { value: 128 * 1024 * 1024 + 1 });
+  let read = false;
+  Object.defineProperty(file, 'arrayBuffer', { value: () => { read = true; throw new Error('unexpected read'); } });
+  drop(window, file);
+  await until(() => /превышает 128 МиБ/.test(byId(document, 'status').textContent ?? ''), 'the size error');
+  assert.equal(read, false);
+});
+
 test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   drop(window, new File([page('test.cdr')], 'test.cdr', { type: 'application/zip' }));
 

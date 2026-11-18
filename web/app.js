@@ -363,9 +363,12 @@ function clearResult() {
 async function loadCdr(file) {
   clearResult();
   setStatus('Разбираем контейнер и строим граф документа…');
-  const bytes = await readFileBytes(file);
   let doc;
+  let bytes;
   try {
+    // Reject oversized uploads before File.arrayBuffer allocates a copy.
+    if (file.size > 128 * 1024 * 1024) throw new Error('размер CDR превышает 128 МиБ');
+    bytes = await readFileBytes(file);
     doc = openDocument(bytes);
   } catch (error) {
     setStatus(`Не удалось прочитать файл: ${messageOf(error)}`, 'error');
