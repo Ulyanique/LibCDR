@@ -275,6 +275,25 @@ export class CdrObject {
         { x: 0, y: v1 },
       ];
     }
+    // Synthesized shapes have local millimetre dimensions rather than a raw
+    // size section. Preserve an outline for bbox updates after transforms.
+    if (geometry?.type === 'rectangle' && [geometry.localX, geometry.localY, geometry.localWidth, geometry.localHeight].every(Number.isFinite)) {
+      const x = geometry.localX * UNITS_PER_MM;
+      const y = geometry.localY * UNITS_PER_MM;
+      const w = geometry.localWidth * UNITS_PER_MM;
+      const h = geometry.localHeight * UNITS_PER_MM;
+      return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+    }
+    if (geometry?.type === 'ellipse' && !geometry.raw && [geometry.localX, geometry.localY, geometry.localRx, geometry.localRy].every(Number.isFinite)) {
+      const cx = (geometry.localX + geometry.localRx) * UNITS_PER_MM;
+      const cy = (geometry.localY + geometry.localRy) * UNITS_PER_MM;
+      const rx = geometry.localRx * UNITS_PER_MM;
+      const ry = geometry.localRy * UNITS_PER_MM;
+      return Array.from({ length: 72 }, (_, i) => {
+        const angle = i * Math.PI * 2 / 72;
+        return { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) };
+      });
+    }
     if (geometry?.type === 'ellipse' && geometry.raw) {
       const a = geometry.raw.a;
       const b = geometry.raw.b;
@@ -2758,6 +2777,8 @@ export class CdrDocument {
       sectionScale: { x: 1, y: 1 },
       synthesized: true,
       fromTwoPointPath: true,
+      ...(geometry.fittedOrigin ? { fittedOrigin: geometry.fittedOrigin } : {}),
+      ...(geometry.fittedToBox ? { fittedToBox: true } : {}),
     };
   }
 
@@ -3198,6 +3219,14 @@ function curveExtents(commands, matrix) {
 
 function summarizeGeometry(geometry) {
   if (!geometry) return null;
+  // Summaries intentionally omit the full path, but must retain provenance:
+  // consumers of JSON otherwise cannot locate the approximated objects.
+  const fallback = {
+    ...(geometry.fittedOrigin ? { fittedOrigin: { ...geometry.fittedOrigin } } : {}),
+    ...(geometry.fittedToBox ? { fittedToBox: true } : {}),
+    ...(geometry.synthesized ? { synthesized: true } : {}),
+    ...(geometry.fromTwoPointPath ? { fromTwoPointPath: true } : {}),
+  };
   if (geometry.type === 'path') {
     return {
       type: 'path',
@@ -3205,13 +3234,14 @@ function summarizeGeometry(geometry) {
       closed: geometry.closed,
       hasBezier: geometry.hasBezier,
       commands: geometry.commands?.length ?? 0,
+      ...fallback,
     };
   }
   if (geometry.type === 'rectangle') {
-    return { type: 'rectangle', width: geometry.width, height: geometry.height, cornerRadius: geometry.cornerRadius };
+    return { type: 'rectangle', width: geometry.width, height: geometry.height, cornerRadius: geometry.cornerRadius, ...fallback };
   }
   if (geometry.type === 'ellipse') {
-    return { type: 'ellipse', rx: geometry.rx, ry: geometry.ry };
+    return { type: 'ellipse', rx: geometry.rx, ry: geometry.ry, ...fallback };
   }
   return geometry;
 }

@@ -262,6 +262,34 @@ test('detection: geometry fallbacks are counted without claiming exact conversio
   assert.deepEqual(doc.diagnostics().geometryFallbacks, { shifted: 1, stretched: 1, synthesized: 1 });
 });
 
+test('detection: synthesized ellipse exposes its local outline for transformed bounds', () => {
+  const object = new CdrObject({ id: 1, kind: 'shape', geometry: {
+    type: 'ellipse', localX: -2, localY: 3, localRx: 1, localRy: 2, synthesized: true,
+  } });
+  const bounds = object.aabbWithMatrix({ xx: 0, xy: -1, tx: 0, yx: 1, yy: 0, ty: 0 });
+  assert.ok(Math.abs(bounds.x1 + 70000) < 1e-8);
+  assert.ok(Math.abs(bounds.x2 + 30000) < 1e-8);
+  assert.ok(Math.abs(bounds.y1 + 20000) < 1e-8);
+  assert.ok(Math.abs(bounds.y2) < 1e-8);
+});
+
+test('detection: two-point rectangle retains the fallback used for its path', () => {
+  const doc = /** @type {any} */ (open('re02_rect.cdr'));
+  const object = new CdrObject({
+    id: 1, kind: 'shape', fill: { space: 'rgb', r: 1, g: 2, b: 3 },
+    geometry: { type: 'path', closed: false, localPoints: [{ x: 0, y: 0 }, { x: 10000, y: 20000 }],
+      fittedOrigin: { x: 100, y: 200 }, fittedToBox: true },
+  });
+  doc._twoPointRectangle(object);
+  assert.equal(object.geometry.type, 'rectangle');
+  assert.equal(object.geometry.synthesized, true);
+  assert.equal(object.geometry.fromTwoPointPath, true);
+  assert.deepEqual(object.geometry.fittedOrigin, { x: 100, y: 200 });
+  assert.equal(object.geometry.fittedToBox, true);
+  assert.deepEqual(object.toJSON().geometry, { type: 'rectangle', width: 1, height: 2, cornerRadius: null,
+    fittedOrigin: { x: 100, y: 200 }, fittedToBox: true, synthesized: true, fromTwoPointPath: true });
+});
+
 test('detection: the report says how every style reference resolved', () => {
   // X7 files give objects no colour of their own: the object names a `fild` /
   // `outl` record and the style table decides what it looks like. A reference

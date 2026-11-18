@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve per-object geometry approximation flags in JSON summaries and when
+  converting fitted two-point paths to rectangles; correct the model geometry
+  TypeScript declaration. Recalculate transformed synthesized-shape bounds.
 - Compare path candidates against Bézier curve extrema instead of their control
   hulls, avoiding unnecessary origin fitting. Use curve bounds when updating a
   transformed path's bounding box as well.

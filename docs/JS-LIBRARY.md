@@ -252,8 +252,16 @@ measurements and why the overprint corners are measured rather than fitted.
 doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
            background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2,
            bitmaps: true, maxBitmapPx: 512 });
-documentToJson(doc);        // pretty JSON string / object
+documentToJson(doc);        // JSON string (pass { pretty: true } for an object)
 ```
+
+The JSON export summarizes geometry rather than including full path commands.
+It retains per-object `fittedOrigin` (local CDR units, 10,000 per mm),
+`fittedToBox`, `synthesized` and `fromTwoPointPath` when applicable, so a
+consumer can locate approximate objects; see `doc.diagnostics().geometryFallbacks`
+for content-page totals. These indicators can overlap and do not cover every
+possible inaccuracy. Synthesized ellipse bounds used in transform edits are
+sampled, not exact.
 
 The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
 transforms and text placement, but it is not a round-trip format. A fountain

@@ -1053,7 +1053,28 @@ export interface ObjectBox {
   height: number;
 }
 
-export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'guide' | 'unknown';
+export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'bitmap' | 'guide' | 'unknown';
+
+/** Provenance flags on the model geometry; flags may overlap. */
+export interface GeometryFallback {
+  /** Shift applied in local CDR units (10,000 units per mm). */
+  fittedOrigin?: { x: number; y: number };
+  fittedToBox?: boolean;
+  synthesized?: boolean;
+  fromTwoPointPath?: boolean;
+}
+
+/** Lowered object geometry, distinct from the decoded `LodaGeometry`. */
+export type CdrGeometry = GeometryFallback & (
+  | { type: 'path'; commands: PathCommand[]; closed?: boolean; hasBezier?: boolean;
+      pointCount: number; localPoints: { x: number; y: number }[] | null }
+  | { type: 'rectangle'; width: number; height: number; localX: number; localY: number;
+      localWidth: number; localHeight: number; cornerRadius: number | null;
+      sectionScale: { x: number; y: number }; raw?: { v0: number; v1: number } }
+  | { type: 'ellipse'; rx: number; ry: number; localX: number; localY: number;
+      localRx: number; localRy: number; angle0: number | null; angle1: number | null;
+      raw?: { a: number; b: number } }
+);
 
 export declare class CdrObject {
   readonly id: number;
@@ -1063,7 +1084,7 @@ export declare class CdrObject {
   bbox: ObjectBox | null;
   obbx: Record<string, unknown> | null;
   transform: (TransformProperties & { matrix: AffineMatrix | null }) | null;
-  geometry: LodaGeometry | null;
+  geometry: CdrGeometry | null;
   fill: CmykColor | RgbColor | null;
   /** Two-stop fountain fill (`fill.type == "2"`), rendered as a linear gradient. */
   fillGradient: FountainFill | null;
