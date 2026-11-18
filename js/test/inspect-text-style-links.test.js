@@ -32,6 +32,15 @@ test('text style inventory: req06 v15 exposes explicit story, style and font rec
   ]);
   assert.ok('text' in report.stories[2]);
   assert.equal(report.stories[2].text, 'Arial 48 Italic');
+  for (const story of report.stories) {
+    assert.ok('runs' in story);
+    assert.equal(story.runCount, 1);
+    assert.equal(story.runs[0].flags, 0, 'no size, font or weight override');
+    assert.equal(story.runs[0].flags2, 8, 'the encoding field is present');
+    assert.deepEqual(story.styleIndices, [0]);
+    assert.equal(story.remainingBytes, 0);
+    assert.equal(story.textBytes, story.characterCount + story.twoByteCharacters);
+  }
   const cli = JSON.parse(execFileSync(process.execPath, [script, sample], { encoding: 'utf8' }));
   assert.deepEqual(cli, report);
 });
@@ -58,6 +67,29 @@ test('text style inventory: record bounds and unsupported versions are explicit'
   const artisticHeader = inspectTextHeader15(artistic);
   new DataView(artistic.buffer).setUint32(0, 0xffffffff, true);
   assert.deepEqual(inspectTextHeader15(artistic), artisticHeader, 'the alternate frame flag preserves the header layout');
+
+  // Add a per-run size field without changing the original character table.
+  const sizeOverride = new Uint8Array(artistic.length + 4);
+  sizeOverride.set(artistic.subarray(0, 127));
+  sizeOverride.set(artistic.subarray(127), 131);
+  sizeOverride[125] |= 4;
+  new DataView(sizeOverride.buffer).setUint32(127, 84667, true);
+  assert.equal(inspectTextHeader15(sizeOverride).runs[0].sizeRaw, 84667);
+
+  // A second run and character index must be observed, not collapsed to one.
+  const multipleRuns = new Uint8Array(artistic.length + 14);
+  multipleRuns.set(artistic.subarray(0, 137));
+  multipleRuns.set(artistic.subarray(123, 137), 137);
+  multipleRuns.set(artistic.subarray(137), 151);
+  const multipleView = new DataView(multipleRuns.buffer);
+  multipleView.setUint32(119, 2, true);
+  multipleView.setUint32(155, multipleView.getUint32(155, true) | (2 << 16), true);
+  const mixed = inspectTextHeader15(multipleRuns);
+  assert.equal(mixed.runCount, 2);
+  assert.deepEqual(mixed.styleIndices, [0, 2]);
+  const badFlags = artistic.slice();
+  badFlags[126] |= 0x40;
+  assert.throws(() => inspectTextHeader15(badFlags), /unsupported secondary text-run flags/);
   assert.throws(() => inspectTextHeader15(story.subarray(0, 40)), /truncated/);
   const mutated = story.slice();
   new DataView(mutated.buffer).setUint32(37, 2, true);

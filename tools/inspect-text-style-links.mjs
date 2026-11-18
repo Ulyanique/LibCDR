@@ -17,6 +17,7 @@ function reader(bytes) {
   };
   return {
     u32() { need(4); const n = view.getUint32(pos, true); pos += 4; return n; },
+    u8() { need(1); const n = view.getUint8(pos); pos += 1; return n; },
     u16() { need(2); const n = view.getUint16(pos, true); pos += 2; return n; },
     skip(n) { need(n); pos += n; },
     get pos() { return pos; },
@@ -76,7 +77,8 @@ export function inspectStyleTable15(bytes) {
   return { fonts, styles, remainingBytes: r.remaining };
 }
 
-/** Read only a single-frame, single-paragraph X7 txsm header. */
+/** Inspect a single-frame, single-paragraph X7 txsm, including run flags.
+ * Unknown flag layouts are rejected rather than guessed. */
 export function inspectTextHeader15(bytes) {
   const r = reader(bytes);
   const frameFlag = r.u32();
@@ -92,8 +94,39 @@ export function inspectTextHeader15(bytes) {
   const styleId = r.u32();
   r.skip(frameFlag ? 2 : 1);
   const runCount = r.u32();
-  if (runCount > Math.floor(r.remaining / 4)) throw new Error('invalid text-run count');
-  return { frameId, styleId, runCount };
+  if (runCount > Math.floor(r.remaining / 4) || runCount > 4096) throw new Error('invalid text-run count');
+  const runs = [];
+  for (let i = 0; i < runCount; i++) {
+    const characters = r.u16();
+    const flags = r.u8();
+    const flags2 = r.u8();
+    if (flags2 & ~0x28) throw new Error(`unsupported secondary text-run flags 0x${flags2.toString(16)}`);
+    const fontId = flags & 1 ? r.u16() : null;
+    const encoding = flags & 1 ? r.u16() : null;
+    const styleFlags = flags & 2 ? r.u32() : null;
+    const sizeRaw = flags & 4 ? r.u32() : null;
+    if (flags & 8) r.skip(4); // rotation
+    if (flags & 16) r.skip(4); // x offset
+    if (flags & 32) r.skip(4); // y offset
+    if (flags & 64) r.skip(52); // fill id + metadata
+    if (flags & 128) r.skip(4); // outline id
+    if (flags2 & 8) { const units = r.u32(); r.skip(units * 2); }
+    if (flags2 & 32) { const marker = r.u8(); if (marker) r.skip(51); }
+    runs.push({ characters, flags, flags2, fontId, encoding, styleFlags, sizeRaw });
+  }
+  const characterCount = r.u32();
+  if (characterCount > Math.floor(r.remaining / 8)) throw new Error('invalid character count');
+  const styleIndices = new Set();
+  let twoByteCharacters = 0;
+  for (let i = 0; i < characterCount; i++) {
+    const descriptor = r.u32(); r.skip(4);
+    styleIndices.add((descriptor >>> 16) & 0xfe);
+    if (descriptor & 1) twoByteCharacters++;
+  }
+  const textBytes = r.u32();
+  r.skip(textBytes);
+  if (r.u8() !== 0) throw new Error('missing text terminator');
+  return { frameId, styleId, runCount, runs, characterCount, styleIndices: [...styleIndices].sort((a, b) => a - b), twoByteCharacters, textBytes, remainingBytes: r.remaining };
 }
 
 /** Produce raw links only; matching ids do not prove the complete rendering. */
