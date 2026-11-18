@@ -370,3 +370,22 @@ test('detection: a curve is measured by its pixels, not by its control hull', ()
   assert.equal(doc._fitLoosePath(object, [geometry], 1, 1), true);
   assert.equal(object.geometry.pointCount, 6, 'the whole contour is kept');
 });
+
+test('detection: candidate box check measures the curve rather than its control hull', () => {
+  const doc = /** @type {any} */ (open('re02_rect.cdr'));
+  const object = new CdrObject({
+    id: 1, kind: 'shape', bbox: { x: 0, y: 0, width: 1, height: 0.375 },
+    transform: { matrix: { xx: 1, xy: 0, tx: 0, yx: 0, yy: 1, ty: 0 } },
+  });
+  const geometry = {
+    kind: 'path', commands: [
+      { op: 'move', x: 0, y: 0 },
+      { op: 'cubic', c1x: 0, c1y: 5000, c2x: 10000, c2y: 5000, x: 10000, y: 0 },
+    ],
+    points: [{ x: 0, y: 0 }, { x: 0, y: 5000 }, { x: 10000, y: 5000 }, { x: 10000, y: 0 }],
+  };
+  doc._setGeometry(object, geometry, 1, 1);
+  assert.equal(doc._geometryFitsBox(object), true);
+  object.bbox.height = 0.5;
+  assert.equal(doc._geometryFitsBox(object), false, 'a box matching only the control hull is not a curve match');
+});

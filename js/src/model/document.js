@@ -2573,7 +2573,12 @@ export class CdrDocument {
   _geometryFitsBox(object) {
     const matrix = object.transform?.matrix;
     if (!matrix || !object.bbox) return true;
-    const aabb = object.aabbWithMatrix(matrix);
+    // Path control points need not lie on the curve. Use the same sampled
+    // contour as the fallback, rather than rejecting an otherwise correctly
+    // placed path because its control hull extends beyond the stored box.
+    const aabb = object.geometry?.type === 'path'
+      ? curveExtents(object.geometry.commands ?? [], matrix)
+      : object.aabbWithMatrix(matrix);
     if (!aabb) return true;
     const tolerance = Math.max(3, 0.02 * Math.hypot(aabb.x2 - aabb.x1, aabb.y2 - aabb.y1));
     const want = object.bbox;
