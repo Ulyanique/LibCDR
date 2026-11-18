@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Warn when salvaged `clpt`/`vect` content is provisionally placed on a page;
+  parser warnings are also included in `diagnostics()`.
 - Limit ZIP DEFLATE output to its declared size while decoding, and avoid
   allocating the untrusted declared size upfront. This is not a complete
   resource-budget defense against large or malicious documents.

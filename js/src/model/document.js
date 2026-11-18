@@ -789,7 +789,8 @@ export class CdrDocument {
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
-   *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
+   *   unknownChunks: {name: string, path: string, count: number, size: number}[],
+   *   warnings: string[]}}
    *
    * `styles` counts how every `fillId` / `outlineId` reference resolved:
    * `resolved` (a colour or a width came back), `empty` (the record exists and
@@ -806,6 +807,7 @@ export class CdrDocument {
       unsupported: 0,
       guides: 0,
       salvaged: 0,
+      warnings: [...this.warnings],
       types: {},
       kinds: {},
       outsidePage: 0,
@@ -1566,6 +1568,23 @@ export class CdrDocument {
     this.warnings.push(
       `${objects.length} object(s) were found outside the page list and placed on page 1`,
     );
+    // libcdr treats these containers as vector content, rather than ordinary
+    // page objects. Until references and ownership are understood, keep the
+    // existing salvage behavior but make its potentially incorrect placement
+    // explicit instead of presenting it as confirmed page content.
+    const vectorContainers = new Set();
+    for (const node of roots) {
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.isList && (parent.form === 'clpt' || parent.form === 'vect')) {
+          vectorContainers.add(parent.form);
+        }
+      }
+    }
+    if (vectorContainers.size) {
+      this.warnings.push(
+        `Unplaced objects include content from ${[...vectorContainers].sort().join(', ')} vector containers; placement on page 1 is provisional and may be incorrect`,
+      );
+    }
   }
 
   /**

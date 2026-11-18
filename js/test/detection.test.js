@@ -213,6 +213,25 @@ test('detection: a drawable outside every page is salvaged onto page 1', () => {
   );
 });
 
+test('detection: salvaged vector-container content has an explicit placement warning', () => {
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [drawable('grp')], 'clpt'),
+    listNode('LIST', [drawable('obj')], 'vect'),
+  ], 'CDRT'));
+  const root = walkRiff(bytes);
+  const doc = open('re02_rect.cdr');
+  const payloadFor = (chunk) => chunk.kind === 'leaf'
+    ? bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength) : null;
+  /** @type {any} */ (doc)._salvageLeftovers({ root }, { payloadFor, refFor: () => null });
+  const layer = doc.pages[0].layers.find((entry) => entry.name === 'Unplaced objects');
+  assert.equal(layer.objects.length, 2);
+  assert.ok(doc.warnings.some((warning) => /clpt, vect vector containers.*provisional/.test(warning)));
+  const report = doc.diagnostics();
+  assert.ok(report.warnings.some((warning) => /clpt, vect vector containers.*provisional/.test(warning)));
+  report.warnings.length = 0;
+  assert.ok(doc.warnings.length > 0, 'diagnostics returns a copy of the warnings');
+});
+
 test('detection: a file with no page list still opens with its objects', () => {
   const bytes = serializeRiff(
     listNode('RIFF', [listNode('LIST', [drawable('obj')], 'obj')], 'CDRT'),

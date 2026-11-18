@@ -1153,6 +1153,8 @@ export interface DocumentDiagnostics {
   unsupported: number;
   guides: number;
   salvaged: number;
+  /** Snapshot of parser warnings, including provisional placement of recovered content. */
+  warnings: string[];
   types: Record<string, number>;
   kinds: Record<string, number>;
   /** Drawable objects that fall entirely outside their sheet. */
