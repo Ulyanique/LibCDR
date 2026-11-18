@@ -110,9 +110,9 @@ export function kindFromCode(code) {
     case 2:
       return LODA_KIND.ELLIPSE;
     case 3:
-    // 37 (`readPath` upstream) and 38 (spline) carry the same node-list
-    // geometry as 3; naming them paths keeps such objects out of the
-    // "unknown" tally even where their outline needs the generic reader.
+    // 37 is a path and 38 is a spline. All are path-like kinds, but type 38
+    // can take its geometry from ppdt rather than the type 3 node list. The
+    // kind alone does not guarantee that geometry was successfully decoded.
     case 37:
     case 38:
       return LODA_KIND.PATH;
