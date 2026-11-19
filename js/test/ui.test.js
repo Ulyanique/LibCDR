@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { CdrArchive, CdrDocument, ResourceLimitError, parseColorString, writeArchive } from '../src/index.js';
+import { CdrArchive, CdrDocument, ResourceLimitError, leafNode, parseColorString, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -421,6 +421,30 @@ test('ui: drawable master content and its unknown text size are visible as limit
   } finally {
     CdrDocument.open = original;
   }
+});
+
+test('ui: page and master records inserted into a real archive are visible', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */
+  const pages = [];
+  /** @param {any} node */
+  const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  assert.equal(pages.length, 2);
+  pages[0].children.push(leafNode('mast', new Uint8Array([1, 2, 3])));
+  pages[1].children.push(leafNode('test', new Uint8Array([4, 5])));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  drop(window, new File([writeArchive(archive.zip)], 'page-records.cdr', { type: 'application/zip' }));
+  await until(() => /Не разобрано 1 чанк на обычных страницах/.test(byId(document, 'notice').textContent ?? ''), 'page-level unknown chunk warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /Неразобранные чанки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница:.*неразобранных чанков — 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /mast ×1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /test ×1/);
 });
 
 test('ui: unknown master-only content remains visible on an otherwise empty document', async () => {

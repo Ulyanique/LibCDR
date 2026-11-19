@@ -1498,6 +1498,7 @@ export class CdrDocument {
       const isMaster = streamName === 'masterPage.dat' || this._pageChunkIsMaster(pageChunk);
       const page = isMaster ? null : this._pageForStream(streamName);
       const layers = this._lowerLayers(pageChunk, { payloadFor, refFor });
+      const unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
 
       if (isMaster) {
         this.masterPage = new CdrPage({
@@ -1506,12 +1507,13 @@ export class CdrDocument {
           name: 'Master page',
           size: this.pageSizeMm(),
           layers,
+          unknown,
           stream: streamName,
         });
       } else if (page) {
         page.stream = streamName;
         page.layers = layers;
-        page.unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
+        page.unknown = unknown;
       } else {
         this.pages.push(
           new CdrPage({
@@ -1520,6 +1522,7 @@ export class CdrDocument {
             name: `Page ${this.pages.length + 1}`,
             size: this.pageSizeMm(),
             layers,
+            unknown,
             stream: streamName,
           }),
         );

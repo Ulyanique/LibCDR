@@ -431,6 +431,10 @@ async function loadCdr(file) {
     // without pretending they were drawn.
     ui.facts.append(fact('Направляющие', String(guides)));
   }
+  const unknownChunkCount = info.diagnostics?.unknownChunkCount ?? 0;
+  if (unknownChunkCount) {
+    ui.facts.append(fact('Неразобранные чанки', String(unknownChunkCount), 'warn'));
+  }
   const salvaged = info.diagnostics?.salvaged ?? 0;
   if (salvaged > 0) {
     ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
@@ -595,6 +599,9 @@ async function loadCdr(file) {
     notes.push(
       `${info.diagnostics.unsupported} объектов не удалось нарисовать: у них нет ни контура, ни растра, ни текста — они есть в списке, но на странице их не видно.`,
     );
+  }
+  if (unknownChunkCount && info.objects > 0) {
+    notes.push(`Не разобрано ${unknownChunkCount} ${plural(unknownChunkCount, 'чанк', 'чанка', 'чанков')} на обычных страницах. Их имена и пути приведены в диагностике; часть записей может быть служебной.`);
   }
   if (info.bitmaps.length > 0) {
     notes.push(

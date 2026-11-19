@@ -16,13 +16,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CdrArchive,
   CdrDocument,
   CdrObject,
   encodeBbox,
   leafNode,
   listNode,
   serializeRiff,
+  toRiffNode,
   walkRiff,
+  writeArchive,
 } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -231,6 +234,45 @@ test('detection: master uncertainties are reported without merging them into pag
   ]);
   assert.deepEqual(report.unknownChunks, before.unknownChunks);
   assert.equal(report.unsupported, before.unsupported);
+});
+
+test('detection: raw inline master and new pages retain their own unknown records', () => {
+  const flag = (number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [leafNode('flgs', flag(0x10000)), leafNode('mast', new Uint8Array([1, 2, 3]))], 'page'),
+    listNode('LIST', [leafNode('flgs', flag(0)), listNode('LIST', [leafNode('test', new Uint8Array([4, 5]))], 'wrap')], 'page'),
+  ], 'CDRB'));
+  const doc = CdrDocument.open(bytes);
+  assert.equal(doc.archive.layout, 'raw-riff');
+  assert.equal(doc.pages.length, 1);
+  assert.deepEqual(doc.masterPage?.unknown.map((entry) => [entry.name, entry.path, entry.size]), [['mast', 'mast', 3]]);
+  assert.deepEqual(doc.pages[0].unknown.map((entry) => [entry.name, entry.path, entry.size]), [['test', 'wrap/test', 2]]);
+  const report = doc.diagnostics();
+  assert.deepEqual(report.master.unknownChunks.map((entry) => [entry.name, entry.count, entry.size]), [['mast', 1, 3]]);
+  assert.deepEqual(report.unknownChunks.map((entry) => [entry.path, entry.count, entry.size]), [['wrap/test', 1, 2]]);
+});
+
+test('detection: pre-created modern page and master retain inserted page records', () => {
+  const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */
+  const pages = [];
+  /** @param {any} node */
+  const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  assert.equal(pages.length, 2, 'real sample has master and content page');
+  pages[0].children.push(leafNode('mast', new Uint8Array([1, 2, 3])));
+  pages[1].children.push(leafNode('test', new Uint8Array([4, 5])));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  const doc = CdrDocument.open(writeArchive(archive.zip));
+  assert.ok(doc.masterPage?.unknown.some((entry) => entry.name === 'mast' && entry.size === 3));
+  assert.ok(doc.pages[0].unknown.some((entry) => entry.name === 'test' && entry.size === 2));
+  assert.equal(doc.diagnostics().master.unknownChunks.find((entry) => entry.name === 'mast')?.count, 1);
+  assert.equal(doc.diagnostics().unknownChunks.find((entry) => entry.name === 'test')?.count, 1);
 });
 
 test('detection: a drawable outside every page is salvaged onto page 1', () => {

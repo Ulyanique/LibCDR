@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve unparsed records belonging to newly created and master pages, and
+  surface page-level unknown chunks in the viewer.
 - Report drawable master-page content omitted from the default viewer and SVG,
   with separate master text fallbacks, unsupported objects and unknown chunk
   inventories in diagnostics and corpus audit.
@@ -49,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a research-only page-level `loda` argument inventory; page-size candidates
+  are not applied to the model or SVG.
 - Inventory X7 text/style/font record links, bounded parent chains, text-run
   flags, bounded secondary-field bytes and descriptor-to-run usage for research, including conservative candidate
   correlations that are not applied to rendering;

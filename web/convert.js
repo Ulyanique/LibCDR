@@ -56,6 +56,7 @@ export function openDocument(input) {
  *     master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
  *       unknownChunks: {name: string, path: string, count: number, size: number}[],
  *       textFallbacks: {spndStyle: number, documentSize: number, missingSize: number}},
+ *     unknownChunkCount: number,
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
  *   diagnosticsError: string|null,
  *   bitmapError: string|null,
@@ -97,6 +98,7 @@ export function describe(doc) {
         geometryFallbacks: report.geometryFallbacks,
         textFallbacks: report.textFallbacks,
         master: report.master,
+        unknownChunkCount: report.unknownChunks.reduce((sum, entry) => sum + entry.count, 0),
         unknownChunks: report.unknownChunks.slice(0, 8),
       };
     } catch (error) {
