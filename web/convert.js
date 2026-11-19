@@ -53,6 +53,8 @@ export function openDocument(input) {
  *     transparencyEffects: {gradient: number, other: number},
  *     geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
  *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+ *     master: {objects: number, drawable: number, chunks: number,
+ *       textFallbacks: {spndStyle: number, documentSize: number, missingSize: number}},
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
  *   diagnosticsError: string|null,
  *   bitmapError: string|null,
@@ -93,6 +95,7 @@ export function describe(doc) {
         transparencyEffects: report.transparencyEffects,
         geometryFallbacks: report.geometryFallbacks,
         textFallbacks: report.textFallbacks,
+        master: report.master,
         unknownChunks: report.unknownChunks.slice(0, 8),
       };
     } catch (error) {

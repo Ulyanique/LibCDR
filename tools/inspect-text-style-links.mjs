@@ -20,6 +20,12 @@ function reader(bytes) {
     u8() { need(1); const n = view.getUint8(pos); pos += 1; return n; },
     u16() { need(2); const n = view.getUint16(pos, true); pos += 2; return n; },
     skip(n) { need(n); pos += n; },
+    hexPrefix(n, max = 64) {
+      need(n);
+      const prefixHex = Array.from(bytes.subarray(pos, pos + Math.min(n, max)), (b) => b.toString(16).padStart(2, '0')).join('');
+      pos += n;
+      return { byteLength: n, prefixHex, truncated: n > max };
+    },
     get pos() { return pos; },
     get remaining() { return bytes.length - pos; },
   };
@@ -110,9 +116,20 @@ export function inspectTextHeader15(bytes) {
     if (flags & 32) r.skip(4); // y offset
     if (flags & 64) r.skip(52); // fill id + metadata
     if (flags & 128) r.skip(4); // outline id
-    if (flags2 & 8) { const units = r.u32(); r.skip(units * 2); }
-    if (flags2 & 32) { const marker = r.u8(); if (marker) r.skip(51); }
-    runs.push({ characters, flags, flags2, fontId, encoding, styleFlags, sizeRaw });
+    let encodingField = null;
+    let unknownField = null;
+    if (flags2 & 8) {
+      const units = r.u32();
+      encodingField = { units, ...r.hexPrefix(units * 2) };
+    }
+    if (flags2 & 32) {
+      const marker = r.u8();
+      // libcdr interprets the nonzero branch as a 4-byte fill ID and 48
+      // additional bytes. Keep bytes, without asserting their semantics.
+      const tail = marker ? r.hexPrefix(51) : null;
+      unknownField = { marker, tail };
+    }
+    runs.push({ characters, flags, flags2, fontId, encoding, styleFlags, sizeRaw, encodingField, unknownField });
   }
   const characterCount = r.u32();
   if (characterCount > Math.floor(r.remaining / 8)) throw new Error('invalid character count');

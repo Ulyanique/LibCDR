@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report drawable master-page content omitted from the default viewer and SVG,
+  with separate master text fallback counts in diagnostics and corpus audit.
 - Surface unreadable or unrecognised embedded fonts in document diagnostics and
   the viewer; report raster-scan failures instead of treating them as no rasters.
 - Reject ZIP central-directory and ZIP64 records that extend outside their
@@ -47,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Inventory X7 text/style/font record links, bounded parent chains, text-run
-  flags and descriptor-to-run usage for research, including conservative candidate
+  flags, bounded secondary-field bytes and descriptor-to-run usage for research, including conservative candidate
   correlations that are not applied to rendering;
   report text objects with unknown sizes, which SVG displays using a 12 pt fallback.
 - Report provisional text style and document-wide font-size fallbacks per object,

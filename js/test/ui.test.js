@@ -401,6 +401,28 @@ test('ui: an unknown text size is visible with the SVG default', async () => {
   }
 });
 
+test('ui: drawable master content and its unknown text size are visible as limitations', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const object = [...doc.objects()].find((item) => item.text);
+    if (object?.text && doc.masterPage?.layers.length) {
+      doc.masterPage.layers[0].objects.push(object);
+      object.text.fontSizePt = null;
+    }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re07_text_arial12.cdr')], 'master.cdr', { type: 'application/zip' }));
+    await until(() => /обычный просмотр и SVG их не включают/.test(byId(document, 'notice').textContent ?? ''), 'the master content warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Мастер-страница/);
+    assert.match(byId(document, 'notice').textContent ?? '', /Текст на мастер-странице:.*неизвестный размер — 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*неизвестный размер 1/);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
 test('ui: provisional typography is reported for the real req06 X7 sample', async () => {
   drop(window, new File([page('req06_text_sizes/req06_text_sizes_v15.cdr')], 'req06.cdr', { type: 'application/zip' }));
   await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');

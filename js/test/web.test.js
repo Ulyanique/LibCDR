@@ -57,6 +57,24 @@ test('web: describe() exposes geometry fallback diagnostics', () => {
   assert.deepEqual(describe(doc).diagnostics.geometryFallbacks, { shifted: 0, stretched: 1, synthesized: 0 });
 });
 
+test('web: master content is reported separately and excluded from normal page SVG', () => {
+  const doc = open('re07_text_arial12.cdr');
+  const layer = doc.pages.flatMap((page) => page.layers).find((entry) => entry.objects.some((object) => object.text));
+  assert.ok(layer);
+  assert.ok(doc.masterPage?.layers.length);
+  const index = layer.objects.findIndex((object) => object.text);
+  const object = layer.objects.splice(index, 1)[0];
+  assert.ok(object.text);
+  object.text.fontSizePt = null;
+  doc.masterPage.layers[0].objects.push(object);
+  const master = describe(doc).diagnostics.master;
+  assert.equal(master.drawable, 1);
+  assert.equal(master.textFallbacks.missingSize, 1);
+  assert.equal(describe(doc).diagnostics.textFallbacks.missingSize, 0);
+  assert.ok(!pageSvg(doc, 1).includes(object.text.content));
+  assert.ok(doc.toSVG({ pageIndex: 1, includeMasterPage: true }).includes(object.text.content));
+});
+
 test('web: describe() summarises a document for the UI', () => {
   const doc = open('re02_rect.cdr');
   const info = describe(doc);

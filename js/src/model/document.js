@@ -819,14 +819,15 @@ export class CdrDocument {
    * which is the shopping list for the next decoder.
    *
    * Guides (`kind: 'guide'`, chunk type 22) and the master page are reported
-   * separately: they are drawing furniture Corel never prints, and counting
-   * them as "unsupported" would make every file look broken.
+   * separately. A master page can contain both drawing furniture and drawable
+   * content; whether that content belongs on a particular page is not inferred.
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
    *   kinds: Record<string, number>, guides: number, outsidePage: number,
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
-   *   master: {objects: number, drawable: number, chunks: number},
+   *   master: {objects: number, drawable: number, chunks: number,
+   *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
@@ -856,7 +857,8 @@ export class CdrDocument {
       kinds: {},
       outsidePage: 0,
       contentBox: null,
-      master: { objects: 0, drawable: 0, chunks: 0 },
+      master: { objects: 0, drawable: 0, chunks: 0,
+        textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
@@ -964,6 +966,9 @@ export class CdrDocument {
       const visitMaster = (object) => {
         report.master.objects += 1;
         if (object.geometry || object.bitmap || object.text) report.master.drawable += 1;
+        if (object.text?.inferredSpndStyle) report.master.textFallbacks.spndStyle += 1;
+        if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
+        if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
         report.master.chunks += (object.unknown ?? []).length;
         for (const child of object.children ?? []) visitMaster(child);
       };

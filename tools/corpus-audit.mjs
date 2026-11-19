@@ -29,7 +29,9 @@ if (!files.length) throw new Error(`No .cdr files found in ${root}`);
 const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 0, drawable: 0,
   unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
   transparencyGradient: 0, transparencyOther: 0, geometryShifted: 0, geometryStretched: 0,
-  geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0, styleUnresolved: 0, styleUnsupported: 0,
+  geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0,
+  masterDrawable: 0, masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0,
+  styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0 };
 const chunks = new Map();
 const reports = [];
@@ -42,7 +44,7 @@ for (const path of files) {
     const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
-      geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks,
+      geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, master: d.master,
       styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
     reports.push(report);
     summary.opened++;
@@ -57,6 +59,10 @@ for (const path of files) {
     summary.textSpndStyle += d.textFallbacks.spndStyle;
     summary.textDocumentSize += d.textFallbacks.documentSize;
     summary.textMissingSize += d.textFallbacks.missingSize;
+    summary.masterDrawable += d.master.drawable;
+    summary.masterTextSpndStyle += d.master.textFallbacks.spndStyle;
+    summary.masterTextDocumentSize += d.master.textFallbacks.documentSize;
+    summary.masterTextMissingSize += d.master.textFallbacks.missingSize;
     for (const style of Object.values(d.styles)) {
       summary.styleUnresolved += style.unresolved;
       summary.styleUnsupported += style.unsupported;

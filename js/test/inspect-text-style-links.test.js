@@ -185,6 +185,7 @@ test('text style inventory: record bounds and unsupported versions are explicit'
   const story = doc.rootRiff.bytes.subarray(txsm.dataOffset, txsm.dataOffset + txsm.dataLength);
   const artistic = doc.rootRiff.bytes.slice(stories[1].dataOffset, stories[1].dataOffset + stories[1].dataLength);
   const artisticHeader = inspectTextHeader15(artistic);
+  assert.deepEqual(artisticHeader.runs[0].encodingField, { units: 3, byteLength: 6, prefixHex: '520055005300', truncated: false });
   new DataView(artistic.buffer).setUint32(0, 0xffffffff, true);
   assert.deepEqual(inspectTextHeader15(artistic), artisticHeader, 'the alternate frame flag preserves the header layout');
 
@@ -195,6 +196,36 @@ test('text style inventory: record bounds and unsupported versions are explicit'
   sizeOverride[125] |= 4;
   new DataView(sizeOverride.buffer).setUint32(127, 84667, true);
   assert.equal(inspectTextHeader15(sizeOverride).runs[0].sizeRaw, 84667);
+
+  // Secondary 0x20 has either a single zero byte or a 52-byte record.
+  const unknownZero = new Uint8Array(artistic.length - 9);
+  unknownZero.set(artistic.subarray(0, 127));
+  unknownZero[126] = 32;
+  unknownZero.set(artistic.subarray(137), 128);
+  assert.deepEqual(inspectTextHeader15(unknownZero).runs[0].unknownField, { marker: 0, tail: null });
+  const unknownNonzero = new Uint8Array(artistic.length + 42);
+  unknownNonzero.set(artistic.subarray(0, 127));
+  unknownNonzero[126] = 32;
+  unknownNonzero[127] = 1;
+  unknownNonzero[128] = 0xab;
+  unknownNonzero.set(artistic.subarray(137), 179);
+  const unknown = inspectTextHeader15(unknownNonzero).runs[0].unknownField;
+  assert.equal(unknown.marker, 1);
+  assert.equal(unknown.tail.byteLength, 51);
+  assert.equal(unknown.tail.prefixHex, 'ab' + '00'.repeat(50));
+  assert.equal(unknown.tail.truncated, false);
+  assert.throws(() => inspectTextHeader15(unknownNonzero.subarray(0, 160)), /truncated/);
+
+  const longEncoding = new Uint8Array(artistic.length + 60);
+  longEncoding.set(artistic.subarray(0, 131));
+  new DataView(longEncoding.buffer).setUint32(127, 33, true);
+  longEncoding.fill(0x41, 131, 197);
+  longEncoding.set(artistic.subarray(137), 197);
+  const longField = inspectTextHeader15(longEncoding).runs[0].encodingField;
+  assert.deepEqual(longField, { units: 33, byteLength: 66, prefixHex: '41'.repeat(64), truncated: true });
+  const badLength = artistic.slice();
+  new DataView(badLength.buffer).setUint32(127, 0xffffffff, true);
+  assert.throws(() => inspectTextHeader15(badLength), /truncated|invalid/);
 
   // A second run and character index must be observed, not collapsed to one.
   const multipleRuns = new Uint8Array(artistic.length + 14);

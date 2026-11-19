@@ -18,6 +18,8 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.summary.objects, 1);
   assert.equal(report.files[0].file, 're02_rect.cdr');
   assert.equal(report.files[0].zipIntegrity, 'not-checked');
+  assert.equal(report.summary.masterDrawable, report.files[0].master.drawable);
+  assert.equal(report.summary.masterTextMissingSize, report.files[0].master.textFallbacks.missingSize);
 });
 
 test('corpus audit: reports provisional text styles in req06 v15', () => {

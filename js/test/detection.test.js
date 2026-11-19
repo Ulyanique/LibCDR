@@ -191,6 +191,21 @@ test('detection: the diagnostics account for every object', () => {
   assert.equal(report.unknownChunks.length, 0, 'and every chunk is accounted for');
 });
 
+test('detection: master text fallbacks are reported separately, including group children', () => {
+  const doc = open('re07_text_arial12.cdr');
+  const source = [...doc.objects()].find((object) => object.text);
+  assert.ok(source?.text);
+  assert.ok(doc.masterPage?.layers.length);
+  const missing = { ...source, text: { ...source.text, fontSizePt: null, inferredSpndStyle: true }, children: [] };
+  const general = { ...source, text: { ...source.text, documentSizeFallback: true }, children: [] };
+  const group = { kind: 'group', children: [missing, general] };
+  /** @type {any} */ (doc.masterPage.layers[0].objects).push(group);
+  const report = doc.diagnostics();
+  assert.deepEqual(report.master.textFallbacks, { spndStyle: 1, documentSize: 1, missingSize: 1 });
+  assert.deepEqual(report.textFallbacks, { spndStyle: 0, documentSize: 0, missingSize: 0 });
+  assert.ok(report.master.drawable >= 2);
+});
+
 test('detection: a drawable outside every page is salvaged onto page 1', () => {
   // A writer that keeps the drawing beside the page list, not inside it.
   const bytes = serializeRiff(

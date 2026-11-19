@@ -138,7 +138,13 @@ objects all carry direct references, and the style ids are still accounted
 for by `styles.style`. Guides are counted on their
 own line (`guides`): Corel keeps them as hairline objects of chunk type 22 on a
 `Guides` layer, they never print, and they must not inflate `unsupported`.
-Master-page objects are counted separately for the same reason:
+Master-page objects are counted separately. They can contain drawable content,
+not only guides; the normal SVG export and browser preview omit them. The
+viewer warns when drawable master content is present. `report.master.textFallbacks`
+separately counts provisional or unknown text sizes there; `report.textFallbacks`
+continues to count content pages only. `includeMasterPage: true` opts into SVG
+output but does not establish which pages master objects belong on, or ensure
+that they fall inside the SVG frame.
 
 ```js
 const report = doc.diagnostics();
