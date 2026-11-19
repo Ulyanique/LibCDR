@@ -1210,7 +1210,8 @@ export interface DocumentDiagnostics {
   /** Union box (mm) of everything drawable in the document, or `null`. */
   contentBox: { x: number; y: number; width: number; height: number } | null;
   /** Master-page content is excluded from ordinary SVG output unless includeMasterPage is set. */
-  master: { objects: number; drawable: number; chunks: number;
+  master: { objects: number; drawable: number; unsupported: number; guides: number; chunks: number;
+    unknownChunks: { name: string; path: string; count: number; size: number }[];
     textFallbacks: { spndStyle: number; documentSize: number; missingSize: number } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };

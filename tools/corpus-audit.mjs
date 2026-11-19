@@ -30,10 +30,12 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
   transparencyGradient: 0, transparencyOther: 0, geometryShifted: 0, geometryStretched: 0,
   geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0,
-  masterDrawable: 0, masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0,
+  masterDrawable: 0, masterUnsupported: 0, masterGuides: 0, masterUnknownChunks: 0,
+  masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0,
   styleUnresolved: 0, styleUnsupported: 0,
-  filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0 };
+  filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
+const masterChunks = new Map();
 const reports = [];
 for (const path of files) {
   const name = relative(root, path) || path.split(/[\\/]/).pop();
@@ -60,6 +62,11 @@ for (const path of files) {
     summary.textDocumentSize += d.textFallbacks.documentSize;
     summary.textMissingSize += d.textFallbacks.missingSize;
     summary.masterDrawable += d.master.drawable;
+    summary.masterUnsupported += d.master.unsupported;
+    summary.masterGuides += d.master.guides;
+    summary.masterUnknownChunks += d.master.chunks;
+    if (d.master.chunks) summary.filesWithMasterUnknownChunks++;
+    for (const chunk of d.master.unknownChunks) masterChunks.set(chunk.name, (masterChunks.get(chunk.name) ?? 0) + chunk.count);
     summary.masterTextSpndStyle += d.master.textFallbacks.spndStyle;
     summary.masterTextDocumentSize += d.master.textFallbacks.documentSize;
     summary.masterTextMissingSize += d.master.textFallbacks.missingSize;
@@ -76,6 +83,7 @@ for (const path of files) {
     reports.push({ file: name, error: error instanceof Error ? error.message : String(error) });
   }
 }
-console.log(JSON.stringify({ summary, unknownChunks: [...chunks].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  .map(([name, count]) => ({ name, count })), files: reports }, null, 2));
+const histogram = (entries) => [...entries].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  .map(([name, count]) => ({ name, count }));
+console.log(JSON.stringify({ summary, unknownChunks: histogram(chunks), masterUnknownChunks: histogram(masterChunks), files: reports }, null, 2));
 if (summary.errors) process.exitCode = 1;

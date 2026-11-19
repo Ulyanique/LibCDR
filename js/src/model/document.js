@@ -826,7 +826,8 @@ export class CdrDocument {
    *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
    *   kinds: Record<string, number>, guides: number, outsidePage: number,
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
-   *   master: {objects: number, drawable: number, chunks: number,
+   *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
+   *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
@@ -857,7 +858,8 @@ export class CdrDocument {
       kinds: {},
       outsidePage: 0,
       contentBox: null,
-      master: { objects: 0, drawable: 0, chunks: 0,
+      master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
+        unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
@@ -879,17 +881,22 @@ export class CdrDocument {
     report.warnings = [...this.warnings];
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
     const chunks = new Map();
-    /** @param {any[]} unknown */
-    const noteChunks = (unknown) => {
+    /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
+    const masterChunks = new Map();
+    /**
+     * @param {any[]} unknown
+     * @param {Map<string, {name: string, path: string, count: number, size: number}>} [target]
+     */
+    const noteChunks = (unknown, target = chunks) => {
       for (const entry of unknown ?? []) {
         if (!entry?.name) continue;
         const key = `${entry.path}|${entry.name}`;
-        const seen = chunks.get(key);
+        const seen = target.get(key);
         if (seen) {
           seen.count += 1;
           seen.size += entry.size ?? 0;
         } else {
-          chunks.set(key, {
+          target.set(key, {
             name: entry.name,
             path: entry.path ?? entry.name,
             count: 1,
@@ -959,24 +966,31 @@ export class CdrDocument {
       noteChunks(page.unknown);
     }
     if (this.masterPage) {
-      // The master page's chunks are counted, not listed: its guides are not
-      // drawing content, and naming them as "not understood" on a blank file
-      // would point the next decoder at paper furniture.
+      // Keep master uncertainties separate: some records may be guides or
+      // page furniture, but others may be real content we do not understand.
+      /** @param {any[]} unknown */
+      const noteMasterChunks = (unknown) => {
+        report.master.chunks += (unknown ?? []).length;
+        noteChunks(unknown, masterChunks);
+      };
       /** @param {any} object */
       const visitMaster = (object) => {
         report.master.objects += 1;
-        if (object.geometry || object.bitmap || object.text) report.master.drawable += 1;
+        const hasShape = Boolean(object.geometry || object.bitmap || object.text);
+        if (object.kind === 'guide') report.master.guides += 1;
+        else if (hasShape) report.master.drawable += 1;
+        else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.master.unsupported += 1;
         if (object.text?.inferredSpndStyle) report.master.textFallbacks.spndStyle += 1;
         if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
         if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
-        report.master.chunks += (object.unknown ?? []).length;
+        noteMasterChunks(object.unknown);
         for (const child of object.children ?? []) visitMaster(child);
       };
       for (const layer of this.masterPage.layers) {
-        report.master.chunks += (layer.unknown ?? []).length;
+        noteMasterChunks(layer.unknown);
         for (const object of layer.objects) visitMaster(object);
       }
-      report.master.chunks += (this.masterPage.unknown ?? []).length;
+      noteMasterChunks(this.masterPage.unknown);
     }
     // Drawable objects that fall outside their sheet entirely (the whole
     // drawing can live on the pasteboard in modern files): decoded and
@@ -1007,6 +1021,9 @@ export class CdrDocument {
     }
     report.contentBox = this.contentBox();
     report.unknownChunks = [...chunks.values()].sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+    );
+    report.master.unknownChunks = [...masterChunks.values()].sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name),
     );
     return report;

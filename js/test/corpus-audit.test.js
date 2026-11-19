@@ -19,6 +19,12 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.files[0].file, 're02_rect.cdr');
   assert.equal(report.files[0].zipIntegrity, 'not-checked');
   assert.equal(report.summary.masterDrawable, report.files[0].master.drawable);
+  assert.equal(report.summary.masterUnsupported, report.files[0].master.unsupported);
+  assert.equal(report.summary.masterGuides, report.files[0].master.guides);
+  assert.ok(report.summary.masterGuides > 0, 'real master guides remain separate');
+  assert.equal(report.summary.masterUnknownChunks, report.files[0].master.chunks);
+  assert.deepEqual(report.masterUnknownChunks, []);
+  assert.equal(report.summary.filesWithMasterUnknownChunks, 0);
   assert.equal(report.summary.masterTextMissingSize, report.files[0].master.textFallbacks.missingSize);
 });
 

@@ -423,6 +423,27 @@ test('ui: drawable master content and its unknown text size are visible as limit
   }
 });
 
+test('ui: unknown master-only content remains visible on an otherwise empty document', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    if (doc.masterPage?.layers.length) {
+      /** @type {any} */ (doc.masterPage.layers[0].objects).push({ kind: 'unknown', children: [],
+        unknown: [{ name: 'myst', path: 'master/obj/myst', size: 4 }] });
+    }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re01_empty.cdr')], 'unknown-master.cdr', { type: 'application/zip' }));
+    await until(() => /Мастер-страница: 1 объект/.test(byId(document, 'notice').textContent ?? ''), 'the master uncertainty warning');
+    assert.match(byId(document, 'notice').textContent ?? '', /На обычных страницах не найдено/);
+    assert.match(byId(document, 'facts').textContent ?? '', /без геометрии 1.*неразобранные чанки 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /myst ×1 \(master\/obj\/myst\)/);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
 test('ui: provisional typography is reported for the real req06 X7 sample', async () => {
   drop(window, new File([page('req06_text_sizes/req06_text_sizes_v15.cdr')], 'req06.cdr', { type: 'application/zip' }));
   await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');

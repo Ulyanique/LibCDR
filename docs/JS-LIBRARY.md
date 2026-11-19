@@ -142,7 +142,13 @@ Master-page objects are counted separately. They can contain drawable content,
 not only guides; the normal SVG export and browser preview omit them. The
 viewer warns when drawable master content is present. `report.master.textFallbacks`
 separately counts provisional or unknown text sizes there; `report.textFallbacks`
-continues to count content pages only. `includeMasterPage: true` opts into SVG
+continues to count content pages only. `report.master.unsupported` counts master
+objects lacking geometry, bitmap or text (excluding guides and nonempty groups),
+while `master.guides` counts guides and `master.unknownChunks` inventories named
+unparsed records by path and byte size. `master.chunks` also includes unnamed
+entries, so it can exceed the named histogram. These records might be furniture,
+not necessarily lost artwork; the counts cover only the graph the parser found.
+`includeMasterPage: true` opts into SVG
 output but does not establish which pages master objects belong on, or ensure
 that they fall inside the SVG frame.
 

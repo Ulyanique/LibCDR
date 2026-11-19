@@ -206,6 +206,33 @@ test('detection: master text fallbacks are reported separately, including group 
   assert.ok(report.master.drawable >= 2);
 });
 
+test('detection: master uncertainties are reported without merging them into page diagnostics', () => {
+  const doc = open('re01_empty.cdr');
+  assert.ok(doc.masterPage?.layers.length);
+  const before = doc.diagnostics();
+  const master = doc.masterPage;
+  const layer = master.layers[0];
+  const chunk = { name: 'myst', path: 'master/myst', size: 4 };
+  /** @type {any} */ (master).unknown.push(chunk, { size: 3 });
+  /** @type {any} */ (layer).unknown.push(chunk);
+  /** @type {any} */ (layer.objects).push({ kind: 'group', children: [
+    { kind: 'unknown', children: [], unknown: [{ name: 'othr', path: 'master/obj/othr', size: 7 }] },
+    { kind: 'group', children: [], unknown: [] },
+    { kind: 'guide', geometry: {}, children: [], unknown: [] },
+  ], unknown: [] });
+  const report = doc.diagnostics();
+  assert.equal(report.master.unsupported, 2, 'unknown object and empty group are counted, not the enclosing group or guide');
+  assert.equal(report.master.guides, before.master.guides + 1);
+  assert.equal(report.master.drawable, before.master.drawable, 'guides are not rendered even if they carry geometry');
+  assert.equal(report.master.chunks, 4, 'the unnamed entry is still counted');
+  assert.deepEqual(report.master.unknownChunks, [
+    { name: 'myst', path: 'master/myst', size: 8, count: 2 },
+    { name: 'othr', path: 'master/obj/othr', size: 7, count: 1 },
+  ]);
+  assert.deepEqual(report.unknownChunks, before.unknownChunks);
+  assert.equal(report.unsupported, before.unsupported);
+});
+
 test('detection: a drawable outside every page is salvaged onto page 1', () => {
   // A writer that keeps the drawing beside the page list, not inside it.
   const bytes = serializeRiff(

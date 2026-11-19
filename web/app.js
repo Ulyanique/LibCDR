@@ -452,8 +452,9 @@ async function loadCdr(file) {
       `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize} · неизвестный размер ${textFallbacks.missingSize}`, 'warn'));
   }
   const master = info.diagnostics?.master;
-  if (master?.drawable) {
-    ui.facts.append(fact('Мастер-страница', `${master.drawable} объектов с содержимым`, 'warn'));
+  if (master && (master.drawable || master.unsupported || master.chunks)) {
+    ui.facts.append(fact('Мастер-страница',
+      `содержимое ${master.drawable} · без геометрии ${master.unsupported} · неразобранные чанки ${master.chunks}`, 'warn'));
   }
   const spotColors = info.diagnostics?.spotColors;
   if (spotColors?.objects) {
@@ -585,7 +586,7 @@ async function loadCdr(file) {
     const chunks = (info.diagnostics?.unknownChunks ?? []).map(
       (entry) => `${entry.name} ×${entry.count}`,
     );
-    const parts = ['В документе не найдено ни одного объекта: страница пустая'];
+    const parts = ['На обычных страницах не найдено ни одного объекта: страница пустая'];
     if (layers > 0) parts.push(`${layers} ${plural(layers, 'слой', 'слоя', 'слоёв')} без содержимого`);
     if (chunks.length > 0) parts.push(`неразобранные чанки: ${chunks.join(', ')}`);
     notes.push(`${parts.join(' · ')}.`);
@@ -609,6 +610,9 @@ async function loadCdr(file) {
     notes.push(`На мастер-странице есть ${master.drawable} объектов с содержимым; обычный просмотр и SVG их не включают. Их принадлежность страницам не определена.` +
       (text.spndStyle || text.documentSize || text.missingSize
         ? ` Текст на мастер-странице: стиль по spnd — ${text.spndStyle}, общий размер — ${text.documentSize}, неизвестный размер — ${text.missingSize}.` : ''));
+  }
+  if (master && (master.unsupported || master.chunks)) {
+    notes.push(`Мастер-страница: ${master.unsupported} ${plural(master.unsupported, 'объект', 'объекта', 'объектов')} без контура, растра или текста; неразобранных чанков — ${master.chunks}. Некоторые записи могут быть служебными; их назначение не установлено.`);
   }
   if (unrenderedTransparency > 0) {
     notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
@@ -652,7 +656,8 @@ function diagnosticsBlock(doc) {
   } catch {
     return null;
   }
-  if (report.objects === 0 && report.unknownChunks.length === 0) return null;
+  if (report.objects === 0 && report.unknownChunks.length === 0 &&
+      report.master.drawable === 0 && report.master.unsupported === 0 && report.master.chunks === 0) return null;
   const details = document.createElement('details');
   details.className = 'tree';
   details.id = 'diagnostics';
@@ -691,9 +696,13 @@ function diagnosticsBlock(doc) {
   if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize || report.textFallbacks.missingSize) {
     row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize} · неизвестный размер ${report.textFallbacks.missingSize}`);
   }
-  if (report.master.drawable) {
+  if (report.master.drawable || report.master.unsupported || report.master.chunks) {
     const text = report.master.textFallbacks;
-    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize}`);
+    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize}`);
+    if (report.master.unknownChunks.length) {
+      row('Мастер-страница: не разобрано', report.master.unknownChunks.slice(0, 10)
+        .map((entry) => `${entry.name} ×${entry.count} (${entry.path})`).join(', '));
+    }
   }
   if (report.unknownChunks.length > 0) {
     const top = report.unknownChunks

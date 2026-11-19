@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Report drawable master-page content omitted from the default viewer and SVG,
-  with separate master text fallback counts in diagnostics and corpus audit.
+  with separate master text fallbacks, unsupported objects and unknown chunk
+  inventories in diagnostics and corpus audit.
 - Surface unreadable or unrecognised embedded fonts in document diagnostics and
   the viewer; report raster-scan failures instead of treating them as no rasters.
 - Reject ZIP central-directory and ZIP64 records that extend outside their
