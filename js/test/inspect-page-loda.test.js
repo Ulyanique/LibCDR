@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrArchive, CdrDocument, leafNode, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
-import { inspectPageLoda, inspectDocumentPages } from '../../tools/inspect-page-loda.mjs';
+import { inspectPageLoda, inspectDocumentPages, inspectPreviewDimensions } from '../../tools/inspect-page-loda.mjs';
 
 const sample = fileURLToPath(new URL('../../samples/re02_rect.cdr', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-page-loda.mjs', import.meta.url));
@@ -66,9 +66,27 @@ test('page loda inventory: malformed or ambiguous arguments remain unresolved', 
   assert.equal(reason(b), 'invalid-argument-table');
 });
 
-test('page loda inventory: CLI opens real file with CRC verification', () => {
-  const report = JSON.parse(execFileSync(process.execPath, [script, sample], { encoding: 'utf8' }));
+test('page loda inventory: optional thumbnail dimensions are evidence, not inferred page sizes', () => {
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(sample)), { verifyZipCrc: true });
+  const plain = inspectDocumentPages(doc);
+  assert.ok(!('preview' in plain.pages.find((page) => page.spread === 'page')));
+  const withPreview = inspectDocumentPages(doc, { previewDimensions: true });
+  const page = withPreview.pages.find((entry) => entry.spread === 'page');
+  assert.ok(page && 'preview' in page && page.preview?.status === 'available');
+  assert.ok('widthPx' in page.preview && page.preview.widthPx > 0 && page.preview.heightPx > 0);
+  assert.equal(page.preview.scope, 'page-thumbnail');
+  assert.deepEqual(page.modelSizeMm, { width: 210, height: 297 });
+  assert.equal(inspectPreviewDimensions(doc, 999).status, 'missing-or-unreadable');
+  const broken = /** @type {any} */ ({ archive: { outerRiff: null, zip: {
+    entry: () => ({ uncompressedSize: 3, compressedSize: 3, method: 0, data: () => new Uint8Array([1, 2, 3]) }),
+  } } });
+  const brokenResult = inspectPreviewDimensions(broken, 1);
+  assert.equal(brokenResult.status, 'error');
+  assert.ok('message' in brokenResult && /truncated|signature/i.test(brokenResult.message));
+  assert.ok(!('preview' in withPreview.pages.find((entry) => entry.spread === 'master')));
+  const report = JSON.parse(execFileSync(process.execPath, [script, sample, '--previews'], { encoding: 'utf8' }));
   assert.equal(report.coreVersion, 2600);
-  assert.ok(report.pages.length >= 1);
+  assert.deepEqual(report.pages.find((entry) => entry.spread === 'page').preview, page.preview);
   assert.ok(report.limitations.some((text) => /not applied/.test(text)));
+  assert.ok(report.limitations.some((text) => /cannot establish physical page size/.test(text)));
 });
