@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { CdrArchive, CdrDocument, ResourceLimitError, leafNode, parseColorString, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
+import { CdrArchive, CdrDocument, ResourceLimitError, leafNode, listNode, parseColorString, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -445,6 +445,30 @@ test('ui: page and master records inserted into a real archive are visible', asy
   assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница:.*неразобранных чанков — 1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /mast ×1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /test ×1/);
+});
+
+test('ui: a provisional page-size conflict is visible without changing the page frame', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */ const pages = [];
+  /** @param {any} node */ const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  const bytes = new Uint8Array(60);
+  const view = new DataView(bytes.buffer);
+  [60, 2, 20, 32, 0, 40, 56, 60, 0x2ee0, 0x4aba, 1500000, 3000000, 0, 0, 1]
+    .forEach((v, i) => view.setUint32(i * 4, v, true));
+  pages[1].children.push(listNode('LIST', [leafNode('loda', bytes)], 'lgob'));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  drop(window, new File([writeArchive(archive.zip)], 'size-conflict.cdr', { type: 'application/zip' }));
+  await until(() => /Возможное расхождение размеров страниц/.test(byId(document, 'notice').textContent ?? ''), 'the provisional page size warning');
+  assert.match(byId(document, 'notice').textContent ?? '', /стр\. 1: модель 210 × 297 мм, кандидат 150 × 300 мм/);
+  assert.match(byId(document, 'notice').textContent ?? '', /не применены/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Размеры страниц: возможные расхождения\s*1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /210 × 297 → 150 × 300 мм/);
 });
 
 test('ui: unknown master-only content remains visible on an otherwise empty document', async () => {

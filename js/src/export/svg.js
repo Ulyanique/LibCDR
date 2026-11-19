@@ -79,7 +79,10 @@ export function documentToSvg(doc, options = {}) {
     inkTargets: inkTargetsFor(doc.metadata?.colorProfile?.cmyk),
     ...options,
   };
-  const { width, height } = doc.pageSizeMm();
+  // A single-page export must use that page's model size, not the document's
+  // first-page/metadata size. A multi-page composite retains the shared frame.
+  const selectedPage = opts.pageIndex ? doc.pages.find((page) => page.index === opts.pageIndex) : null;
+  const { width, height } = selectedPage?.size ?? doc.pageSizeMm();
   const body = [];
   /** @type {string[]} gradient definitions, gathered while rendering */
   const defs = [];

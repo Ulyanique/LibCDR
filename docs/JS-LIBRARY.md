@@ -148,6 +148,12 @@ while `master.guides` counts guides and `master.unknownChunks` inventories named
 unparsed records by path and byte size. `master.chunks` also includes unnamed
 entries, so it can exceed the named histogram. These records might be furniture,
 not necessarily lost artwork; the counts cover only the graph the parser found.
+`report.pageSizeCandidates` also records provisional page-level `lgob/loda`
+size candidates that disagree with the current model by more than 0.01 mm.
+These candidates are not applied and their interpretation is not confirmed;
+raw RIFF documents can deliberately use a frame around drawing content. The
+original `loda` remains in `unknownChunks`, including malformed or uninspected
+records. The viewer and corpus audit surface conflicts separately.
 `includeMasterPage: true` opts into SVG
 output but does not establish which pages master objects belong on, or ensure
 that they fall inside the SVG frame.
@@ -266,6 +272,10 @@ doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
            bitmaps: true, maxBitmapPx: 512 });
 documentToJson(doc);        // JSON string (pass { pretty: true } for an object)
 ```
+
+An SVG for an explicitly selected page uses that page's current model size.
+Without `pageIndex`, the composite still uses one shared document frame. Neither
+mode applies unconfirmed page-size candidates from diagnostics.
 
 The JSON export summarizes geometry rather than including full path commands.
 It retains per-object `fittedOrigin` (local CDR units, 10,000 per mm),

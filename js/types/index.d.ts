@@ -1227,6 +1227,10 @@ export interface DocumentDiagnostics {
   geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
   /** Content-page text objects with inferred/default sizes; missingSize renders as 12 pt in SVG. */
   textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
+  /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
+  pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
+    conflicts: { page: number; modelMm: { width: number; height: number };
+      candidateMm: { width: number; height: number }; stream: string | null; offset: number; rawRiff: boolean }[] };
   embeddedFonts: { families: number; embeddings: number };
 }
 

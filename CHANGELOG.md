@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Flag provisional page-size conflicts in diagnostics, viewer and corpus audit
+  without applying unconfirmed candidates; single-page SVG export now uses the
+  selected page's current model size instead of the document default.
 - Preserve unparsed records belonging to newly created and master pages, and
   surface page-level unknown chunks in the viewer.
 - Report drawable master-page content omitted from the default viewer and SVG,

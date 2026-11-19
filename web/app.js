@@ -435,6 +435,10 @@ async function loadCdr(file) {
   if (unknownChunkCount) {
     ui.facts.append(fact('Неразобранные чанки', String(unknownChunkCount), 'warn'));
   }
+  const pageSizeConflicts = info.diagnostics?.pageSizeCandidates.conflicts ?? [];
+  if (pageSizeConflicts.length) {
+    ui.facts.append(fact('Размеры страниц: возможные расхождения', String(pageSizeConflicts.length), 'warn'));
+  }
   const salvaged = info.diagnostics?.salvaged ?? 0;
   if (salvaged > 0) {
     ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
@@ -603,6 +607,11 @@ async function loadCdr(file) {
   if (unknownChunkCount && info.objects > 0) {
     notes.push(`Не разобрано ${unknownChunkCount} ${plural(unknownChunkCount, 'чанк', 'чанка', 'чанков')} на обычных страницах. Их имена и пути приведены в диагностике; часть записей может быть служебной.`);
   }
+  if (pageSizeConflicts.length) {
+    const examples = pageSizeConflicts.slice(0, 3).map((entry) =>
+      `стр. ${entry.page}: модель ${round(entry.modelMm.width)} × ${round(entry.modelMm.height)} мм, кандидат ${round(entry.candidateMm.width)} × ${round(entry.candidateMm.height)} мм`).join('; ');
+    notes.push(`Возможное расхождение размеров страниц (${pageSizeConflicts.length}): ${examples}${pageSizeConflicts.length > 3 ? '; остальные — в диагностике' : ''}. Размеры-кандидаты не применены; для raw RIFF рамка может намеренно строиться по рисунку.`);
+  }
   if (info.bitmaps.length > 0) {
     notes.push(
       'Растры попадают в SVG как встроенные PNG (до 512 px по длинной стороне); ' +
@@ -702,6 +711,10 @@ function diagnosticsBlock(doc) {
   }
   if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize || report.textFallbacks.missingSize) {
     row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize} · неизвестный размер ${report.textFallbacks.missingSize}`);
+  }
+  if (report.pageSizeCandidates.conflicts.length) {
+    row('Размеры страниц: кандидаты (не применены)', report.pageSizeCandidates.conflicts.slice(0, 10).map((entry) =>
+      `стр. ${entry.page}: ${round(entry.modelMm.width)} × ${round(entry.modelMm.height)} → ${round(entry.candidateMm.width)} × ${round(entry.candidateMm.height)} мм${entry.rawRiff ? ' (raw RIFF)' : ''}`).join('; '));
   }
   if (report.master.drawable || report.master.unsupported || report.master.chunks) {
     const text = report.master.textFallbacks;

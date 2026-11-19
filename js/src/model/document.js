@@ -36,6 +36,7 @@ import {
   rectSizeMm,
 } from '../payload/loda.js';
 import { decodeStlt, decodeStltTextStyles, decodeObjectStyleTable } from '../payload/stlt.js';
+import { inspectPageLoda } from '../payload/page-loda.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeSpline } from '../payload/spline.js';
@@ -809,6 +810,50 @@ export class CdrDocument {
   }
 
   /**
+   * Compare provisional page-level size arguments to current model sizes.
+   * Records remain unknown and never alter page sizes or rendering. A raw-RIFF
+   * page may deliberately use a frame around artwork instead of a paper size.
+   * @private
+   */
+  _pageSizeCandidates() {
+    /** @type {{page: number, modelMm: {width: number, height: number}, candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]} */
+    const conflicts = [];
+    const result = { inspected: 0, candidates: 0, unresolved: 0, conflicts };
+    if (!this.rootRiff || (this.version?.coreVersion ?? 0) < 600) return result;
+    for (const page of this.pages) {
+      for (const entry of /** @type {any[]} */ (page.unknown)) {
+        // Only the observed page descriptor; do not assume other nested loda
+        // records have page-level semantics.
+        if (entry?.name !== 'loda' || entry.path !== 'lgob/loda') continue;
+        result.inspected++;
+        let bytes;
+        try {
+          bytes = entry.stream ? this.archive.streamByPath(entry.stream) : this.rootRiff.bytes;
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          result.unresolved++;
+          continue;
+        }
+        if (!bytes || !Number.isSafeInteger(entry.offset) || !Number.isSafeInteger(entry.size) ||
+            entry.offset < 0 || entry.size < 0 || entry.offset > bytes.length || entry.size > bytes.length - entry.offset) {
+          result.unresolved++;
+          continue;
+        }
+        const parsed = inspectPageLoda(bytes.subarray(entry.offset, entry.offset + entry.size));
+        if (parsed.status === 'unresolved') { result.unresolved++; continue; }
+        if (parsed.status !== 'candidate') continue;
+        result.candidates++;
+        const modelMm = page.size ?? this.pageSizeMm();
+        if (Math.abs(modelMm.width - parsed.widthMm) <= 0.01 && Math.abs(modelMm.height - parsed.heightMm) <= 0.01) continue;
+        conflicts.push({ page: page.index, modelMm: { ...modelMm },
+          candidateMm: { width: parsed.widthMm, height: parsed.heightMm },
+          stream: entry.stream ?? null, offset: entry.offset, rawRiff: this.archive.layout === 'raw-riff' });
+      }
+    }
+    return result;
+  }
+
+  /**
    * What the parser found and what it could not name.
    *
    * A viewer shows a page; when a page looks empty, the useful question is
@@ -834,6 +879,9 @@ export class CdrDocument {
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+   *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
+   *     conflicts: {page: number, modelMm: {width: number, height: number},
+   *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
    *   embeddedFonts: {families: number, embeddings: number},
    *   unknownChunks: {name: string, path: string, count: number, size: number}[],
    *   warnings: string[]}}
@@ -873,6 +921,7 @@ export class CdrDocument {
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
+      pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();

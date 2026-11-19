@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ZipArchive } from '../src/zip/reader.js';
+import { CdrArchive, leafNode, listNode, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
 
 const script = fileURLToPath(new URL('../../tools/corpus-audit.mjs', import.meta.url));
 const sample = fileURLToPath(new URL('../../samples/re02_rect.cdr', import.meta.url));
@@ -35,6 +36,36 @@ test('corpus audit: reports provisional text styles in req06 v15', () => {
   assert.equal(report.summary.textSpndStyle, 5);
   assert.equal(report.summary.textDocumentSize, 0);
   assert.equal(report.summary.textMissingSize, 0);
+});
+
+test('corpus audit: provisional page-size conflict is counted, not applied', () => {
+  const archive = CdrArchive.open(new Uint8Array(readFileSync(sample)));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */ const pages = [];
+  /** @param {any} node */ const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  const bytes = new Uint8Array(60);
+  const view = new DataView(bytes.buffer);
+  [60, 2, 20, 32, 0, 40, 56, 60, 0x2ee0, 0x4aba, 1500000, 3000000, 0, 0, 1]
+    .forEach((v, i) => view.setUint32(i * 4, v, true));
+  pages[1].children.push(listNode('LIST', [leafNode('loda', bytes)], 'lgob'));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-pages-'));
+  try {
+    const file = path.join(dir, 'conflict.cdr');
+    writeFileSync(file, writeArchive(archive.zip));
+    const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
+    assert.equal(report.summary.pageSizeCandidates, 1);
+    assert.equal(report.summary.pageSizeConflicts, 1);
+    assert.deepEqual(report.files[0].pageSizeCandidates.conflicts[0].candidateMm, { width: 150, height: 300 });
+    assert.deepEqual(report.files[0].pageSizeCandidates.conflicts[0].modelMm, { width: 210, height: 297 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('corpus audit: optional CRC verification reports failures', () => {

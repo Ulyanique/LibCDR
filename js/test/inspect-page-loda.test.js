@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CdrArchive, CdrDocument, leafNode, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
+import { CdrArchive, CdrDocument, leafNode, listNode, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
 import { inspectPageLoda, inspectDocumentPages, inspectPreviewDimensions } from '../../tools/inspect-page-loda.mjs';
 
 const sample = fileURLToPath(new URL('../../samples/re02_rect.cdr', import.meta.url));
@@ -30,7 +30,8 @@ test('page loda inventory: complete page-size argument is a candidate, not an ap
     for (const child of node.children ?? []) collect(child);
   };
   collect(root);
-  pages[1].children.push(leafNode('loda', payload()));
+  pages[1].children.push(listNode('LIST', [leafNode('loda', payload()), leafNode('loda', new Uint8Array([1, 2, 3]))], 'lgob'));
+  pages[1].children.push(listNode('LIST', [leafNode('loda', payload())], 'othr'));
   archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
   const doc = CdrDocument.open(writeArchive(archive.zip));
   const report = inspectDocumentPages(doc);
@@ -38,7 +39,19 @@ test('page loda inventory: complete page-size argument is a candidate, not an ap
   assert.ok(entry && 'widthMm' in entry);
   assert.equal(entry.widthMm, 150);
   assert.deepEqual(doc.pages[0].size, { width: 210, height: 297 }, 'the research tool never changes the model');
-  assert.equal(doc.diagnostics().unknownChunks.find((r) => r.name === 'loda')?.count, 1);
+  const diagnostics = doc.diagnostics();
+  assert.equal(diagnostics.unknownChunks.filter((r) => r.name === 'loda').reduce((sum, r) => sum + r.count, 0), 3);
+  assert.equal(diagnostics.pageSizeCandidates.inspected, 2, 'only page lgob records are considered');
+  assert.equal(diagnostics.pageSizeCandidates.candidates, 1);
+  assert.equal(diagnostics.pageSizeCandidates.unresolved, 1);
+  const conflict = diagnostics.pageSizeCandidates.conflicts[0];
+  assert.deepEqual(conflict.candidateMm, { width: 150, height: 300 });
+  assert.deepEqual(conflict.modelMm, { width: 210, height: 297 });
+  assert.equal(conflict.page, 1);
+  assert.equal(conflict.rawRiff, false);
+  assert.match(doc.toSVG({ pageIndex: 1 }), /width="210mm" height="297mm"/);
+  doc.pages[0].size = { width: 150, height: 300 };
+  assert.equal(doc.diagnostics().pageSizeCandidates.conflicts.length, 0, 'matching known sizes are not conflicts');
 });
 
 test('page loda inventory: malformed or ambiguous arguments remain unresolved', () => {
