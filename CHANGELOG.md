@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report decoded paragraph text frames whose wrapping and alignment are not
+  reproduced by SVG, separately for content and master pages, in diagnostics,
+  the viewer and corpus audit.
 - Flag provisional page-size conflicts in diagnostics, viewer and corpus audit
   without applying unconfirmed candidates; single-page SVG export now uses the
   selected page's current model size instead of the document default.

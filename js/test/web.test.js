@@ -75,6 +75,12 @@ test('web: master content is reported separately and excluded from normal page S
   assert.ok(doc.toSVG({ pageIndex: 1, includeMasterPage: true }).includes(object.text.content));
 });
 
+test('web: describe() exposes missing paragraph frame layout', () => {
+  const doc = open('req06_text_sizes/req06_text_sizes_v16.cdr');
+  assert.equal(describe(doc).diagnostics.textLayout.paragraphFrames, 1);
+  assert.equal(describe(doc).diagnostics.master.textLayout.paragraphFrames, 0);
+});
+
 test('web: describe() summarises a document for the UI', () => {
   const doc = open('re02_rect.cdr');
   const info = describe(doc);

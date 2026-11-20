@@ -36,6 +36,9 @@ test('corpus audit: reports provisional text styles in req06 v15', () => {
   assert.equal(report.summary.textSpndStyle, 5);
   assert.equal(report.summary.textDocumentSize, 0);
   assert.equal(report.summary.textMissingSize, 0);
+  assert.equal(report.files[0].textLayout.paragraphFrames, 1);
+  assert.equal(report.summary.textParagraphFrames, 1);
+  assert.equal(report.summary.masterTextParagraphFrames, report.files[0].master.textLayout.paragraphFrames);
 });
 
 test('corpus audit: provisional page-size conflict is counted, not applied', () => {

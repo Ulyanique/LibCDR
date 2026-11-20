@@ -287,10 +287,14 @@ sampled, not exact. Text objects also expose `inferredSpndStyle` when their
 style uses the provisional `spnd` mapping, and `documentSizeFallback` when a
 document-wide default supplies their size. `diagnostics().textFallbacks` counts
 these content-page objects and those with `missingSize` (SVG uses 12 pt for the
-latter), but cannot identify every typography error.
+latter), but cannot identify every typography error. `diagnostics().textLayout.paragraphFrames`
+counts decoded paragraph-text objects (`loda` type 6) separately for content and
+master pages. SVG does not reflow or align them to the paragraph frame; this is
+a count of exposed limitations, not proof that every frame renders incorrectly.
+It does not detect all other text-layout limitations.
 
-The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
-transforms and text placement, but it is not a round-trip format. A fountain
+The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
+text placement may all be approximate or unsupported; it is not a round-trip format. A fountain
 fill (`fill.type == "2"`) is written as `<linearGradient gradientUnits=
 "userSpaceOnUse">` inside `<defs>`, one per object, with the ramp axis being the
 projection of the object's local box onto the stored angle; radial fountains are

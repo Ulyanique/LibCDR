@@ -1212,7 +1212,9 @@ export interface DocumentDiagnostics {
   /** Master-page content is excluded from ordinary SVG output unless includeMasterPage is set. */
   master: { objects: number; drawable: number; unsupported: number; guides: number; chunks: number;
     unknownChunks: { name: string; path: string; count: number; size: number }[];
-    textFallbacks: { spndStyle: number; documentSize: number; missingSize: number } };
+    textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
+    /** Decoded paragraph text frames, whose layout is not reproduced by SVG. */
+    textLayout: { paragraphFrames: number } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
     outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1227,6 +1229,8 @@ export interface DocumentDiagnostics {
   geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
   /** Content-page text objects with inferred/default sizes; missingSize renders as 12 pt in SVG. */
   textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
+  /** Content-page decoded paragraph frames; SVG does not reflow or align to the frame. */
+  textLayout: { paragraphFrames: number };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

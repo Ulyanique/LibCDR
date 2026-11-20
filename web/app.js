@@ -459,6 +459,10 @@ async function loadCdr(file) {
     ui.facts.append(fact('Текст: предположения',
       `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize} · неизвестный размер ${textFallbacks.missingSize}`, 'warn'));
   }
+  const paragraphFrames = info.diagnostics?.textLayout.paragraphFrames ?? 0;
+  if (paragraphFrames) {
+    ui.facts.append(fact('Абзацный текст: без вёрстки', String(paragraphFrames), 'warn'));
+  }
   const master = info.diagnostics?.master;
   if (master && (master.drawable || master.unsupported || master.chunks)) {
     ui.facts.append(fact('Мастер-страница',
@@ -621,11 +625,15 @@ async function loadCdr(file) {
   if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
     notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}, неизвестный размер — ${textFallbacks.missingSize}. Для неизвестного размера SVG использует 12 pt; возможны неверные размеры или начертание.`);
   }
+  if (paragraphFrames) {
+    notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
+  }
   if (master?.drawable) {
     const text = master.textFallbacks;
     notes.push(`На мастер-странице есть ${master.drawable} объектов с содержимым; обычный просмотр и SVG их не включают. Их принадлежность страницам не определена.` +
       (text.spndStyle || text.documentSize || text.missingSize
-        ? ` Текст на мастер-странице: стиль по spnd — ${text.spndStyle}, общий размер — ${text.documentSize}, неизвестный размер — ${text.missingSize}.` : ''));
+        ? ` Текст на мастер-странице: стиль по spnd — ${text.spndStyle}, общий размер — ${text.documentSize}, неизвестный размер — ${text.missingSize}.` : '') +
+      (master.textLayout.paragraphFrames ? ` Абзацных рамок без вёрстки — ${master.textLayout.paragraphFrames}.` : ''));
   }
   if (master && (master.unsupported || master.chunks)) {
     notes.push(`Мастер-страница: ${master.unsupported} ${plural(master.unsupported, 'объект', 'объекта', 'объектов')} без контура, растра или текста; неразобранных чанков — ${master.chunks}. Некоторые записи могут быть служебными; их назначение не установлено.`);
@@ -712,13 +720,16 @@ function diagnosticsBlock(doc) {
   if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize || report.textFallbacks.missingSize) {
     row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize} · неизвестный размер ${report.textFallbacks.missingSize}`);
   }
+  if (report.textLayout.paragraphFrames) {
+    row('Абзацные рамки без вёрстки', String(report.textLayout.paragraphFrames));
+  }
   if (report.pageSizeCandidates.conflicts.length) {
     row('Размеры страниц: кандидаты (не применены)', report.pageSizeCandidates.conflicts.slice(0, 10).map((entry) =>
       `стр. ${entry.page}: ${round(entry.modelMm.width)} × ${round(entry.modelMm.height)} → ${round(entry.candidateMm.width)} × ${round(entry.candidateMm.height)} мм${entry.rawRiff ? ' (raw RIFF)' : ''}`).join('; '));
   }
   if (report.master.drawable || report.master.unsupported || report.master.chunks) {
     const text = report.master.textFallbacks;
-    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize}`);
+    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize} · абзацных рамок ${report.master.textLayout.paragraphFrames}`);
     if (report.master.unknownChunks.length) {
       row('Мастер-страница: не разобрано', report.master.unknownChunks.slice(0, 10)
         .map((entry) => `${entry.name} ×${entry.count} (${entry.path})`).join(', '));

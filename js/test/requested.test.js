@@ -78,6 +78,7 @@ test('requested: req06 text sizes, weights and the Cyrillic string (v15-v27)', (
     const fallbacks = doc.diagnostics().textFallbacks;
     assert.equal(fallbacks.spndStyle, name.endsWith('_v15.cdr') ? 5 : 0, `${name}: inferred styles are reported`);
     assert.equal(fallbacks.documentSize, 0, `${name}: no document-size fallback`);
+    assert.equal(doc.diagnostics().textLayout.paragraphFrames, 1, `${name}: paragraph layout limitation reported`);
     for (const text of texts.values()) {
       assert.equal(Boolean(text.inferredSpndStyle), name.endsWith('_v15.cdr'), `${name}: per-object provenance`);
     }

@@ -497,6 +497,24 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');
   assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);
+});
+
+test('ui: master paragraph layout limitation is reported separately', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const paragraph = [...doc.objects()].find(object => object.text && object.loda?.typeCode === 6);
+    if (paragraph && doc.masterPage?.layers.length) doc.masterPage.layers[0].objects.push(paragraph);
+    return doc;
+  };
+  try {
+    drop(window, new File([page('req06_text_sizes/req06_text_sizes_v16.cdr')], 'master-paragraph.cdr', { type: 'application/zip' }));
+    await until(() => /Абзацных рамок без вёрстки — 1/.test(byId(document, 'notice').textContent ?? ''), 'the master paragraph warning');
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*абзацных рамок 1/);
+  } finally { CdrDocument.open = original; }
 });
 
 test('ui: approximated geometry is visible in document facts', async () => {

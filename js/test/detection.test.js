@@ -209,6 +209,20 @@ test('detection: master text fallbacks are reported separately, including group 
   assert.ok(report.master.drawable >= 2);
 });
 
+test('detection: paragraph frame layout is counted separately for master and nested objects', () => {
+  const doc = open('req06_text_sizes/req06_text_sizes_v16.cdr');
+  const paragraph = [...doc.objects()].find(object => object.text && object.loda?.typeCode === 6);
+  assert.ok(paragraph);
+  assert.ok(doc.masterPage?.layers.length);
+  const fakeParagraph = { ...paragraph, text: null, children: [] };
+  const copy = { ...paragraph, children: [] };
+  const group = { kind: 'group', children: [copy, fakeParagraph] };
+  /** @type {any} */ (doc.masterPage.layers[0].objects).push(group);
+  const report = doc.diagnostics();
+  assert.equal(report.textLayout.paragraphFrames, 1);
+  assert.equal(report.master.textLayout.paragraphFrames, 1);
+});
+
 test('detection: master uncertainties are reported without merging them into page diagnostics', () => {
   const doc = open('re01_empty.cdr');
   assert.ok(doc.masterPage?.layers.length);
