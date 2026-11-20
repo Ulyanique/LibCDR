@@ -291,7 +291,10 @@ latter), but cannot identify every typography error. `diagnostics().textLayout.p
 counts decoded paragraph-text objects (`loda` type 6) separately for content and
 master pages. SVG does not reflow or align them to the paragraph frame; this is
 a count of exposed limitations, not proof that every frame renders incorrectly.
-It does not detect all other text-layout limitations.
+`textLayout.uniformStyleObjects` counts all decoded text objects for which SVG
+uses one object-wide style, separately on content and master pages. It is not a
+count of confirmed mixed-style objects. These counts do not detect all other
+text-layout limitations.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain

@@ -874,13 +874,13 @@ export class CdrDocument {
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
    *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *     textLayout: {paragraphFrames: number}},
+   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *   textLayout: {paragraphFrames: number},
+   *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},
    *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
@@ -911,7 +911,7 @@ export class CdrDocument {
       master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
         unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-        textLayout: { paragraphFrames: 0 } },
+        textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
@@ -924,7 +924,7 @@ export class CdrDocument {
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-      textLayout: { paragraphFrames: 0 },
+      textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
       pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
@@ -972,7 +972,10 @@ export class CdrDocument {
       if (object.text && !object.text.fontSizePt) report.textFallbacks.missingSize += 1;
       // Type 6 is paragraph text. The SVG exporter does not reflow or align
       // its content within the Corel text frame, even when text is decoded.
-      if (object.text && object.loda?.typeCode === 6) report.textLayout.paragraphFrames += 1;
+      if (object.text) {
+        report.textLayout.uniformStyleObjects += 1;
+        if (object.loda?.typeCode === 6) report.textLayout.paragraphFrames += 1;
+      }
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
       // Inspect the original descriptors, including spot inks whose alternate
@@ -1039,7 +1042,10 @@ export class CdrDocument {
         if (object.text?.inferredSpndStyle) report.master.textFallbacks.spndStyle += 1;
         if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
         if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
-        if (object.text && object.loda?.typeCode === 6) report.master.textLayout.paragraphFrames += 1;
+        if (object.text) {
+          report.master.textLayout.uniformStyleObjects += 1;
+          if (object.loda?.typeCode === 6) report.master.textLayout.paragraphFrames += 1;
+        }
         noteMasterChunks(object.unknown);
         for (const child of object.children ?? []) visitMaster(child);
       };

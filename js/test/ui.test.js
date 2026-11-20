@@ -497,6 +497,9 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');
   assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
+  assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
   assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);

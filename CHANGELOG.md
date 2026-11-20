@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report that SVG uses one style per decoded text object, including master-page
+  counts, without claiming every object has mixed formatting. Add a bounded
+  research inventory for modern text-style and fragment records.
 - Report decoded paragraph text frames whose wrapping and alignment are not
   reproduced by SVG, separately for content and master pages, in diagnostics,
   the viewer and corpus audit.

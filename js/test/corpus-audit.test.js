@@ -38,6 +38,8 @@ test('corpus audit: reports provisional text styles in req06 v15', () => {
   assert.equal(report.summary.textMissingSize, 0);
   assert.equal(report.files[0].textLayout.paragraphFrames, 1);
   assert.equal(report.summary.textParagraphFrames, 1);
+  assert.equal(report.summary.textUniformStyleObjects, 5);
+  assert.equal(report.summary.masterTextUniformStyleObjects, report.files[0].master.textLayout.uniformStyleObjects);
   assert.equal(report.summary.masterTextParagraphFrames, report.files[0].master.textLayout.paragraphFrames);
 });
 

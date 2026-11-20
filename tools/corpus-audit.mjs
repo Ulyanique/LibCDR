@@ -29,10 +29,10 @@ if (!files.length) throw new Error(`No .cdr files found in ${root}`);
 const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 0, drawable: 0,
   unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
   transparencyGradient: 0, transparencyOther: 0, geometryShifted: 0, geometryStretched: 0,
-  geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0, textParagraphFrames: 0,
+  geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0, textParagraphFrames: 0, textUniformStyleObjects: 0,
   pageSizeCandidates: 0, pageSizeConflicts: 0, pageSizeUnresolved: 0,
   masterDrawable: 0, masterUnsupported: 0, masterGuides: 0, masterUnknownChunks: 0,
-  masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0, masterTextParagraphFrames: 0,
+  masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0, masterTextParagraphFrames: 0, masterTextUniformStyleObjects: 0,
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -64,6 +64,7 @@ for (const path of files) {
     summary.textDocumentSize += d.textFallbacks.documentSize;
     summary.textMissingSize += d.textFallbacks.missingSize;
     summary.textParagraphFrames += d.textLayout.paragraphFrames;
+    summary.textUniformStyleObjects += d.textLayout.uniformStyleObjects;
     summary.pageSizeCandidates += d.pageSizeCandidates.candidates;
     summary.pageSizeConflicts += d.pageSizeCandidates.conflicts.length;
     summary.pageSizeUnresolved += d.pageSizeCandidates.unresolved;
@@ -77,6 +78,7 @@ for (const path of files) {
     summary.masterTextDocumentSize += d.master.textFallbacks.documentSize;
     summary.masterTextMissingSize += d.master.textFallbacks.missingSize;
     summary.masterTextParagraphFrames += d.master.textLayout.paragraphFrames;
+    summary.masterTextUniformStyleObjects += d.master.textLayout.uniformStyleObjects;
     for (const style of Object.values(d.styles)) {
       summary.styleUnresolved += style.unresolved;
       summary.styleUnsupported += style.unsupported;

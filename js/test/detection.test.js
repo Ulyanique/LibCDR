@@ -221,6 +221,8 @@ test('detection: paragraph frame layout is counted separately for master and nes
   const report = doc.diagnostics();
   assert.equal(report.textLayout.paragraphFrames, 1);
   assert.equal(report.master.textLayout.paragraphFrames, 1);
+  assert.equal(report.textLayout.uniformStyleObjects, 5);
+  assert.equal(report.master.textLayout.uniformStyleObjects, 1);
 });
 
 test('detection: master uncertainties are reported without merging them into page diagnostics', () => {
