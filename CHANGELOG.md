@@ -54,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add a research-only page-level `loda` argument inventory, with optional embedded
-  thumbnail dimensions; page-size candidates are not applied to the model or SVG.
+- Add research-only single-file and batch page-level `loda` inventories, with
+  optional embedded thumbnail dimensions, hashes and CRC checks; page-size
+  candidates are not applied to the model or SVG.
 - Inventory X7 text/style/font record links, bounded parent chains, text-run
   flags, bounded secondary-field bytes and descriptor-to-run usage for research, including conservative candidate
   correlations that are not applied to rendering;
