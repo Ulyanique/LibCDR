@@ -1214,7 +1214,9 @@ export interface DocumentDiagnostics {
     unknownChunks: { name: string; path: string; count: number; size: number }[];
     textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
     /** Decoded text objects with one SVG style and paragraph frames without frame layout. */
-    textLayout: { paragraphFrames: number; uniformStyleObjects: number } };
+    textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+    /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
+    textDecoding: { textObjects: number } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
     outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1232,6 +1234,8 @@ export interface DocumentDiagnostics {
   /** Decoded content-page text counts: SVG uses one style per object and does not reflow paragraph frames.
    * uniformStyleObjects is not a count of confirmed mixed-style text. */
   textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+  /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
+  textDecoding: { textObjects: number };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

@@ -632,6 +632,10 @@ async function loadCdr(file) {
   if (uniformStyleObjects) {
     notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG использует один стиль на объект; разные стили отдельных фрагментов пока не воспроизводятся. Это не означает, что каждый объект содержит разные стили.`);
   }
+  const decodingObjects = info.diagnostics?.textDecoding.textObjects ?? 0;
+  if (decodingObjects) {
+    notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Исходный текст распознаётся эвристически; символы разной ширины могут искажаться. Счётчик не означает, что все объекты содержат ошибки.`);
+  }
   if (paragraphFrames) {
     notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
   }
@@ -641,7 +645,8 @@ async function loadCdr(file) {
       (text.spndStyle || text.documentSize || text.missingSize
         ? ` Текст на мастер-странице: стиль по spnd — ${text.spndStyle}, общий размер — ${text.documentSize}, неизвестный размер — ${text.missingSize}.` : '') +
       (master.textLayout.paragraphFrames ? ` Абзацных рамок без вёрстки — ${master.textLayout.paragraphFrames}.` : '') +
-      (master.textLayout.uniformStyleObjects ? ` Текстовых объектов с одним стилем на объект — ${master.textLayout.uniformStyleObjects}.` : ''));
+      (master.textLayout.uniformStyleObjects ? ` Текстовых объектов с одним стилем на объект — ${master.textLayout.uniformStyleObjects}.` : '') +
+      (master.textDecoding.textObjects ? ` Текстовых объектов с возможными ошибками декодирования — ${master.textDecoding.textObjects}.` : ''));
   }
   if (master && (master.unsupported || master.chunks)) {
     notes.push(`Мастер-страница: ${master.unsupported} ${plural(master.unsupported, 'объект', 'объекта', 'объектов')} без контура, растра или текста; неразобранных чанков — ${master.chunks}. Некоторые записи могут быть служебными; их назначение не установлено.`);
@@ -731,6 +736,9 @@ function diagnosticsBlock(doc) {
   if (report.textLayout.uniformStyleObjects) {
     row('Текст: один стиль на объект', String(report.textLayout.uniformStyleObjects));
   }
+  if (report.textDecoding.textObjects) {
+    row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
+  }
   if (report.textLayout.paragraphFrames) {
     row('Абзацные рамки без вёрстки', String(report.textLayout.paragraphFrames));
   }
@@ -740,7 +748,7 @@ function diagnosticsBlock(doc) {
   }
   if (report.master.drawable || report.master.unsupported || report.master.chunks) {
     const text = report.master.textFallbacks;
-    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize} · абзацных рамок ${report.master.textLayout.paragraphFrames} · текстовых объектов с одним стилем ${report.master.textLayout.uniformStyleObjects}`);
+    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize} · абзацных рамок ${report.master.textLayout.paragraphFrames} · текстовых объектов с одним стилем ${report.master.textLayout.uniformStyleObjects} · возможны ошибки декодирования ${report.master.textDecoding.textObjects}`);
     if (report.master.unknownChunks.length) {
       row('Мастер-страница: не разобрано', report.master.unknownChunks.slice(0, 10)
         .map((entry) => `${entry.name} ×${entry.count} (${entry.path})`).join(', '));

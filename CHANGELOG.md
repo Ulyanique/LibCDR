@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Warn that text extraction is heuristic and can corrupt mixed-width text;
+  expose potentially affected text-object counts separately for content and
+  master pages. Add descriptor-based research candidates without changing text.
 - Report that SVG uses one style per decoded text object, including master-page
   counts, without claiming every object has mixed formatting. Add a bounded
   research inventory for modern text-style and fragment records.

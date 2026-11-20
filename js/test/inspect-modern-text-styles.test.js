@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CdrDocument } from '../src/index.js';
-import { inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
+import { CdrDocument, decodeTxsm } from '../src/index.js';
+import { candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -40,10 +40,31 @@ test('modern txsm inventory reads bounded style records and descriptor usage', (
     assert.equal(r.runs[1].override.weight, '1024');
     assert.deepEqual(r.usage.map(x => [x.key, x.describedCharacters]), [[0, 1], [2, 1]]);
     assert.deepEqual(r.unmatchedStyleIndices, []);
+    assert.deepEqual(r.descriptorText, { status: 'candidate', text: 'AB' });
     assert.equal(r.remainingBytes, 2);
     assert.equal(r.remainingHexPrefix, 'aabb');
     assert.equal(r.remainingTruncated, false);
   }
+});
+
+test('descriptor text candidate handles mixed widths conservatively', () => {
+  assert.deepEqual(candidateText([1, 2, 1], Uint8Array.of(65, 0x1f, 0x04, 33)), { status: 'candidate', text: 'AП!' });
+  assert.deepEqual(candidateText([2, 2], Uint8Array.of(0x3d, 0xd8, 0x00, 0xde)), { status: 'candidate', text: '😀' });
+  assert.equal(candidateText([1], Uint8Array.of(0xe9)).reason, 'unknown single-byte encoding');
+  assert.equal(candidateText([2], Uint8Array.of(65)).reason, 'descriptor/text byte length mismatch');
+  assert.equal(candidateText([2], Uint8Array.of(0, 0xd8)).reason, 'invalid UTF-16');
+  assert.equal(candidateText([3], Uint8Array.of(65, 66, 67)).reason, 'invalid width');
+});
+
+test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(original.subarray(original.length - oldTail.length).equals(oldTail));
+  const tail = Buffer.concat([u32(3), u32(0), u32(0), u32(1), u32(0), u32(0), u32(0),
+    u32(4), Buffer.from([65, 0x1f, 0x04, 66]), Buffer.alloc(1)]);
+  const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length), tail]);
+  assert.equal(inspectModernTxsm(payload, 1700).descriptorText.text, 'AПB');
+  assert.notEqual(decodeTxsm(payload).text, 'AПB');
 });
 
 test('modern txsm inventory rejects unknown versions and malformed layouts', () => {
@@ -68,6 +89,11 @@ test('known-version req06 files show one paragraph and explicit story records', 
     const r = inspectModernDocument(doc);
     assert.equal(r.stories.length, 5, name);
     assert.ok(r.stories.every(x => x.status === 'inspected'), name);
+    for (const story of r.stories) {
+      if (story.status !== 'inspected') throw new Error('unexpected unresolved story');
+      assert.equal(story.descriptorText.status, 'candidate', name);
+      assert.equal(story.descriptorText.text, story.decodedText, name);
+    }
     const p = r.stories.filter(x => x.frameFlag === 0);
     assert.equal(p.length, 1, name);
     assert.equal(p[0].baseStyle.justify, null, name);

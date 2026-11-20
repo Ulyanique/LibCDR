@@ -499,6 +499,8 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
+  assert.match(byId(document, 'notice').textContent ?? '', /символы разной ширины могут искажаться/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: возможны ошибки декодирования\s*5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
   assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
@@ -517,6 +519,8 @@ test('ui: master paragraph layout limitation is reported separately', async () =
     drop(window, new File([page('req06_text_sizes/req06_text_sizes_v16.cdr')], 'master-paragraph.cdr', { type: 'application/zip' }));
     await until(() => /Абзацных рамок без вёрстки — 1/.test(byId(document, 'notice').textContent ?? ''), 'the master paragraph warning');
     assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*абзацных рамок 1/);
+    assert.match(byId(document, 'notice').textContent ?? '', /Текстовых объектов с возможными ошибками декодирования — 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*возможны ошибки декодирования 1/);
   } finally { CdrDocument.open = original; }
 });
 

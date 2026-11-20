@@ -10,6 +10,32 @@ import { pathToFileURL } from 'node:url';
 import { CdrDocument, collectIndirections, payloadOf, decodeTxsm } from '../js/src/index.js';
 
 const MAX_STYLE = 1024 * 1024;
+const MAX_CANDIDATE_CHARACTERS = 100000;
+
+/** Conservative research candidate: ASCII single-byte units and UTF-16LE two-byte units only.
+ * Other single-byte encodings, inconsistent lengths and invalid UTF-16 remain unresolved.
+ * Descriptor widths refer to units, not necessarily Unicode code points or shaped glyphs.
+ */
+export function candidateText(widths, bytes) {
+  let expected = 0;
+  for (const width of widths) {
+    if (width !== 1 && width !== 2) return { status: 'unresolved', reason: 'invalid width' };
+    expected += width;
+  }
+  if (expected !== bytes.length) return { status: 'unresolved', reason: 'descriptor/text byte length mismatch' };
+  const utf16 = new Uint8Array(widths.length * 2);
+  let pos = 0;
+  for (let i = 0; i < widths.length; i++) {
+    if (widths[i] === 1 && bytes[pos] > 0x7f) return { status: 'unresolved', reason: 'unknown single-byte encoding' };
+    utf16[i * 2] = bytes[pos++];
+    if (widths[i] === 2) utf16[i * 2 + 1] = bytes[pos++];
+  }
+  try {
+    return { status: 'candidate', text: new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true }).decode(utf16) };
+  } catch {
+    return { status: 'unresolved', reason: 'invalid UTF-16' };
+  }
+}
 function boundedReader(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let pos = 0;
@@ -85,16 +111,20 @@ export function inspectModernTxsm(bytes, coreVersion) {
   const characterCount = r.u32();
   if (characterCount > Math.floor(r.remaining / 8)) throw new Error('invalid character descriptor count');
   const usage = new Map();
+  const widths = characterCount <= MAX_CANDIDATE_CHARACTERS ? new Uint8Array(characterCount) : null;
   for (let i = 0; i < characterCount; i++) {
     const desc = r.u32(); r.skip(4);
     const key = (desc >>> 16) & 0xfe;
     const entry = usage.get(key) ?? { key, describedCharacters: 0, twoByteCharacters: 0 };
     entry.describedCharacters++;
     if (desc & 1) entry.twoByteCharacters++;
+    if (widths) widths[i] = (desc & 1) ? 2 : 1;
     usage.set(key, entry);
   }
   const textBytes = r.u32();
-  r.skip(textBytes);
+  const rawText = r.take(textBytes);
+  const descriptorText = widths ? candidateText(widths, rawText)
+    : { status: 'unresolved', reason: 'candidate character limit exceeded' };
   if (r.u8() !== 0) throw new Error('missing text terminator');
   const unmatchedStyleIndices = [...usage.keys()].filter(key => key / 2 >= runCount).sort((a, b) => a - b);
   const remainingBytes = r.remaining;
@@ -103,7 +133,7 @@ export function inspectModernTxsm(bytes, coreVersion) {
   return { frameFlag, frameId, styleId, baseStyleBytes: base.byteLength,
     baseStyle: base.style ? styleSummary(base.style) : null, runCount, runs,
     characterCount, usage: [...usage.values()].sort((a, b) => a.key - b.key), unmatchedStyleIndices,
-    textBytes, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
+    textBytes, descriptorText, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
 }
 
 /** @param {CdrDocument} doc */
@@ -134,7 +164,7 @@ export function inspectModernDocument(doc) {
   return { coreVersion: version, stories, limitations: [
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
     'Style records are observations, not resolved inheritance, object ownership or visual layout',
-    'Decoded text uses existing heuristics; descriptors are not a verified text shaper',
+    'Decoded text uses existing heuristics; descriptorText is an unverified ASCII/UTF-16 candidate, not a verified text shaper',
     'No candidate is applied to the model, diagnostics or SVG' ] };
 }
 

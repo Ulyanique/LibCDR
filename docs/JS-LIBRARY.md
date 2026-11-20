@@ -294,7 +294,10 @@ a count of exposed limitations, not proof that every frame renders incorrectly.
 `textLayout.uniformStyleObjects` counts all decoded text objects for which SVG
 uses one object-wide style, separately on content and master pages. It is not a
 count of confirmed mixed-style objects. These counts do not detect all other
-text-layout limitations.
+text-layout limitations. Text extraction currently relies on heuristics and can
+corrupt mixed-width text. `textDecoding.textObjects` counts text objects
+potentially affected on content and master pages (including edited text); it is
+not a count of confirmed errors and excludes stories not decoded as objects.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain
