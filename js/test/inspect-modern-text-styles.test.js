@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm } from '../src/index.js';
-import { candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
+import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -102,6 +102,35 @@ test('known-version req06 files show one paragraph and explicit story records', 
     assert.equal(p[0].baseStyle.sizeRaw, '49389', name);
     assert.equal(doc.toSVG({ pageIndex: 1 }), before, 'inventory does not alter the model or SVG');
   }
+});
+
+test('stream cache evicts least recently used and does not retain empty or oversized streams', () => {
+  const counts = new Map();
+  const read = boundedStreamReader(path => {
+    counts.set(path, (counts.get(path) ?? 0) + 1);
+    return path === 'missing' ? undefined : new Uint8Array(path === 'big' ? 5 : path === 'empty' ? 0 : 2);
+  }, 4);
+  read('a'); read('b'); read('a'); read('c'); read('a'); read('b');
+  assert.equal(counts.get('a'), 1);
+  assert.equal(counts.get('b'), 2);
+  read('big'); read('big'); read('empty'); read('empty'); read('missing'); read('missing');
+  assert.equal(counts.get('big'), 2);
+  assert.equal(counts.get('empty'), 2);
+  assert.equal(counts.get('missing'), 2);
+  assert.throws(() => boundedStreamReader(() => undefined, -1), /invalid/);
+});
+
+test('inventory reuses a bounded data stream cache within one document inspection', () => {
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v16.cdr`), { verifyZipCrc: true });
+  const original = doc.archive.streamByPath.bind(doc.archive);
+  const calls = new Map();
+  doc.archive.streamByPath = path => { calls.set(path, (calls.get(path) ?? 0) + 1); return original(path); };
+  const result = inspectModernDocument(doc);
+  assert.equal(result.stories.length, 5);
+  assert.ok(calls.size > 0);
+  assert.ok([...calls.values()].every(count => count === 1));
+  inspectModernDocument(doc);
+  assert.ok([...calls.values()].every(count => count === 2), 'cache does not persist between inspections');
 });
 
 test('CLI rejects unknown version and reports X6 records with hash and CRC', () => {

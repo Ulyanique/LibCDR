@@ -11,6 +11,7 @@ import { CdrDocument, collectIndirections, payloadOf, decodeTxsm } from '../js/s
 
 const MAX_STYLE = 1024 * 1024;
 const MAX_CANDIDATE_CHARACTERS = 100000;
+const MAX_CACHED_STREAM_BYTES = 32 * 1024 * 1024;
 
 /** Conservative research candidate: ASCII single-byte units and UTF-16LE two-byte units only.
  * Other single-byte encodings, inconsistent lengths and invalid UTF-16 remain unresolved.
@@ -35,6 +36,27 @@ export function candidateText(widths, bytes) {
   } catch {
     return { status: 'unresolved', reason: 'invalid UTF-16' };
   }
+}
+/** Per-inspection LRU cache: never retain more than maxBytes, and never cache missing or oversized streams. */
+export function boundedStreamReader(read, maxBytes = MAX_CACHED_STREAM_BYTES) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('invalid stream cache limit');
+  const cache = new Map();
+  let cachedBytes = 0;
+  return path => {
+    const cached = cache.get(path);
+    if (cached) { cache.delete(path); cache.set(path, cached); return cached; }
+    const bytes = read(path);
+    if (!bytes || !bytes.length || bytes.length > maxBytes) return bytes;
+    while (cache.size >= 1024 || cachedBytes + bytes.length > maxBytes) {
+      const oldest = cache.keys().next().value;
+      const removed = cache.get(oldest);
+      cache.delete(oldest);
+      cachedBytes -= removed.length;
+    }
+    cache.set(path, bytes);
+    cachedBytes += bytes.length;
+    return bytes;
+  };
 }
 function boundedReader(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -144,11 +166,14 @@ export function inspectModernDocument(doc) {
   if (!riff) throw new Error('document RIFF unavailable');
   const entries = doc.archive.inlinePayloads ? [] : collectIndirections(riff.root, riff.bytes, doc.archive.dataFileList);
   const index = new Map(entries.map(entry => [entry.chunk.offset, entry]));
+  // A dataFile can contain hundreds of stories. Avoid re-inflating it for every
+  // chunk, while bounding retained bytes and leaving oversized streams uncached.
+  const readStream = boundedStreamReader(path => doc.archive.streamByPath(path));
   const stories = [];
   for (const chunk of riff.root.walk()) {
     if (chunk.name !== 'txsm' || chunk.isList) continue;
     const entry = index.get(chunk.offset);
-    const bytes = entry ? payloadOf(entry, path => doc.archive.streamByPath(path))
+    const bytes = entry ? payloadOf(entry, readStream)
       : riff.bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength);
     const source = { chunkOffset: chunk.offset, stream: entry?.target.path ?? null,
       payloadOffset: entry?.record.offset ?? chunk.dataOffset, payloadSize: entry?.record.size ?? chunk.dataLength };
