@@ -6,8 +6,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const [input, output, pageText, wabtPath] = process.argv.slice(2);
-if (process.argv.length !== 6 || !input || !output || !/^[0-4]$/.test(pageText ?? '') || !wabtPath) {
-  throw new Error('usage: node tools/patch-libcdr-wasi-page.mjs input.wasm output.wasm PAGE_0_TO_4 /absolute/path/to/wabt/index.js');
+if (process.argv.length !== 6 || !input || !output || !/^(0|[1-9]\d{0,2})$/.test(pageText ?? '') || Number(pageText) > 255 || !wabtPath) {
+  throw new Error('usage: node tools/patch-libcdr-wasi-page.mjs input.wasm output.wasm PAGE_0_TO_255 /absolute/path/to/wabt/index.js');
 }
 const binary = readFileSync(input);
 const hash = createHash('sha256').update(binary).digest('hex');

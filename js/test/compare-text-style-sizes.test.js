@@ -32,6 +32,17 @@ test('compares direct font-size multisets without conflating repeated labels', (
   assert.equal(differing.svgOnly, 1);
 });
 
+test('compares several supplied pages without treating them as a complete document', () => {
+  const a = doc(wrap('<text><tspan font-size="3.5">40</tspan></text>'));
+  const b = doc(wrap('<text><tspan font-size="3.5">40</tspan></text>'));
+  const result = compareTextStyleSizes(fixture(), [a, b]);
+  assert.equal(result.svgPages, 2);
+  assert.equal(result.svgTextElements, 2);
+  assert.equal(result.matched, 2);
+  assert.throws(() => compareTextStyleSizes(fixture(), []), /page count/);
+  assert.throws(() => compareTextStyleSizes(fixture(), [a, doc('<other/>')]), /not an SVG/);
+});
+
 test('reports unsupported stories, SVG spans, and ambiguous table IDs', () => {
   const inventory = fixture();
   inventory.stories[0].runs[0].flags2 = 32;
@@ -56,6 +67,25 @@ test('controlled v15 sample produces five direct font records', () => {
   assert.equal(result.matched, 5);
   assert.equal(result.expectedOnly, 0);
   assert.equal(result.svgOnly, 0);
+});
+
+test('CLI accepts distinct pages but refuses a repeated path', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'libcdr-text-pages-'));
+  try {
+    const json = join(dir, 'inventory.json'), a = join(dir, 'a.svg'), b = join(dir, 'b.svg');
+    writeFileSync(json, JSON.stringify(fixture()));
+    const svg = wrap('<text><tspan font-size="3.5">40</tspan></text>');
+    writeFileSync(a, svg); writeFileSync(b, svg);
+    const run = (...paths) => spawnSync(process.execPath, [tool, json, ...paths], { encoding: 'utf8' });
+    const ok = run(a, b);
+    assert.equal(ok.status, 0, ok.stderr);
+    const output = JSON.parse(ok.stdout);
+    assert.equal(output.svgPages, 2);
+    assert.equal(output.matched, 2);
+    const duplicate = run(a, a);
+    assert.notEqual(duplicate.status, 0);
+    assert.match(duplicate.stderr, /duplicate SVG path/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('CLI rejects a DOCTYPE before XML parsing', () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Research-only multiset comparison, not a style resolver or a renderer.
- * Usage: node tools/compare-text-style-sizes.mjs style-inventory.json libcdr-first-page.svg
+ * Usage: node tools/compare-text-style-sizes.mjs style-inventory.json page1.svg [page2.svg ...]
  * The SVG is untrusted; this tool parses it as XML and never renders it.
  */
 import { readFileSync, statSync } from 'node:fs';
@@ -9,12 +9,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MAX_BYTES = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const MAX_SVG_PAGES = 256;
 const quantize = n => Math.round(n * 100) / 100;
 const key = (text, size) => JSON.stringify([text, quantize(size)]);
 const add = (map, k) => map.set(k, (map.get(k) ?? 0) + 1);
 
 /** Compare multisets: matching text does not establish object identity or scope. */
 export function compareTextStyleSizes(inventory, svgDocument) {
+  const svgDocuments = Array.isArray(svgDocument) ? svgDocument : [svgDocument];
+  if (!svgDocuments.length || svgDocuments.length > MAX_SVG_PAGES) throw new Error('invalid SVG page count');
   const expected = new Map(), actual = new Map();
   const stories = inventory.stories;
   if (!Array.isArray(stories) || !Array.isArray(inventory.tables) || inventory.tables.length !== 1 ||
@@ -46,13 +50,16 @@ export function compareTextStyleSizes(inventory, svgDocument) {
     }
     add(expected, key(story.text, font.sizeRaw * 72 / 254000));
   }
-  const root = svgDocument.documentElement;
-  if (!root || root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') throw new Error('not an SVG document');
   let uninspectedSvgTexts = 0;
-  const textNodes = [...root.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'text')];
+  const textNodes = [];
+  for (const document of svgDocuments) {
+    const root = document?.documentElement;
+    if (!root || root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') throw new Error('not an SVG document');
+    textNodes.push(...root.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'text'));
+  }
   for (const text of textNodes) {
     const spans = [...text.children];
-    if (!spans.length || spans.some(s => s.localName !== 'tspan' || s.namespaceURI !== root.namespaceURI || s.children.length) ||
+    if (!spans.length || spans.some(s => s.localName !== 'tspan' || s.namespaceURI !== 'http://www.w3.org/2000/svg' || s.children.length) ||
         [...text.childNodes].some(n => n.nodeType === 3 && n.nodeValue.trim())) {
       uninspectedSvgTexts++; continue;
     }
@@ -75,8 +82,8 @@ export function compareTextStyleSizes(inventory, svgDocument) {
     if (a !== b) { const [text, sizePt] = JSON.parse(k); differences.push({ text, sizePt, expected: a, svg: b }); }
   }
   return { stories: stories.length, inspectedStories: stories.length - uninspectedStories, uninspectedStories,
-    svgTextElements: textNodes.length, uninspectedSvgTexts, matched, expectedOnly, svgOnly, differences,
-    limitations: ['Document-wide stories are compared with one SVG page; scope and identity are not established',
+    svgPages: svgDocuments.length, svgTextElements: textNodes.length, uninspectedSvgTexts, matched, expectedOnly, svgOnly, differences,
+    limitations: ['Document-wide stories are compared with supplied SVG pages; completeness, scope and identity are not established',
       'Uses only direct font records, not resolved parent or run styles',
       'Sizes rounded to 0.01 pt; repeated text and size pairs are indistinguishable',
       'This is a multiset comparison with libcdr, not a Corel rendering or layout validation'] };
@@ -89,16 +96,26 @@ function readBounded(file) {
   return buffer.toString('utf8');
 }
 function main() {
-  if (process.argv.length !== 4) throw new Error('Usage: compare-text-style-sizes.mjs style-inventory.json libcdr-first-page.svg');
+  const files = process.argv.slice(3);
+  if (process.argv.length < 4 || files.length > MAX_SVG_PAGES) throw new Error('Usage: compare-text-style-sizes.mjs style-inventory.json page1.svg [page2.svg ...]');
+  if (new Set(files.map(file => resolve(file))).size !== files.length) throw new Error('duplicate SVG path');
   const inventory = JSON.parse(readBounded(process.argv[2]));
-  const svg = readBounded(process.argv[3]);
-  if (/<!DOCTYPE/i.test(svg)) throw new Error('DOCTYPE is not accepted');
   const require = createRequire(new URL('../js/package.json', import.meta.url));
   const moduleName = 'jsdom'; // resolved from js/; development dependency, not shipped
   const { JSDOM } = require(moduleName);
-  const dom = new JSDOM(svg, { contentType: 'image/svg+xml' });
-  try { console.log(JSON.stringify(compareTextStyleSizes(inventory, dom.window.document), null, 2)); }
-  finally { dom.window.close(); }
+  const doms = [];
+  let total = 0;
+  try {
+    for (const file of files) {
+      const svg = readBounded(file);
+      total += Buffer.byteLength(svg, 'utf8');
+      if (total > MAX_TOTAL_BYTES) throw new Error('total SVG input exceeds 32 MiB');
+      if (/<!DOCTYPE/i.test(svg)) throw new Error('DOCTYPE is not accepted');
+      doms.push(new JSDOM(svg, { contentType: 'image/svg+xml' }));
+    }
+    const report = compareTextStyleSizes(inventory, doms.map(dom => dom.window.document));
+    console.log(JSON.stringify({ ...report, svgFiles: files }, null, 2));
+  } finally { for (const dom of doms) dom.window.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { main(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
