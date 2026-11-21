@@ -25,6 +25,15 @@ test('compares independent multisets including duplicate texts and normalizes li
   assert.deepEqual(result.candidate.differences, [{ text: 'A\nB', inventory: 2, svg: 1 }]);
 });
 
+test('speculative probe stories are excluded from oracle comparisons', () => {
+  const story = { ...inspected('ok', 'ok'), status: 'probed', speculativeFields: [{ byteLength: 1 }] };
+  const result = compareModernText({ stories: [story] }, doc('<text><tspan>ok</tspan></text>'));
+  assert.equal(result.unresolvedStories, 1);
+  assert.equal(result.candidate.matched, 0);
+  assert.equal(result.heuristic.matched, 0);
+  assert.equal(result.candidate.svgOnly, 1);
+});
+
 test('reports uninspected records and unsupported SVG separately', () => {
   const inventory = { stories: [{ status: 'unresolved', reason: 'path' }, { status: 'inspected', descriptorText: { status: 'unresolved' }, decodedText: null }] };
   const result = compareModernText(inventory, doc('<text>direct</text><text><![CDATA[direct]]><tspan>span</tspan></text><text><tspan><tspan>nested</tspan></tspan></text><text><tspan> </tspan></text>'));

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Bounded research inventory for simple modern txsm records, not a renderer.
- * Usage: node tools/inspect-modern-text-styles.mjs file.cdr
+ * Usage: node tools/inspect-modern-text-styles.mjs file.cdr [--probe-run-bit0]
  * Content and style associations are preliminary; unsupported cases stay visible.
  */
 import { readFileSync, statSync } from 'node:fs';
@@ -12,6 +12,7 @@ import { CdrDocument, collectIndirections, payloadOf, decodeTxsm } from '../js/s
 const MAX_STYLE = 1024 * 1024;
 const MAX_CANDIDATE_CHARACTERS = 100000;
 const MAX_CACHED_STREAM_BYTES = 32 * 1024 * 1024;
+const MAX_PROBE_FIELD = 4096;
 
 /** Conservative research candidate: ASCII single-byte units and UTF-16LE two-byte units only.
  * Other single-byte encodings, inconsistent lengths and invalid UTF-16 remain unresolved.
@@ -71,6 +72,7 @@ function boundedReader(bytes) {
     take(n) { need(n); const out = bytes.subarray(pos, pos + n); pos += n; return out; },
     skip(n) { need(n); pos += n; },
     get remaining() { return bytes.length - pos; },
+    get position() { return pos; },
   };
 }
 function styleSummary(style) {
@@ -83,8 +85,14 @@ function styleSummary(style) {
     font: pick(latin, 'font'), sizeRaw: pick(latin, 'size'), weight: pick(latin, 'weight'), italic: pick(latin, 'italic') };
 }
 
-/** Inspect exactly one frame/paragraph and no text-on-path; rejects unknown layouts. */
-export function inspectModernTxsm(bytes, coreVersion) {
+/** Inspect exactly one frame/paragraph and no text-on-path; rejects unknown layouts.
+ * `probeRunBit0` tries a speculative length-prefixed field for flags2 bits 0
+ * and 2 in CoreVersion 1700 only; this is not a verified format rule.
+ * @param {Uint8Array} bytes
+ * @param {number} coreVersion
+ * @param {{probeRunBit0?: boolean}} [options]
+ */
+export function inspectModernTxsm(bytes, coreVersion, options = {}) {
   if (!Number.isInteger(coreVersion) || coreVersion < 1600 || coreVersion > 2600) throw new Error('known CoreVersion 1600–2600 required');
   const r = boundedReader(bytes);
   const frameFlag = r.u32();
@@ -117,8 +125,20 @@ export function inspectModernTxsm(bytes, coreVersion) {
   const runCount = r.u32();
   if (runCount > 4096 || runCount > Math.floor(r.remaining / 6)) throw new Error('invalid run count');
   const runs = [];
+  const speculativeFields = [];
   for (let i = 0; i < runCount; i++) {
     const declaredCharacters = r.u16(), flags1 = r.u16(), flags2 = r.u16();
+    if (flags2 & 1) {
+      if (!options.probeRunBit0 || coreVersion !== 1700 || !(flags2 & 4)) {
+        throw new Error(`unsupported run flags2 bit 0 at run ${i}, offset ${r.position - 2}`);
+      }
+      const fieldOffset = r.position;
+      const byteLength = r.u32();
+      if (byteLength > MAX_PROBE_FIELD) throw new Error('speculative run field exceeds size limit');
+      const data = r.take(byteLength);
+      const hexPrefix = Array.from(data.subarray(0, 32), byte => byte.toString(16).padStart(2, '0')).join('');
+      speculativeFields.push({ runIndex: i, flags1, flags2, fieldOffset, byteLength, hexPrefix, truncated: byteLength > 32 });
+    }
     let encodingUnits = null;
     if (flags2 & 4) {
       encodingUnits = r.u32();
@@ -155,11 +175,11 @@ export function inspectModernTxsm(bytes, coreVersion) {
   return { frameFlag, frameId, styleId, baseStyleBytes: base.byteLength,
     baseStyle: base.style ? styleSummary(base.style) : null, runCount, runs,
     characterCount, usage: [...usage.values()].sort((a, b) => a.key - b.key), unmatchedStyleIndices,
-    textBytes, descriptorText, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
+    textBytes, descriptorText, speculativeFields, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
 }
 
-/** @param {CdrDocument} doc */
-export function inspectModernDocument(doc) {
+/** @param {CdrDocument} doc @param {{probeRunBit0?: boolean}} [options] */
+export function inspectModernDocument(doc, options = {}) {
   const version = doc.version?.coreVersion ?? null;
   if (version === null || version < 1600 || version > 2600) throw new Error('known CoreVersion 1600–2600 required');
   const riff = doc.rootRiff;
@@ -179,30 +199,38 @@ export function inspectModernDocument(doc) {
       payloadOffset: entry?.record.offset ?? chunk.dataOffset, payloadSize: entry?.record.size ?? chunk.dataLength };
     try {
       if (chunk.truncated || !bytes) throw new Error('truncated or unavailable payload');
-      const parsed = inspectModernTxsm(bytes, version);
+      const parsed = inspectModernTxsm(bytes, version, options);
       const decodedText = decodeTxsm(bytes).text;
-      stories.push({ ...source, status: /** @type {const} */ ('inspected'), decodedText, ...parsed });
+      if (parsed.speculativeFields.length) {
+        stories.push({ ...source, status: /** @type {const} */ ('probed'), decodedText, ...parsed });
+      } else {
+        stories.push({ ...source, status: /** @type {const} */ ('inspected'), decodedText, ...parsed });
+      }
     } catch (error) {
       stories.push({ ...source, status: /** @type {const} */ ('unresolved'), reason: error instanceof Error ? error.message : String(error) });
     }
   }
   return { coreVersion: version, stories, limitations: [
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
+    'Optional run bit 0 field is an unverified hypothesis; such stories are marked probed, not inspected',
     'Style records are observations, not resolved inheritance, object ownership or visual layout',
     'Decoded text uses existing heuristics; descriptorText is an unverified ASCII/UTF-16 candidate, not a verified text shaper',
     'No candidate is applied to the model, diagnostics or SVG' ] };
 }
 
 function main() {
-  if (process.argv.length !== 3) throw new Error('Usage: inspect-modern-text-styles.mjs file.cdr');
-  const path = process.argv[2], limit = 128 * 1024 * 1024;
+  const args = process.argv.slice(2);
+  if (args.length < 1 || args.length > 2 || (args.length === 2 && args[1] !== '--probe-run-bit0') || args[0].startsWith('--')) {
+    throw new Error('Usage: inspect-modern-text-styles.mjs file.cdr [--probe-run-bit0]');
+  }
+  const path = args[0], probeRunBit0 = args.length === 2, limit = 128 * 1024 * 1024;
   if (statSync(path).size > limit) throw new Error('input exceeds 128 MiB');
   const bytes = readFileSync(path);
   if (bytes.length > limit) throw new Error('input exceeds 128 MiB');
   const doc = CdrDocument.open(bytes, { verifyZipCrc: true, maxZipEntryBytes: limit, maxZipTotalBytes: 2 * limit,
     maxZipEntries: 10000, maxCpngFrameBytes: limit, maxCpngTotalBytes: 2 * limit, maxBitmapPixels: 16 * 1024 * 1024 });
   console.log(JSON.stringify({ file: path, sha256: createHash('sha256').update(bytes).digest('hex'),
-    zipIntegrity: doc.archive.zip ? 'verified' : 'not-applicable', ...inspectModernDocument(doc) }, null, 2));
+    zipIntegrity: doc.archive.zip ? 'verified' : 'not-applicable', probeRunBit0, ...inspectModernDocument(doc, { probeRunBit0 }) }, null, 2));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { main(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }

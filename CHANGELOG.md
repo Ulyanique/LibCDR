@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Explicitly reject an unknown modern text-run flag in the research inventory;
+  add an opt-in bounded probe, with speculative stories excluded from comparisons.
 - Extend modern text research with a bounded stream cache and a reproducible
   multiset comparison against supplied libcdr SVG pages; neither changes rendered text.
 - Set the unpublished JS development version to `0.1.0-dev.0` and document its

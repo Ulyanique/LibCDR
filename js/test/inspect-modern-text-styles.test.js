@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CdrDocument, decodeTxsm } from '../src/index.js';
+import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
 import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
@@ -65,6 +65,38 @@ test('descriptor candidate exposes a mixed-width heuristic mismatch without modi
   const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length), tail]);
   assert.equal(inspectModernTxsm(payload, 1700).descriptorText.text, 'AПB');
   assert.notEqual(decodeTxsm(payload).text, 'AПB');
+});
+
+test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothesis only', () => {
+  const source = synthetic();
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);
+  const at = source.indexOf(marker);
+  assert.ok(at > 0);
+  assert.equal(source.indexOf(marker, at + 1), -1);
+  const make = (extra, flags2 = 5) => Buffer.concat([
+    source.subarray(0, at + 4), u16(1), u16(0), u16(flags2), extra,
+    u32(3), Buffer.from('ENU', 'utf16le'), u32(2), Buffer.from('{}'), source.subarray(at + 10),
+  ]);
+  const payload = make(Buffer.concat([u32(1), Buffer.from('0')]));
+  assert.throws(() => inspectModernTxsm(payload, 1700), /unsupported run flags2 bit 0 at run 0/);
+  assert.throws(() => inspectModernTxsm(payload, 1800, { probeRunBit0: true }), /unsupported run flags2 bit 0/);
+  const parsed = inspectModernTxsm(payload, 1700, { probeRunBit0: true });
+  assert.equal(parsed.descriptorText.text, 'AB');
+  assert.equal(parsed.speculativeFields.length, 1);
+  assert.equal(parsed.speculativeFields[0].byteLength, 1);
+  assert.equal(parsed.speculativeFields[0].hexPrefix, '30');
+  assert.equal(parsed.speculativeFields[0].runIndex, 0);
+  const longField = inspectModernTxsm(make(Buffer.concat([u32(33), Buffer.alloc(33, 0xaa)])), 1700, { probeRunBit0: true }).speculativeFields[0];
+  assert.equal(longField.hexPrefix.length, 64);
+  assert.equal(longField.truncated, true);
+  assert.throws(() => inspectModernTxsm(make(u32(4097)), 1700, { probeRunBit0: true }), /speculative run field exceeds size limit/);
+  assert.throws(() => inspectModernTxsm(make(u32(4000)), 1700, { probeRunBit0: true }), /truncated/);
+  assert.throws(() => inspectModernTxsm(make(u32(1), 1), 1700, { probeRunBit0: true }), /unsupported run flags2 bit 0/);
+  const bytes = serializeRiff(listNode('RIFF', [leafNode('txsm', payload)], 'CDRT'));
+  const mock = /** @type {any} */ ({ version: { coreVersion: 1700 }, rootRiff: { root: walkRiff(bytes), bytes },
+    archive: { inlinePayloads: true, streamByPath: () => undefined } });
+  assert.equal(inspectModernDocument(mock).stories[0].status, 'unresolved');
+  assert.equal(inspectModernDocument(mock, { probeRunBit0: true }).stories[0].status, 'probed');
 });
 
 test('modern txsm inventory rejects unknown versions and malformed layouts', () => {
@@ -137,7 +169,14 @@ test('CLI rejects unknown version and reports X6 records with hash and CRC', () 
   const output = JSON.parse(execFileSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`], { encoding: 'utf8' }));
   assert.equal(output.coreVersion, 1600);
   assert.equal(output.zipIntegrity, 'verified');
+  assert.equal(output.probeRunBit0, false);
   assert.equal(output.sha256, '49bd506d3519257cc79f4b82e7790c9adac21e9b60a2412dcd208584abbe578e');
+  const probe = JSON.parse(execFileSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`, '--probe-run-bit0'], { encoding: 'utf8' }));
+  assert.equal(probe.probeRunBit0, true);
+  assert.ok(probe.stories.every(s => s.status === 'inspected'));
+  const badOption = spawnSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`, '--unknown'], { encoding: 'utf8' });
+  assert.notEqual(badOption.status, 0);
+  assert.match(badOption.stderr, /Usage/);
   const bad = spawnSync(process.execPath, [script, `${dir}/req06_text_sizes_v27.cdr`], { encoding: 'utf8' });
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /known CoreVersion/);
