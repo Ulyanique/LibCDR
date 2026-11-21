@@ -1247,6 +1247,11 @@ export interface DocumentDiagnostics {
   textLayout: { paragraphFrames: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
   textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
+  /** RIFF txsm leaves not examined by a lowered object. Classification follows the model, not proven ownership;
+   * may overlap unknownChunks. Counts include all records, examples are capped at 20. */
+  unassignedTextSources: { available: boolean; page: number; master: number; outside: number; unknown: number;
+    examples: { chunkOffset: number; pageOffset: number | null; parentForm: string | null;
+      scope: 'page' | 'master' | 'outside' | 'unknown' }[]; truncated: boolean };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

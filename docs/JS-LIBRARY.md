@@ -304,9 +304,17 @@ payload is unavailable, decoding threw (`invalid`), no text was extracted
 RIFF record was truncated. Empty can be intentional; these counts do not prove
 content loss. Each affected object's `textSourceIssues` lists the parsed RIFF
 chunk-header offsets and reasons; they are also included in its JSON summary.
-Content-page and master-page counts are separate. This covers lowered object
-scopes only, not arbitrary text records elsewhere in the container. A
-successfully extracted string is still heuristic and may be wrong.
+Content-page and master-page counts are separate. These issue counts cover only
+lowered object scopes. Separately, `diagnostics().unassignedTextSources` scans
+the parsed root RIFF for `txsm` leaves not examined in an object's scope. It
+counts them by the model's page/master classification, outside pages, and
+unknown page scope; examples include up to 20 RIFF chunk offsets, with
+`truncated` indicating additional examples. `available: false` means the root
+RIFF was unavailable, not that no records exist. Unassigned records can be
+metadata and may overlap `unknownChunks`; neither ownership nor text content is
+inferred. The scan covers only records visible in the parsed root RIFF, not all
+possible container streams or structures. A successfully extracted string is
+still heuristic and may be wrong.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain

@@ -507,6 +507,32 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);
 });
 
+test('ui: text sources outside objects are visible even when no objects were decoded', async () => {
+  const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
+    leafNode('txsm', Uint8Array.of(2))], 'CDRB'));
+  drop(window, new File([bytes], 'unassigned-text.cdr', { type: 'application/octet-stream' }));
+  await until(() => /Текстовые записи вне разобранных объектов: 2/.test(byId(document, 'notice').textContent ?? ''), 'unassigned text warning');
+  assert.match(byId(document, 'notice').textContent ?? '', /полнота содержимого не установлена/);
+  assert.match(byId(document, 'notice').textContent ?? '', /страницы 1 · мастер 0 · вне страниц 1/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи вне объектов\s*2/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи вне объектов\s*2.*RIFF @/);
+});
+
+test('ui: unavailable RIFF is not presented as a clean unassigned-text scan', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.rootRiff = null;
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re01_empty.cdr')], 'no-riff.cdr', { type: 'application/zip' }));
+    await until(() => /записи txsm вне объектов не проверены/i.test(byId(document, 'notice').textContent ?? ''), 'unavailable RIFF warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи вне объектов\s*не проверены/);
+    assert.match(byId(document, 'notice').textContent ?? '', /полнота содержимого не установлена/);
+  } finally { CdrDocument.open = original; }
+});
+
 test('ui: unrecognised object text records are visible on content and master pages', async () => {
   const flag = number => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
   const object = () => listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'obj');

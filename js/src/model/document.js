@@ -558,6 +558,10 @@ export class CdrDocument {
      * @type {Set<number>}
      */
     this._lowered = new Set();
+    /** RIFF text source offsets examined or explicitly skipped while lowering objects. @type {Set<number>} */
+    this._objectTextSourceOffsets = new Set();
+    /** Model page classification by RIFF page offset; not proof of original ownership. @type {Map<number, 'page'|'master'>} */
+    this._riffPageScopes = new Map();
     /**
      * How the document's appearance **style references** resolved. X7 objects
      * carry no colour of their own: each one names a `fild` / `outl` record and
@@ -859,6 +863,33 @@ export class CdrDocument {
   }
 
   /**
+   * Inventory txsm leaves which no lowered object's own-scope walk examined.
+   * Page scopes reflect the model's existing classification, not proven ownership.
+   * Unknown layouts may have a RIFF tree without an object/page lowering pass.
+   * @private
+   * @returns {{available: boolean, page: number, master: number, outside: number, unknown: number,
+   *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}}
+   */
+  _unassignedTextSources() {
+    /** @type {{available: boolean, page: number, master: number, outside: number, unknown: number,
+     *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}} */
+    const result = { available: Boolean(this.rootRiff?.root), page: 0, master: 0, outside: 0, unknown: 0, examples: [], truncated: false };
+    if (!this.rootRiff?.root) return result;
+    for (const chunk of this.rootRiff.root.walk()) {
+      if (chunk.isList || chunk.name !== 'txsm' || this._objectTextSourceOffsets.has(chunk.offset)) continue;
+      let parentPage = chunk.parent;
+      while (parentPage && !(parentPage.isList && parentPage.form === 'page')) parentPage = parentPage.parent;
+      const scope = parentPage ? (this._riffPageScopes.get(parentPage.offset) ?? 'unknown') : 'outside';
+      result[scope] += 1;
+      if (result.examples.length < 20) {
+        result.examples.push({ chunkOffset: chunk.offset, pageOffset: parentPage?.offset ?? null,
+          parentForm: chunk.parent?.form ?? null, scope });
+      } else result.truncated = true;
+    }
+    return result;
+  }
+
+  /**
    * What the parser found and what it could not name.
    *
    * A viewer shows a page; when a page looks empty, the useful question is
@@ -887,6 +918,8 @@ export class CdrDocument {
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
    *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *   unassignedTextSources: {available: boolean, page: number, master: number, outside: number, unknown: number,
+   *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},
    *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
@@ -933,6 +966,7 @@ export class CdrDocument {
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
       textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
       textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
+      unassignedTextSources: this._unassignedTextSources(),
       pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
@@ -1575,6 +1609,7 @@ export class CdrDocument {
     for (const pageChunk of pageChunks) {
       const streamName = this._primaryPageStream(pageChunk);
       const isMaster = streamName === 'masterPage.dat' || this._pageChunkIsMaster(pageChunk);
+      this._riffPageScopes.set(pageChunk.offset, isMaster ? 'master' : 'page');
       const page = isMaster ? null : this._pageForStream(streamName);
       const layers = this._lowerLayers(pageChunk, { payloadFor, refFor });
       const unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
@@ -2277,6 +2312,7 @@ export class CdrDocument {
     let characterStyle = null;
     for (const chunk of ownChunks) {
       if (chunk.name === 'txsm') {
+        if (!chunk.isList) this._objectTextSourceOffsets.add(chunk.offset);
         if (textContent !== null) {
           object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'skipped' });
           continue;

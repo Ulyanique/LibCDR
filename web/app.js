@@ -257,6 +257,12 @@ function describeTextSourceIssues(issues) {
   return { count, detail: `недоступны ${issues.unavailable} · ошибки разбора ${issues.invalid} · пусты или не распознаны ${issues.empty} · пропущены ${issues.skipped} · обрезаны ${issues.truncated}` };
 }
 
+/** @param {ReturnType<import('../js/src/model/document.js').CdrDocument['diagnostics']>['unassignedTextSources']} sources */
+function describeUnassignedTextSources(sources) {
+  return { count: sources.page + sources.master + sources.outside + sources.unknown,
+    detail: `страницы ${sources.page} · мастер ${sources.master} · вне страниц ${sources.outside} · область неизвестна ${sources.unknown}` };
+}
+
 /** @param {string} label @param {string} value @param {string} [tone] @returns {HTMLElement} */
 function fact(label, value, tone) {
   const wrapper = document.createElement('div');
@@ -465,6 +471,11 @@ async function loadCdr(file) {
   if (textSourceIssues?.count) {
     ui.facts.append(fact('Текстовые записи: требуют проверки', String(textSourceIssues.count), 'warn'));
   }
+  const unassignedText = info.diagnostics?.unassignedTextSources;
+  const unassignedSummary = unassignedText ? describeUnassignedTextSources(unassignedText) : null;
+  if (unassignedText && (!unassignedText.available || unassignedSummary?.count)) {
+    ui.facts.append(fact('Текстовые записи вне объектов', unassignedText.available ? String(unassignedSummary.count) : 'не проверены', 'warn'));
+  }
   const uniformStyleObjects = info.diagnostics?.textLayout.uniformStyleObjects ?? 0;
   if (uniformStyleObjects) {
     ui.facts.append(fact('Текст: один стиль на объект', String(uniformStyleObjects), 'warn'));
@@ -608,7 +619,9 @@ async function loadCdr(file) {
     const chunks = (info.diagnostics?.unknownChunks ?? []).map(
       (entry) => `${entry.name} ×${entry.count}`,
     );
-    const parts = ['На обычных страницах не найдено ни одного объекта: страница пустая'];
+    const parts = [unassignedSummary?.count || (unassignedText && !unassignedText.available)
+      ? 'На обычных страницах модель не обнаружила объектов; полнота содержимого не установлена'
+      : 'На обычных страницах не найдено ни одного объекта: страница пустая'];
     if (layers > 0) parts.push(`${layers} ${plural(layers, 'слой', 'слоя', 'слоёв')} без содержимого`);
     if (chunks.length > 0) parts.push(`неразобранные чанки: ${chunks.join(', ')}`);
     notes.push(`${parts.join(' · ')}.`);
@@ -634,6 +647,11 @@ async function loadCdr(file) {
   }
   if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
     notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}, неизвестный размер — ${textFallbacks.missingSize}. Для неизвестного размера SVG использует 12 pt; возможны неверные размеры или начертание.`);
+  }
+  if (unassignedText && !unassignedText.available) {
+    notes.push('Записи txsm вне объектов не проверены: дерево RIFF недоступно.');
+  } else if (unassignedSummary?.count) {
+    notes.push(`Текстовые записи вне разобранных объектов: ${unassignedSummary.count} (${unassignedSummary.detail}). Они не показаны как текст; их назначение не установлено. Эти записи могут также входить в неразобранные чанки.`);
   }
   if (textSourceIssues?.count) {
     notes.push(`Текстовые записи требуют проверки: ${textSourceIssues.count} (${textSourceIssues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены после уже найденного текста.`);
@@ -706,8 +724,10 @@ function diagnosticsBlock(doc) {
   } catch {
     return null;
   }
+  const unassigned = describeUnassignedTextSources(report.unassignedTextSources);
   if (report.objects === 0 && report.unknownChunks.length === 0 &&
-      report.master.drawable === 0 && report.master.unsupported === 0 && report.master.chunks === 0) return null;
+      report.master.drawable === 0 && report.master.unsupported === 0 && report.master.chunks === 0 &&
+      report.unassignedTextSources.available && !unassigned.count) return null;
   const details = document.createElement('details');
   details.className = 'tree';
   details.id = 'diagnostics';
@@ -751,6 +771,12 @@ function diagnosticsBlock(doc) {
   }
   if (report.textDecoding.textObjects) {
     row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
+  }
+  if (!report.unassignedTextSources.available) {
+    row('Текстовые записи вне объектов', 'не проверены: дерево RIFF недоступно');
+  } else if (unassigned.count) {
+    const examples = report.unassignedTextSources.examples.map(e => `@${e.chunkOffset} (${e.scope})`).join(', ');
+    row('Текстовые записи вне объектов', `${unassigned.count} · ${unassigned.detail} · RIFF ${examples}${report.unassignedTextSources.truncated ? ' …' : ''}`);
   }
   const textIssues = describeTextSourceIssues(report.textDecoding.sourceIssues);
   if (textIssues.count) row('Текстовые записи: требуют проверки', `${textIssues.count} · ${textIssues.detail}`);

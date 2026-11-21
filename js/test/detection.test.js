@@ -304,6 +304,47 @@ test('detection: missing and truncated txsm sources are visible', () => {
   assert.equal(lower(c => bytes.subarray(c.dataOffset, c.dataOffset + c.dataLength)).textSourceIssues[0].reason, 'truncated');
 });
 
+test('detection: unassigned text sources are counted by RIFF page scope without inventing content', () => {
+  const flag = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
+  const leaf = () => leafNode('txsm', new Uint8Array([1]));
+  const layer = () => listNode('LIST', [leaf()], 'layr');
+  const page = (master, contents) => listNode('LIST', [leafNode('flgs', flag(master ? 0x10000 : 0)), ...contents], 'page');
+  const bytes = serializeRiff(listNode('RIFF', [
+    page(true, [listNode('LIST', [layer()], 'gobj')]),
+    page(false, [leaf(), listNode('LIST', [layer(), listNode('LIST', [leaf()], 'obj')], 'gobj')]),
+    leaf(),
+  ], 'CDRB'));
+  const doc = CdrDocument.open(bytes);
+  const d = doc.diagnostics();
+  assert.deepEqual({ available: d.unassignedTextSources.available, page: d.unassignedTextSources.page,
+    master: d.unassignedTextSources.master, outside: d.unassignedTextSources.outside, unknown: d.unassignedTextSources.unknown },
+  { available: true, page: 2, master: 1, outside: 1, unknown: 0 });
+  assert.equal(d.textDecoding.sourceIssues.invalid, 1, 'object-owned bad record has its own diagnostic');
+  assert.equal(d.unassignedTextSources.examples.length, 4);
+  const txsmOffsets = [...doc.rootRiff.root.walk()].filter(c => c.name === 'txsm').map(c => c.offset);
+  assert.ok(d.unassignedTextSources.examples.every(e => txsmOffsets.includes(e.chunkOffset)));
+  assert.ok(d.unassignedTextSources.examples.some(e => e.scope === 'master' && e.pageOffset !== null));
+  assert.ok(d.unassignedTextSources.examples.some(e => e.scope === 'outside' && e.pageOffset === null));
+  assert.equal(doc.pages.flatMap(p => p.layers.flatMap(l => l.objects)).some(o => o.text), false);
+  /** @type {any} */ (doc)._riffPageScopes.clear();
+  const unknown = doc.diagnostics().unassignedTextSources;
+  assert.equal(unknown.unknown, 3);
+  assert.equal(unknown.outside, 1);
+});
+
+test('detection: unassigned text source examples are bounded and unavailable RIFF is explicit', () => {
+  const bytes = serializeRiff(listNode('RIFF', Array.from({ length: 25 }, () => leafNode('txsm', Uint8Array.of(1))), 'CDRB'));
+  const doc = CdrDocument.open(bytes);
+  let unassigned = doc.diagnostics().unassignedTextSources;
+  assert.equal(unassigned.outside, 25);
+  assert.equal(unassigned.examples.length, 20);
+  assert.equal(unassigned.truncated, true);
+  doc.rootRiff = null;
+  unassigned = doc.diagnostics().unassignedTextSources;
+  assert.equal(unassigned.available, false);
+  assert.equal(unassigned.outside, 0);
+});
+
 test('detection: out-of-range modern text stream indirection remains visible', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();

@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report `txsm` leaves in the parsed root RIFF that were not examined in a
+  lowered object's scope, including page/master/outside counts and bounded
+  examples, without assuming those records are visible text.
 - Retain object-scoped `txsm` source issues and expose separate content/master
   counts in diagnostics, viewer and corpus audit, including records skipped
   after a first text. Empty records are not assumed to be corrupt.

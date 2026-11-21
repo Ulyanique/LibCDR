@@ -65,6 +65,19 @@ test('corpus audit: object text records are counted separately for content and m
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('corpus audit: unassigned page and outside text sources are not silently discarded', () => {
+  const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
+    leafNode('txsm', Uint8Array.of(2))], 'CDRB'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-unassigned-text-'));
+  try {
+    const file = path.join(dir, 'unassigned.cdr');
+    writeFileSync(file, bytes);
+    const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
+    assert.deepEqual(report.summary.unassignedTextSources, { page: 1, master: 0, outside: 1, unknown: 0, filesUnavailable: 0 });
+    assert.equal(report.files[0].unassignedTextSources.examples.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('corpus audit: provisional page-size conflict is counted, not applied', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(sample)));
   const riff = archive.riff();
