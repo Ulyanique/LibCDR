@@ -251,11 +251,13 @@ function svgImageUrl(svgText) {
   return url;
 }
 
-/**
- * @param {string} label
- * @param {string} value
- * @returns {HTMLElement}
- */
+/** @param {import('../js/src/model/document.js').TextSourceIssueCounts} issues */
+function describeTextSourceIssues(issues) {
+  const count = issues.unavailable + issues.invalid + issues.empty + issues.skipped + issues.truncated;
+  return { count, detail: `недоступны ${issues.unavailable} · ошибки разбора ${issues.invalid} · пусты или не распознаны ${issues.empty} · пропущены ${issues.skipped} · обрезаны ${issues.truncated}` };
+}
+
+/** @param {string} label @param {string} value @param {string} [tone] @returns {HTMLElement} */
 function fact(label, value, tone) {
   const wrapper = document.createElement('div');
   if (tone) wrapper.className = `is-${tone}`;
@@ -459,6 +461,10 @@ async function loadCdr(file) {
     ui.facts.append(fact('Текст: предположения',
       `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize} · неизвестный размер ${textFallbacks.missingSize}`, 'warn'));
   }
+  const textSourceIssues = info.diagnostics ? describeTextSourceIssues(info.diagnostics.textDecoding.sourceIssues) : null;
+  if (textSourceIssues?.count) {
+    ui.facts.append(fact('Текстовые записи: требуют проверки', String(textSourceIssues.count), 'warn'));
+  }
   const uniformStyleObjects = info.diagnostics?.textLayout.uniformStyleObjects ?? 0;
   if (uniformStyleObjects) {
     ui.facts.append(fact('Текст: один стиль на объект', String(uniformStyleObjects), 'warn'));
@@ -629,6 +635,9 @@ async function loadCdr(file) {
   if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
     notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}, неизвестный размер — ${textFallbacks.missingSize}. Для неизвестного размера SVG использует 12 pt; возможны неверные размеры или начертание.`);
   }
+  if (textSourceIssues?.count) {
+    notes.push(`Текстовые записи требуют проверки: ${textSourceIssues.count} (${textSourceIssues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены после уже найденного текста.`);
+  }
   if (uniformStyleObjects) {
     notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG использует один стиль на объект; разные стили отдельных фрагментов пока не воспроизводятся. Это не означает, что каждый объект содержит разные стили.`);
   }
@@ -647,6 +656,10 @@ async function loadCdr(file) {
       (master.textLayout.paragraphFrames ? ` Абзацных рамок без вёрстки — ${master.textLayout.paragraphFrames}.` : '') +
       (master.textLayout.uniformStyleObjects ? ` Текстовых объектов с одним стилем на объект — ${master.textLayout.uniformStyleObjects}.` : '') +
       (master.textDecoding.textObjects ? ` Текстовых объектов с возможными ошибками декодирования — ${master.textDecoding.textObjects}.` : ''));
+  }
+  if (master) {
+    const issues = describeTextSourceIssues(master.textDecoding.sourceIssues);
+    if (issues.count) notes.push(`Мастер-страница: текстовых записей требуют проверки — ${issues.count} (${issues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены.`);
   }
   if (master && (master.unsupported || master.chunks)) {
     notes.push(`Мастер-страница: ${master.unsupported} ${plural(master.unsupported, 'объект', 'объекта', 'объектов')} без контура, растра или текста; неразобранных чанков — ${master.chunks}. Некоторые записи могут быть служебными; их назначение не установлено.`);
@@ -739,6 +752,10 @@ function diagnosticsBlock(doc) {
   if (report.textDecoding.textObjects) {
     row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
   }
+  const textIssues = describeTextSourceIssues(report.textDecoding.sourceIssues);
+  if (textIssues.count) row('Текстовые записи: требуют проверки', `${textIssues.count} · ${textIssues.detail}`);
+  const masterTextIssues = describeTextSourceIssues(report.master.textDecoding.sourceIssues);
+  if (masterTextIssues.count) row('Мастер-страница: текстовые записи требуют проверки', `${masterTextIssues.count} · ${masterTextIssues.detail}`);
   if (report.textLayout.paragraphFrames) {
     row('Абзацные рамки без вёрстки', String(report.textLayout.paragraphFrames));
   }

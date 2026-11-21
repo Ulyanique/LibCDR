@@ -507,6 +507,21 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);
 });
 
+test('ui: unrecognised object text records are visible on content and master pages', async () => {
+  const flag = number => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
+  const object = () => listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'obj');
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [leafNode('flgs', flag(0x10000)), object()], 'page'),
+    listNode('LIST', [leafNode('flgs', flag(0)), object()], 'page'),
+  ], 'CDRB'));
+  drop(window, new File([bytes], 'text-issues.cdr', { type: 'application/octet-stream' }));
+  await until(() => /Текстовые записи требуют проверки: 1/.test(byId(document, 'notice').textContent ?? ''), 'text source warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи: требуют проверки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница: текстовых записей требуют проверки — 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: требуют проверки.*ошибки разбора 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница: текстовые записи требуют проверки.*ошибки разбора 1/);
+});
+
 test('ui: master paragraph layout limitation is reported separately', async () => {
   const original = CdrDocument.open;
   CdrDocument.open = function (...args) {

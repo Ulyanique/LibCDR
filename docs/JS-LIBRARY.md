@@ -298,6 +298,15 @@ text-layout limitations. Text extraction currently relies on heuristics and can
 corrupt mixed-width text. `textDecoding.textObjects` counts text objects
 potentially affected on content and master pages (including edited text); it is
 not a count of confirmed errors and excludes stories not decoded as objects.
+`textDecoding.sourceIssues` separately counts object-scoped `txsm` records whose
+payload is unavailable, decoding threw (`invalid`), no text was extracted
+(`empty`), a later record was skipped after finding text (`skipped`), or the
+RIFF record was truncated. Empty can be intentional; these counts do not prove
+content loss. Each affected object's `textSourceIssues` lists the parsed RIFF
+chunk-header offsets and reasons; they are also included in its JSON summary.
+Content-page and master-page counts are separate. This covers lowered object
+scopes only, not arbitrary text records elsewhere in the container. A
+successfully extracted string is still heuristic and may be wrong.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain

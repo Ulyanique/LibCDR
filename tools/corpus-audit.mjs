@@ -33,6 +33,8 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   pageSizeCandidates: 0, pageSizeConflicts: 0, pageSizeUnresolved: 0,
   masterDrawable: 0, masterUnsupported: 0, masterGuides: 0, masterUnknownChunks: 0,
   masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0, masterTextParagraphFrames: 0, masterTextUniformStyleObjects: 0, masterTextDecodingObjects: 0,
+  textSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
+  masterTextSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -66,6 +68,7 @@ for (const path of files) {
     summary.textParagraphFrames += d.textLayout.paragraphFrames;
     summary.textUniformStyleObjects += d.textLayout.uniformStyleObjects;
     summary.textDecodingObjects += d.textDecoding.textObjects;
+    for (const key of Object.keys(summary.textSourceIssues)) summary.textSourceIssues[key] += d.textDecoding.sourceIssues[key];
     summary.pageSizeCandidates += d.pageSizeCandidates.candidates;
     summary.pageSizeConflicts += d.pageSizeCandidates.conflicts.length;
     summary.pageSizeUnresolved += d.pageSizeCandidates.unresolved;
@@ -81,6 +84,7 @@ for (const path of files) {
     summary.masterTextParagraphFrames += d.master.textLayout.paragraphFrames;
     summary.masterTextUniformStyleObjects += d.master.textLayout.uniformStyleObjects;
     summary.masterTextDecodingObjects += d.master.textDecoding.textObjects;
+    for (const key of Object.keys(summary.masterTextSourceIssues)) summary.masterTextSourceIssues[key] += d.master.textDecoding.sourceIssues[key];
     for (const style of Object.values(d.styles)) {
       summary.styleUnresolved += style.unresolved;
       summary.styleUnsupported += style.unsupported;

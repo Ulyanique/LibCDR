@@ -270,6 +270,69 @@ test('detection: raw inline master and new pages retain their own unknown record
   assert.deepEqual(report.unknownChunks.map((entry) => [entry.path, entry.count, entry.size]), [['wrap/test', 1, 2]]);
 });
 
+test('detection: unresolved object text stories are reported on content and master pages', () => {
+  const flag = number => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
+  const good = Uint8Array.of(5, 0, 0, 0, 72, 101, 108, 108, 111);
+  const object = children => listNode('LIST', children, 'obj');
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [leafNode('flgs', flag(0x10000)), object([leafNode('txsm', Uint8Array.of(1))])], 'page'),
+    listNode('LIST', [leafNode('flgs', flag(0)),
+      object([leafNode('txsm', Uint8Array.of(1)), leafNode('txsm', good), leafNode('txsm', good)]),
+      object([leafNode('txsm', new Uint8Array(8))])], 'page'),
+  ], 'CDRB'));
+  const doc = CdrDocument.open(bytes);
+  const report = doc.diagnostics();
+  assert.deepEqual(report.textDecoding.sourceIssues, { unavailable: 0, invalid: 1, empty: 1, skipped: 1, truncated: 0 });
+  assert.deepEqual(report.master.textDecoding.sourceIssues, { unavailable: 0, invalid: 1, empty: 0, skipped: 0, truncated: 0 });
+  const objects = [...doc.objects()];
+  const text = objects.find(o => o.text?.content === 'Hello');
+  assert.ok(text);
+  assert.deepEqual(text.textSourceIssues.map(i => i.reason), ['invalid', 'skipped']);
+  const offsets = [...doc.rootRiff.root.walk()].filter(c => c.name === 'txsm').map(c => c.offset);
+  assert.ok(text.textSourceIssues.every(i => offsets.includes(i.chunkOffset)));
+  assert.deepEqual(text.toJSON().textSourceIssues, text.textSourceIssues);
+  assert.equal(doc.masterPage.layers[0].objects[0].textSourceIssues[0].reason, 'invalid');
+});
+
+test('detection: missing and truncated txsm sources are visible', () => {
+  const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'obj')], 'CDRB'));
+  const node = walkRiff(bytes).children[0];
+  const doc = open('re02_rect.cdr');
+  const lower = (payloadFor) => /** @type {any} */ (doc)._lowerObject(node, { payloadFor, refFor: () => null }, new Set());
+  assert.equal(lower(() => undefined).textSourceIssues[0].reason, 'unavailable');
+  node.children[0].truncated = true;
+  assert.equal(lower(c => bytes.subarray(c.dataOffset, c.dataOffset + c.dataLength)).textSourceIssues[0].reason, 'truncated');
+});
+
+test('detection: out-of-range modern text stream indirection remains visible', () => {
+  const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */ const pages = [];
+  /** @param {any} node */ const collect = node => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  /** @type {any[]} */ const objects = [];
+  /** @param {any} node */ const findObjects = node => {
+    if ((node.formType ?? '').trim() === 'obj') objects.push(node);
+    for (const child of node.children ?? []) findObjects(child);
+  };
+  findObjects(pages[1]);
+  assert.ok(objects.length);
+  const descriptor = new Uint8Array(16), view = new DataView(descriptor.buffer);
+  view.setUint32(0, 2, true); view.setUint32(4, 20, true); view.setUint32(8, 0xffffffff, true);
+  objects[0].children.push(leafNode('txsm', descriptor));
+  archive.entries.find(entry => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  const doc = CdrDocument.open(writeArchive(archive.zip), { verifyZipCrc: true });
+  assert.equal(doc.diagnostics().textDecoding.sourceIssues.unavailable, 1);
+  const object = [...doc.objects()].find(o => o.textSourceIssues.length);
+  assert.ok(object);
+  assert.equal(object.textSourceIssues[0].reason, 'unavailable');
+  assert.ok(Number.isInteger(object.textSourceIssues[0].chunkOffset));
+});
+
 test('detection: pre-created modern page and master retain inserted page records', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();

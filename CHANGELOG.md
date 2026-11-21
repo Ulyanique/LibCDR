@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Retain object-scoped `txsm` source issues and expose separate content/master
+  counts in diagnostics, viewer and corpus audit, including records skipped
+  after a first text. Empty records are not assumed to be corrupt.
 - Warn that text extraction is heuristic and can corrupt mixed-width text;
   expose potentially affected text-object counts separately for content and
   master pages. Add descriptor-based research candidates without changing text.

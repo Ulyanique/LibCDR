@@ -1135,6 +1135,9 @@ export declare class CdrObject {
     spnd: number | null;
     txtjField: number | null;
   } | null;
+  /** Object-scoped txsm records not fully examined. Offsets refer to RIFF chunk headers.
+   * `empty` may be an intentional empty story, and `skipped` follows a story already decoded. */
+  textSourceIssues: { chunkOffset: number; reason: 'unavailable' | 'invalid' | 'empty' | 'skipped' | 'truncated' }[];
   children: CdrObject[];
   flags: number | null;
   usdn: number | null;
@@ -1192,6 +1195,14 @@ export interface DocumentSummary {
 }
 
 /** What the parser decoded, and what it could not name. */
+export interface TextSourceIssueCounts {
+  unavailable: number;
+  invalid: number;
+  empty: number;
+  skipped: number;
+  truncated: number;
+}
+
 export interface DocumentDiagnostics {
   pages: number;
   layers: number;
@@ -1216,7 +1227,7 @@ export interface DocumentDiagnostics {
     /** Decoded text objects with one SVG style and paragraph frames without frame layout. */
     textLayout: { paragraphFrames: number; uniformStyleObjects: number };
     /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
-    textDecoding: { textObjects: number } };
+    textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
     outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1235,7 +1246,7 @@ export interface DocumentDiagnostics {
    * uniformStyleObjects is not a count of confirmed mixed-style text. */
   textLayout: { paragraphFrames: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
-  textDecoding: { textObjects: number };
+  textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

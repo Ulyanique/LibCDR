@@ -46,6 +46,25 @@ test('corpus audit: reports provisional text styles in req06 v15', () => {
   assert.equal(report.summary.masterTextParagraphFrames, report.files[0].master.textLayout.paragraphFrames);
 });
 
+test('corpus audit: object text records are counted separately for content and master', () => {
+  const flag = number => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
+  const obj = () => listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'obj');
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [leafNode('flgs', flag(0x10000)), obj()], 'page'),
+    listNode('LIST', [leafNode('flgs', flag(0)), obj()], 'page'),
+  ], 'CDRB'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-text-issues-'));
+  try {
+    const file = path.join(dir, 'bad-text.cdr');
+    writeFileSync(file, bytes);
+    const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
+    assert.equal(report.summary.textSourceIssues.invalid, 1);
+    assert.equal(report.summary.masterTextSourceIssues.invalid, 1);
+    assert.equal(report.files[0].textDecoding.sourceIssues.invalid, 1);
+    assert.equal(report.files[0].master.textDecoding.sourceIssues.invalid, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('corpus audit: provisional page-size conflict is counted, not applied', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(sample)));
   const riff = archive.riff();

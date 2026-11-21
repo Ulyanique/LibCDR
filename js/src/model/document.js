@@ -116,6 +116,7 @@ const PAGE_CONSUMED = new Set(['flgs', 'spid', 'bbox', 'obbx']);
  */
 
 /** @typedef {{resolved: number, empty: number, unresolved: number, unsupported: number, missing: number[]}} StyleSummary */
+/** @typedef {{unavailable: number, invalid: number, empty: number, skipped: number, truncated: number}} TextSourceIssueCounts */
 
 /** @returns {StyleResolution} */
 function newStyleResolution() {
@@ -196,6 +197,9 @@ export class CdrObject {
     this.transparency = init.transparency ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
+    /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
+     * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
+    this.textSourceIssues = init.textSourceIssues ?? [];
     /** @type {CdrObject[]} */
     this.children = init.children ?? [];
     /** @type {number|null} raw `flgs` */
@@ -369,6 +373,7 @@ export class CdrObject {
         : null,
       stroke: this.stroke,
       text: this.text,
+      ...(this.textSourceIssues.length ? { textSourceIssues: this.textSourceIssues } : {}),
       flags: this.flags,
       usdn: this.usdn,
       spriteId: this.spriteId,
@@ -874,14 +879,14 @@ export class CdrDocument {
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
    *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number}},
+   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
    *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
-   *   textDecoding: {textObjects: number},
+   *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},
    *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
@@ -912,7 +917,8 @@ export class CdrDocument {
       master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
         unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-        textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 }, textDecoding: { textObjects: 0 } },
+        textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
+        textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
@@ -926,7 +932,7 @@ export class CdrDocument {
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
       textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
-      textDecoding: { textObjects: 0 },
+      textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
       pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
@@ -969,6 +975,9 @@ export class CdrDocument {
       if (object.geometry?.fittedOrigin) report.geometryFallbacks.shifted += 1;
       if (object.geometry?.fittedToBox) report.geometryFallbacks.stretched += 1;
       if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
+      for (const issue of object.textSourceIssues ?? []) {
+        if (Object.hasOwn(report.textDecoding.sourceIssues, issue.reason)) report.textDecoding.sourceIssues[issue.reason] += 1;
+      }
       if (object.text?.inferredSpndStyle) report.textFallbacks.spndStyle += 1;
       if (object.text?.documentSizeFallback) report.textFallbacks.documentSize += 1;
       if (object.text && !object.text.fontSizePt) report.textFallbacks.missingSize += 1;
@@ -1042,6 +1051,9 @@ export class CdrDocument {
         if (object.kind === 'guide') report.master.guides += 1;
         else if (hasShape) report.master.drawable += 1;
         else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.master.unsupported += 1;
+        for (const issue of object.textSourceIssues ?? []) {
+          if (Object.hasOwn(report.master.textDecoding.sourceIssues, issue.reason)) report.master.textDecoding.sourceIssues[issue.reason] += 1;
+        }
         if (object.text?.inferredSpndStyle) report.master.textFallbacks.spndStyle += 1;
         if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
         if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
@@ -2264,20 +2276,30 @@ export class CdrDocument {
     /** @type {import('../payload/txsm.js').TxsmCharacterStyle|null} */
     let characterStyle = null;
     for (const chunk of ownChunks) {
-      if (chunk.name === 'txsm' && textContent === null) {
+      if (chunk.name === 'txsm') {
+        if (textContent !== null) {
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'skipped' });
+          continue;
+        }
         const payload = helpers.payloadFor(chunk);
-        if (payload) {
-          try {
-            const decoded = decodeTxsm(payload);
-            characterStyle = decoded.character ?? characterStyle;
-            if (decoded.text) {
-              textContent = decoded.text;
-              object.kind = 'text';
-              object.name = decoded.text;
-            }
-          } catch {
-            /* ignore */
+        if (!payload) {
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'unavailable' });
+          continue;
+        }
+        try {
+          const decoded = decodeTxsm(payload);
+          characterStyle = decoded.character ?? characterStyle;
+          if (decoded.text) {
+            textContent = decoded.text;
+            object.kind = 'text';
+            object.name = decoded.text;
+            if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
+          } else {
+            object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: chunk.truncated ? 'truncated' : 'empty' });
           }
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: chunk.truncated ? 'truncated' : 'invalid' });
         }
       } else if (chunk.name === 'stlt' && fontSizePt === null) {
         const payload = helpers.payloadFor(chunk);
