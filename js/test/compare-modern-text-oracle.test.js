@@ -59,6 +59,18 @@ test('controlled real req06 stories match a synthetic SVG without applying candi
   assert.equal(result.unresolvedStories, 0);
 });
 
+test('real mixed-width req06 backup can be compared against a synthetic split-span SVG', () => {
+  const bytes = readFileSync(new URL('../../samples/req06_text_sizes/Резервная_копия_req06_text_sizes_v21.cdr', import.meta.url));
+  const inventory = inspectModernDocument(CdrDocument.open(bytes, { verifyZipCrc: true }));
+  const text = '<text><tspan>\nArial 12\n</tspan><tspan>\nArial 24 Bold</tspan><tspan>\n\n</tspan>' +
+    '<tspan>\nArial 48 Italic</tspan><tspan>\n\n</tspan><tspan>\nПривет, мир!</tspan></text>';
+  const paragraph = '<text><tspan>\nLorem ipsum dolor sit amet, consectetur adipiscing elit. Sed consequat felis scelerisque eros mattis, eget porta sem</tspan></text>';
+  const result = compareModernText(inventory, doc(text + paragraph));
+  assert.equal(result.candidate.matched, 2);
+  assert.equal(result.heuristic.matched, 1);
+  assert.equal(result.differingStories, 1);
+});
+
 test('CLI accepts pages and rejects duplicates and XML doctype', () => {
   const dir = mkdtempSync(join(tmpdir(), 'libcdr-modern-oracle-'));
   try {

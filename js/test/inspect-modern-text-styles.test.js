@@ -136,6 +136,22 @@ test('known-version req06 files show one paragraph and explicit story records', 
   }
 });
 
+test('real req06 backup exposes mixed-width decoding loss without changing the model', () => {
+  const name = 'Резервная_копия_req06_text_sizes_v21.cdr';
+  const doc = CdrDocument.open(readFileSync(`${dir}/${name}`), { verifyZipCrc: true });
+  const svgBefore = doc.toSVG({ pageIndex: 1 });
+  const inventory = inspectModernDocument(doc);
+  const story = inventory.stories.find(s => s.chunkOffset === 3840);
+  assert.ok(story && story.status === 'inspected');
+  assert.equal(story.runCount, 4);
+  assert.equal(story.descriptorText.text, 'Arial 12\rArial 24 Bold\rArial 48 Italic\rПривет, мир!');
+  assert.notEqual(story.decodedText, story.descriptorText.text);
+  assert.ok([...doc.objects()].some(o => o.text?.content === story.decodedText));
+  assert.ok(svgBefore.includes(story.decodedText));
+  assert.equal(doc.toSVG({ pageIndex: 1 }), svgBefore);
+  assert.equal(doc.diagnostics().textDecoding.textObjects, 2);
+});
+
 test('stream cache evicts least recently used and does not retain empty or oversized streams', () => {
   const counts = new Map();
   const read = boundedStreamReader(path => {
