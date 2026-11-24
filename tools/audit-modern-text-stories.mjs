@@ -12,12 +12,30 @@ const INSPECTOR = fileURLToPath(new URL('./inspect-modern-text-styles.mjs', impo
 const MAX_INPUT = 128 * 1024 * 1024, MAX_OUTPUT = 32 * 1024 * 1024;
 const REASON_LIMIT = 2048;
 
+/** Classify descriptor unit widths, not Unicode characters, glyphs or encodings. */
+export function classifyWidths(story) {
+  if (!Number.isSafeInteger(story?.characterCount) || story.characterCount < 0 || !Array.isArray(story.usage)) return 'unknown';
+  let total = 0, wide = 0;
+  for (const entry of story.usage) {
+    const n = entry?.describedCharacters, w = entry?.twoByteCharacters;
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(w) || n < 0 || w < 0 || w > n) return 'unknown';
+    total += n; wide += w;
+    if (!Number.isSafeInteger(total) || !Number.isSafeInteger(wide)) return 'unknown';
+  }
+  if (total !== story.characterCount) return 'unknown';
+  if (!total) return 'empty';
+  if (!wide) return 'singleByte';
+  if (wide === total) return 'twoByte';
+  return 'mixed';
+}
+
 /** Summarise only inspected stories. Probed stories and unresolved ones are not folded into evidence counts. */
 export function summarizeStories(inventory) {
   if (!Array.isArray(inventory?.stories)) throw new Error('invalid story inventory');
   const counts = { stories: inventory.stories.length, inspected: 0, unresolved: 0, probed: 0,
     candidates: 0, candidateUnresolved: 0, heuristicMissing: 0, equal: 0, different: 0,
-    multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0 };
+    multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
+    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 };
   const exceptions = [];
   for (const story of inventory.stories) {
     if (story?.status === 'unresolved') {
@@ -32,6 +50,9 @@ export function summarizeStories(inventory) {
     }
     if (story?.status !== 'inspected') throw new Error('unknown story status');
     counts.inspected++;
+    const widthKind = classifyWidths(story);
+    const widthKey = { singleByte: 'widthSingleByte', twoByte: 'widthTwoByte', mixed: 'widthMixed', empty: 'widthEmpty', unknown: 'widthUnknown' }[widthKind];
+    counts[widthKey]++;
     if (story.runCount > 1) counts.multipleRuns++;
     if (story.usage?.some(entry => entry.twoByteCharacters > 0)) counts.twoByteUnits++;
     if (story.unmatchedStyleIndices?.length) counts.unmatchedKeys++;
@@ -44,10 +65,10 @@ export function summarizeStories(inventory) {
       counts.candidates++;
       if (typeof story.decodedText !== 'string') { counts.heuristicMissing++; comparison = 'heuristic-missing'; }
       else if (candidate.text === story.decodedText) { counts.equal++; comparison = 'equal'; }
-      else { counts.different++; comparison = 'different'; }
+      else { counts.different++; comparison = 'different'; if (widthKind === 'mixed') counts.differentMixedWidth++; }
     }
     if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0) {
-      exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'inspected-note', comparison,
+      exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'inspected-note', comparison, widthKind,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
         unmatchedStyleIndices: story.unmatchedStyleIndices ?? [], remainingBytes: story.remainingBytes ?? null });
     }
@@ -78,7 +99,8 @@ function main() {
   if (!files.length) throw new Error('no CDR inputs');
   const summary = { files: files.length, inspectedFiles: 0, versionUninspected: 0, errors: 0, timeouts: 0,
     stories: 0, inspected: 0, unresolved: 0, probed: 0, candidates: 0, candidateUnresolved: 0,
-    heuristicMissing: 0, equal: 0, different: 0, multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0 };
+    heuristicMissing: 0, equal: 0, different: 0, multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
+    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -117,6 +139,7 @@ function main() {
     'Version-uninspected files are not evidence of a complete or valid document',
     'Only single-frame, single-paragraph, no-path stories are inspected; exceptions are retained',
     'Probed stories use an unverified hypothesis and are excluded from candidate and match totals',
+    'Width categories count descriptor units, not Unicode characters, glyphs or encodings',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;

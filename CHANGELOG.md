@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Group inspected text stories by descriptor-unit widths in the research audit,
+  without treating unit counts as Unicode characters or confirming encodings.
 - Add an isolated, time-bounded modern text corpus audit that retains exceptions
   and keeps speculative probes separate from inspected-story comparisons.
 - Explicitly reject an unknown modern text-run flag in the research inventory;

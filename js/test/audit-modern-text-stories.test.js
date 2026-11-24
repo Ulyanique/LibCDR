@@ -5,16 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
+import { classifyWidths, summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
 
 const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs', import.meta.url));
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
-const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, usage: [],
+const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
+  usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
   unmatchedStyleIndices: [], remainingBytes: 0, descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
   const report = summarizeStories({ stories: [
-    story({ status: 'candidate', text: 'A' }, 'A', { runCount: 2, usage: [{ twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4 }),
+    story({ status: 'candidate', text: 'A' }, 'A', { runCount: 2, characterCount: 2,
+      usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4 }),
     story({ status: 'candidate', text: 'B' }, 'C'),
     story({ status: 'candidate', text: 'D' }, null),
     story({ status: 'unresolved', reason: 'unknown encoding' }, 'E'),
@@ -23,7 +25,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
   ] });
   assert.deepEqual(report.counts, { stories: 6, inspected: 4, unresolved: 1, probed: 1, candidates: 3,
     candidateUnresolved: 1, heuristicMissing: 1, equal: 1, different: 1, multipleRuns: 1,
-    twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1 });
+    twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1,
+    widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -34,6 +37,22 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
   assert.equal(report.exceptions[5].reason, 'multi-frame');
   assert.throws(() => summarizeStories({ stories: [{ status: 'other' }] }), /unknown story status/);
   assert.throws(() => summarizeStories({}), /invalid story inventory/);
+});
+
+test('descriptor width categories reject inconsistent counts and do not infer encodings', () => {
+  const entry = (n, w) => ({ describedCharacters: n, twoByteCharacters: w });
+  assert.equal(classifyWidths({ characterCount: 4, usage: [entry(2, 0), entry(2, 0)] }), 'singleByte');
+  assert.equal(classifyWidths({ characterCount: 4, usage: [entry(4, 4)] }), 'twoByte');
+  assert.equal(classifyWidths({ characterCount: 4, usage: [entry(1, 1), entry(3, 0)] }), 'mixed');
+  assert.equal(classifyWidths({ characterCount: 0, usage: [] }), 'empty');
+  assert.equal(classifyWidths({ characterCount: 3, usage: [entry(4, 2)] }), 'unknown');
+  assert.equal(classifyWidths({ characterCount: 4, usage: [entry(4, 5)] }), 'unknown');
+  assert.equal(classifyWidths({ characterCount: -1, usage: [] }), 'unknown');
+  assert.equal(classifyWidths({ characterCount: 1 }), 'unknown');
+  const result = summarizeStories({ stories: [story({ status: 'candidate', text: 'A' }, 'B',
+    { characterCount: 2, usage: [entry(2, 1)] })] });
+  assert.equal(result.counts.differentMixedWidth, 1);
+  assert.equal(result.exceptions[0].widthKind, 'mixed');
 });
 
 test('corpus modern text CLI audits CRC-checked samples and reports unknown version without guessing', () => {
@@ -57,6 +76,20 @@ test('corpus modern text CLI audits CRC-checked samples and reports unknown vers
     assert.equal(valid.sha256, '49bd506d3519257cc79f4b82e7790c9adac21e9b60a2412dcd208584abbe578e');
     assert.equal(report.files.find(f => f.file === 'unknown.cdr').status, 'version-uninspected');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('corpus modern text CLI locates mixed-width disagreement in the controlled req06 backup', () => {
+  const path = fileURLToPath(new URL('../../samples/req06_text_sizes/Резервная_копия_req06_text_sizes_v21.cdr', import.meta.url));
+  const run = spawnSync(process.execPath, [script, path], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.summary.widthSingleByte, 1);
+  assert.equal(report.summary.widthMixed, 1);
+  assert.equal(report.summary.differentMixedWidth, 1);
+  const note = report.files[0].exceptions.find(item => item.comparison === 'different');
+  assert.equal(note.chunkOffset, 3840);
+  assert.equal(note.widthKind, 'mixed');
+  assert.equal(note.remainingBytes, 4);
 });
 
 test('corpus modern text CLI reports a per-file timeout with a nonzero exit', () => {
