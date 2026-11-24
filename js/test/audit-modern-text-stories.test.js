@@ -41,6 +41,21 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
   assert.throws(() => summarizeStories({}), /invalid story inventory/);
 });
 
+test('exceptions retain separate RIFF and payload provenance for all story statuses', () => {
+  const source = { chunkOffset: 12, stream: 'content/data/page1.dat', payloadOffset: 80, payloadSize: 100 };
+  const result = summarizeStories({ stories: [
+    story({ status: 'candidate', text: 'A' }, 'B', source),
+    { ...source, status: 'unresolved', reason: 'unknown' },
+    { ...source, status: 'probed', speculativeFields: [] },
+    { status: 'unresolved', reason: 'missing' },
+  ] });
+  for (const item of result.exceptions.slice(0, 3)) {
+    for (const [key, value] of Object.entries(source)) assert.equal(item[key], value);
+  }
+  assert.equal(result.exceptions[3].stream, null);
+  assert.equal(result.exceptions[3].payloadOffset, null);
+});
+
 test('descriptor width categories reject inconsistent counts and do not infer encodings', () => {
   const entry = (n, w) => ({ describedCharacters: n, twoByteCharacters: w });
   assert.equal(classifyWidths({ characterCount: 4, usage: [entry(2, 0), entry(2, 0)] }), 'singleByte');
@@ -105,6 +120,9 @@ test('corpus modern text CLI locates mixed-width disagreement in the controlled 
   assert.equal(report.summary.differentMixedWidth, 1);
   const note = report.files[0].exceptions.find(item => item.comparison === 'different');
   assert.equal(note.chunkOffset, 3840);
+  assert.equal(note.stream, 'content/data/page1.dat');
+  assert.equal(note.payloadOffset, 26584);
+  assert.equal(note.payloadSize, 10790);
   assert.equal(note.widthKind, 'mixed');
   assert.equal(note.remainingBytes, 4);
 });

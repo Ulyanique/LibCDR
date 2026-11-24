@@ -37,16 +37,20 @@ export function summarizeStories(inventory) {
     multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
     widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0 };
+  /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
+    // chunkOffset addresses the RIFF tree; payloadOffset addresses the stream (or inline RIFF).
+    const source = { chunkOffset: story?.chunkOffset ?? null, stream: story?.stream ?? null,
+      payloadOffset: story?.payloadOffset ?? null, payloadSize: story?.payloadSize ?? null };
     if (story?.status === 'unresolved') {
       counts.unresolved++;
-      exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'unresolved', reason: story.reason ?? 'unknown' });
+      exceptions.push({ ...source, status: 'unresolved', reason: story.reason ?? 'unknown' });
       continue;
     }
     if (story?.status === 'probed') {
       counts.probed++;
-      exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'probed', speculativeFields: story.speculativeFields ?? [] });
+      exceptions.push({ ...source, status: 'probed', speculativeFields: story.speculativeFields ?? [] });
       continue;
     }
     if (story?.status !== 'inspected') throw new Error('unknown story status');
@@ -75,7 +79,7 @@ export function summarizeStories(inventory) {
       else { counts.different++; comparison = 'different'; if (widthKind === 'mixed') counts.differentMixedWidth++; }
     }
     if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0) {
-      exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'inspected-note', comparison, widthKind,
+      exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
         unmatchedStyleIndices: story.unmatchedStyleIndices ?? [], remainingBytes: story.remainingBytes ?? null,
         remainingHexPrefix: story.remainingHexPrefix ?? null, remainingTruncated: story.remainingTruncated ?? null });

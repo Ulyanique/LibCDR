@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Preserve RIFF and payload stream coordinates in modern text audit exceptions.
 - Inventory uninterpreted text-story tail patterns and expose bounded hex prefixes
   in research audit exceptions; do not assign them format semantics.
 - Group inspected text stories by descriptor-unit widths in the research audit,
