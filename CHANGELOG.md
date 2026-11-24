@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inventory uninterpreted text-story tail patterns and expose bounded hex prefixes
+  in research audit exceptions; do not assign them format semantics.
 - Group inspected text stories by descriptor-unit widths in the research audit,
   without treating unit counts as Unicode characters or confirming encodings.
 - Add an isolated, time-bounded modern text corpus audit that retains exceptions

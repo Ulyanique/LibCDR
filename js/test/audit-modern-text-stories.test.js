@@ -11,12 +11,13 @@ const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs'
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
 const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
   usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
-  unmatchedStyleIndices: [], remainingBytes: 0, descriptorText: candidate, decodedText, ...extra });
+  unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false,
+  descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
   const report = summarizeStories({ stories: [
     story({ status: 'candidate', text: 'A' }, 'A', { runCount: 2, characterCount: 2,
-      usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4 }),
+      usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4, remainingHexPrefix: '00000000' }),
     story({ status: 'candidate', text: 'B' }, 'C'),
     story({ status: 'candidate', text: 'D' }, null),
     story({ status: 'unresolved', reason: 'unknown encoding' }, 'E'),
@@ -26,7 +27,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
   assert.deepEqual(report.counts, { stories: 6, inspected: 4, unresolved: 1, probed: 1, candidates: 3,
     candidateUnresolved: 1, heuristicMissing: 1, equal: 1, different: 1, multipleRuns: 1,
     twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1,
-    widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 });
+    widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
+    tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -53,6 +55,21 @@ test('descriptor width categories reject inconsistent counts and do not infer en
     { characterCount: 2, usage: [entry(2, 1)] })] });
   assert.equal(result.counts.differentMixedWidth, 1);
   assert.equal(result.exceptions[0].widthKind, 'mixed');
+});
+
+test('tail patterns are counted without assigning semantics, including missing and nonzero data', () => {
+  const candidate = { status: 'candidate', text: 'x' };
+  const result = summarizeStories({ stories: [
+    story(candidate, 'x'),
+    story(candidate, 'x', { remainingBytes: 4, remainingHexPrefix: '00000000' }),
+    story(candidate, 'x', { remainingBytes: 4, remainingHexPrefix: '01000000' }),
+    story(candidate, 'x', { remainingBytes: 40, remainingHexPrefix: 'ff'.repeat(32), remainingTruncated: true }),
+    story(candidate, 'x', { remainingBytes: null, remainingHexPrefix: null }),
+    { status: 'probed' },
+  ] });
+  assert.deepEqual([result.counts.tailNone, result.counts.tailFourZeroBytes, result.counts.tailOther, result.counts.tailUnknown], [1, 1, 2, 1]);
+  assert.equal(result.exceptions[2].remainingTruncated, true);
+  assert.equal(result.exceptions[2].remainingHexPrefix.length, 64);
 });
 
 test('corpus modern text CLI audits CRC-checked samples and reports unknown version without guessing', () => {
@@ -90,6 +107,18 @@ test('corpus modern text CLI locates mixed-width disagreement in the controlled 
   assert.equal(note.chunkOffset, 3840);
   assert.equal(note.widthKind, 'mixed');
   assert.equal(note.remainingBytes, 4);
+});
+
+test('req06 version pair exposes the observed four-zero tail without interpreting it', () => {
+  for (const [version, none, zero] of [['v21', 5, 0], ['v22', 0, 5]]) {
+    const run = spawnSync(process.execPath, [script, sample(version)], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.summary.tailNone, none);
+    assert.equal(report.summary.tailFourZeroBytes, zero);
+    assert.equal(report.summary.tailOther, 0);
+    if (zero) assert.ok(report.files[0].exceptions.every(note => note.remainingHexPrefix === '00000000'));
+  }
 });
 
 test('corpus modern text CLI reports a per-file timeout with a nonzero exit', () => {

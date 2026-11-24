@@ -35,7 +35,8 @@ export function summarizeStories(inventory) {
   const counts = { stories: inventory.stories.length, inspected: 0, unresolved: 0, probed: 0,
     candidates: 0, candidateUnresolved: 0, heuristicMissing: 0, equal: 0, different: 0,
     multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
-    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 };
+    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
+    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0 };
   const exceptions = [];
   for (const story of inventory.stories) {
     if (story?.status === 'unresolved') {
@@ -53,6 +54,12 @@ export function summarizeStories(inventory) {
     const widthKind = classifyWidths(story);
     const widthKey = { singleByte: 'widthSingleByte', twoByte: 'widthTwoByte', mixed: 'widthMixed', empty: 'widthEmpty', unknown: 'widthUnknown' }[widthKind];
     counts[widthKey]++;
+    // This is a byte-pattern inventory, not an interpretation of the tail.
+    if (!Number.isSafeInteger(story.remainingBytes) || story.remainingBytes < 0 ||
+        typeof story.remainingHexPrefix !== 'string') counts.tailUnknown++;
+    else if (story.remainingBytes === 0 && story.remainingHexPrefix === '') counts.tailNone++;
+    else if (story.remainingBytes === 4 && story.remainingHexPrefix === '00000000') counts.tailFourZeroBytes++;
+    else counts.tailOther++;
     if (story.runCount > 1) counts.multipleRuns++;
     if (story.usage?.some(entry => entry.twoByteCharacters > 0)) counts.twoByteUnits++;
     if (story.unmatchedStyleIndices?.length) counts.unmatchedKeys++;
@@ -70,7 +77,8 @@ export function summarizeStories(inventory) {
     if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0) {
       exceptions.push({ chunkOffset: story.chunkOffset ?? null, status: 'inspected-note', comparison, widthKind,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
-        unmatchedStyleIndices: story.unmatchedStyleIndices ?? [], remainingBytes: story.remainingBytes ?? null });
+        unmatchedStyleIndices: story.unmatchedStyleIndices ?? [], remainingBytes: story.remainingBytes ?? null,
+        remainingHexPrefix: story.remainingHexPrefix ?? null, remainingTruncated: story.remainingTruncated ?? null });
     }
   }
   return { counts, exceptions };
@@ -100,7 +108,8 @@ function main() {
   const summary = { files: files.length, inspectedFiles: 0, versionUninspected: 0, errors: 0, timeouts: 0,
     stories: 0, inspected: 0, unresolved: 0, probed: 0, candidates: 0, candidateUnresolved: 0,
     heuristicMissing: 0, equal: 0, different: 0, multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
-    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0 };
+    widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
+    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -140,6 +149,7 @@ function main() {
     'Only single-frame, single-paragraph, no-path stories are inspected; exceptions are retained',
     'Probed stories use an unverified hypothesis and are excluded from candidate and match totals',
     'Width categories count descriptor units, not Unicode characters, glyphs or encodings',
+    'Tail categories describe bytes after the text terminator, not their meaning; exception prefixes may contain file data',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;
