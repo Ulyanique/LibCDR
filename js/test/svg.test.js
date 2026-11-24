@@ -195,6 +195,18 @@ test('svg: multi-page export and page selection', () => {
   assert.throws(() => doc.toSVG({ pageIndex: 5 }), /page 5 not found/);
 });
 
+test('svg: a selected page uses its own model size, not the document default', () => {
+  const doc = open('re25_page2');
+  doc.pages[1].size = { width: 150, height: 300 };
+  const svg = doc.toSVG({ pageIndex: 2, background: '#ffffff' });
+  assert.match(svg, /width="150mm" height="300mm" viewBox="0 0 150 300"/);
+  assert.match(svg, /<rect x="0" y="0" width="150" height="300" fill="#ffffff"\/>/);
+  assert.match(svg, /translate\(75 150\) scale\(1 -1\)/);
+  assert.match(doc.toSVG({ pageIndex: 1 }), /width="210mm" height="297mm"/);
+  assert.match(doc.toSVG(), /width="210mm" height="297mm"/, 'a composite retains the shared frame');
+  assert.match(doc.toSVG({ pageIndex: 2, origin: 'bottom-left' }), /translate\(0 300\) scale\(1 -1\)/);
+});
+
 test('svg: content frame widens the viewBox past the sheet', () => {
   const doc = open('re03_rect_fill_c100');
   // Everything sits on the sheet here, so both frames agree.

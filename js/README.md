@@ -7,18 +7,22 @@ Built on the reverse-engineered format description in the repository:
 [`docs/CDR-FORMAT-SPEC.md`](../docs/CDR-FORMAT-SPEC.md) ·
 implementation notes: [`docs/JS-LIBRARY.md`](../docs/JS-LIBRARY.md).
 
+From the repository root:
+
 ```bash
-npm install @libcdr/cdr
-# or straight from the repo
-node --experimental-default-type=module bin/cdr-js.js info drawing.cdr
+node js/bin/cdr-js.js info drawing.cdr
 ```
+
+The current `0.1.0-dev.0` version is pre-release development, not a stable
+release. See [JS versioning](../docs/JS-VERSIONING.md). Release and installation
+instructions will be verified when a release is prepared.
 
 ## What it does
 
 | Capability | Status |
 |------------|--------|
-| Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | ✅ full object graph |
-| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | ✅ full object graph — chunk sizes come from the trailing table, appearance from the `fild`/`outl` styles |
+| Open modern CDR (X8 … 2026, CoreVersion 1600–2600) | Partial object graph; not all objects and effects are decoded |
+| Open X7 (CoreVersion 1500, `CDRF`, compressed `riffData.cdr`) | Partial object graph — chunk sizes come from the trailing table, appearance from the `fild`/`outl` styles |
 | Inspect ZIP / RIFF / indirection / payloads | ✅ |
 | Pages, layers, groups, shapes, text, fills, strokes, font sizes, layer names | ✅ |
 | SVG preview export, JSON document graph, ASCII tree | ✅ |
@@ -64,6 +68,61 @@ for (const bitmap of doc.bitmaps()) {
 // Or just verify that a file is re-serialised losslessly
 doc.write().length === readFileSync('drawing.cdr').length; // true
 ```
+
+## Resource limits and untrusted files
+
+ZIP-based CDRs can be opened with optional preflight limits:
+
+```js
+const doc = CdrDocument.open(bytes, {
+  maxZipEntryBytes: 128 * 1024 * 1024,
+  maxZipTotalBytes: 256 * 1024 * 1024,
+  maxZipEntries: 10000,
+  maxCpngFrameBytes: 128 * 1024 * 1024,
+  maxCpngTotalBytes: 256 * 1024 * 1024,
+  maxBitmapPixels: 16 * 1024 * 1024,
+});
+```
+
+These non-negative safe integers are **not enabled by default** in the library.
+The total is the sum of declared uncompressed ZIP entry sizes, including entries
+not read, with stored entries counted at the larger of stored and declared size.
+A DEFLATE entry cannot produce more than its declared size. The web viewer uses
+these example limits and rejects uploaded CDRs over 128 MiB before reading.
+
+The CPng limits cap actual output per frame and across all frames in one root
+RIFF, including X7 archives and bare legacy RIFF. `maxBitmapPixels` limits each
+`Bitmaps.dat` image and embedded OLE presentation, not their total; normal
+opening of a recognised layout checks the bitmap stream even if no decoded
+object references it. With
+`enrich: false`, the check happens when `bitmaps()` is called. A limit violation
+throws `ResourceLimitError` rather than returning a partial document. `decodeBmp` and
+`bmpToPng` also accept an optional `maxPixels`; the viewer limits its BMP/DIB
+and PNG Corel previews to 4,194,304 pixels and PNG preview data to 16 MiB,
+reporting when it cannot show a preview. PNG dimensions are checked before
+browser decoding, but this does not validate or limit compressed data inside
+PNG chunks. Malformed `Bitmaps.dat` records with incomplete pixel layouts are
+not exposed as images; a warning notes that subsequent records were not scanned.
+Unreadable or unrecognised embedded fonts are reported in document warnings and
+`diagnostics()` when fonts are inspected; a missing font table is not itself an
+error. Font family extraction is heuristic and a clean report does not prove
+that every font or text run is rendered correctly.
+
+These limits are not a complete security boundary or a memory/time budget:
+other raster paths, PNG chunk decompression, nested formats, repeated reads,
+intermediate copies and processing time are not bounded by them. Raw RIFF
+bypasses ZIP limits. Treat untrusted inputs as unsafe and use isolation and
+external resource controls until these gaps are addressed.
+
+ZIP CRC-32 is not checked by default. Pass `verifyZipCrc: true` to
+`CdrDocument.open` or `CdrArchive.open` to verify the size and CRC of **every**
+ZIP entry before parsing, including normally unused entries. The call throws on
+mismatch, decompression failure, or an unsupported compression method; bare
+RIFF has no ZIP CRC to check. Verification decompresses entries and normal
+parsing may decompress them again, so apply budgets and allow extra time and
+memory. `ZipEntry.verifyCrc()` and `ZipArchive.verifyCrc()` are also available
+for explicit checks. CRC-32 detects accidental corruption, not authenticity or
+malicious tampering; it is not a security boundary.
 
 ## Object model at a glance
 

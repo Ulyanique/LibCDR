@@ -22,7 +22,7 @@
  * @module container/zcf
  */
 
-import { BinaryError, UnsupportedFormatError } from '../errors.js';
+import { BinaryError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
 import { ZipArchive } from '../zip/reader.js';
 import { fourccAt } from '../binary/reader.js';
 import { writeArchive } from '../zip/writer.js';
@@ -63,9 +63,16 @@ export class CdrArchive {
   /**
    * @param {Uint8Array} bytes
    * @param {ZipArchive|null} zip `null` for a bare RIFF document
-   * @param {{strictMimetype?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    */
   constructor(bytes, zip, options = {}) {
+    for (const name of ['maxCpngFrameBytes', 'maxCpngTotalBytes']) {
+      const value = options[name];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new RangeError(`${name} must be a non-negative safe integer`);
+      }
+    }
+    this._cpngLimits = { maxCpngFrameBytes: options.maxCpngFrameBytes, maxCpngTotalBytes: options.maxCpngTotalBytes };
     /** @type {Uint8Array} original archive bytes */
     this.bytes = bytes;
     /** @type {ZipArchive|null} */
@@ -114,13 +121,16 @@ export class CdrArchive {
    * Parse a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, verifyZipCrc?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    * @returns {CdrArchive}
    */
   static open(input, options = {}) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (isRawRiffDocument(bytes)) return new CdrArchive(bytes, null, options);
-    const zip = ZipArchive.parse(bytes);
+    const zip = ZipArchive.parse(bytes, options);
+    // Verify outside best-effort sidecar parsing, which can suppress read errors.
+    // This is opt-in: every entry is decompressed, including unused resources.
+    if (options.verifyZipCrc) zip.verifyCrc();
     return new CdrArchive(bytes, zip, options);
   }
 
@@ -275,8 +285,9 @@ export class CdrArchive {
     /** @type {import('./x7.js').X7RiffPayload|null} */
     let payload = null;
     try {
-      payload = decodeX7Riff(this.bytes);
+      payload = decodeX7Riff(this.bytes, this._cpngLimits);
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       this._layoutWarnings.push(`raw RIFF body could not be inflated: ${error.message}`);
     }
     if (payload?.sizeTable) {
@@ -308,8 +319,9 @@ export class CdrArchive {
     /** @type {import('./x7.js').X7RiffPayload|null} */
     let payload = null;
     try {
-      payload = decodeX7Riff(bytes);
+      payload = decodeX7Riff(bytes, this._cpngLimits);
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       this._layoutWarnings.push(`X7 container could not be inflated: ${error.message}`);
     }
     if (payload?.sizeTable) {

@@ -25,7 +25,7 @@ feature checklist.
 | `cdr-diff` | archive / byte compare | done |
 | `cdr-research` | `cdr-lab` scan / learn / event log | done |
 | `cdr-codegen` | declarative chunk IDL → Rust decoders/encoders | scaffold |
-| `cdr-ffi` | C ABI (`include/cdr.h`, Python smoke) | scaffolded |
+| `cdr-ffi` | C ABI (`rust/include/cdr.h`, Python smoke) | scaffolded |
 | `cdr` / `cdr-lab` / `cdr-view` | thin CLIs + research GUI | done |
 
 ## State assessment
@@ -83,7 +83,7 @@ branch on CoreVersion (not just the form letter).
 
 ## Changes made this session
 
-- **Library:** `crates/cdr-dat/src/format_version.rs` — `FormatVersion` enum,
+- **Library:** `rust/crates/cdr-dat/src/format_version.rs` — `FormatVersion` enum,
   `form_type_for_core_version`, `core_version_for_form_type`, and
   `RiffFile::format_version()`; re-exported from `cdr-dat` and wired into
   `RiffFile`.

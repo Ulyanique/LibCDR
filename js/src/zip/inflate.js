@@ -11,7 +11,7 @@
  * @module zip/inflate
  */
 
-import { BinaryError } from '../errors.js';
+import { BinaryError, ResourceLimitError } from '../errors.js';
 
 const LENGTH_BASE = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -138,18 +138,24 @@ function getFixedTables() {
 
 /** Dynamic output buffer that grows geometrically. */
 class OutputBuffer {
-  /** @param {number} [capacity] */
-  constructor(capacity = 1 << 16) {
-    this.data = new Uint8Array(Math.max(64, capacity));
+  /** @param {number} [capacity] @param {number} [maxSize] */
+  constructor(capacity = 1 << 16, maxSize = Infinity) {
+    if (maxSize !== Infinity && (!Number.isSafeInteger(maxSize) || maxSize < 0)) {
+      throw new RangeError('deflate: maxSize must be a non-negative safe integer');
+    }
+    this.maxSize = maxSize;
+    this.data = new Uint8Array(Math.max(64, Math.min(capacity, maxSize)));
     this.length = 0;
   }
 
   /** @param {number} count */
   ensure(count) {
     const needed = this.length + count;
+    if (needed > this.maxSize) throw new ResourceLimitError('deflate: output exceeds maxSize');
     if (needed <= this.data.length) return;
     let capacity = this.data.length * 2;
     while (capacity < needed) capacity *= 2;
+    capacity = Math.min(capacity, this.maxSize);
     const next = new Uint8Array(capacity);
     next.set(this.data.subarray(0, this.length));
     this.data = next;
@@ -186,12 +192,12 @@ class OutputBuffer {
  * Inflate a raw DEFLATE stream.
  *
  * @param {Uint8Array} input
- * @param {{sizeHint?: number}} [options]
+ * @param {{sizeHint?: number, maxSize?: number}} [options]
  * @returns {Uint8Array}
  */
 export function inflateRaw(input, options = {}) {
   const reader = new BitReader(input);
-  const out = new OutputBuffer(options.sizeHint ?? 1 << 16);
+  const out = new OutputBuffer(options.sizeHint ?? 1 << 16, options.maxSize);
 
   for (;;) {
     const final = reader.bit();
@@ -287,7 +293,7 @@ export function adler32(bytes) {
  * Inflate a zlib-wrapped stream (2-byte header + deflate + Adler-32).
  *
  * @param {Uint8Array} input
- * @param {{verify?: boolean, sizeHint?: number}} [options]
+ * @param {{verify?: boolean, sizeHint?: number, maxSize?: number}} [options]
  * @returns {Uint8Array}
  */
 export function inflateZlib(input, options = {}) {

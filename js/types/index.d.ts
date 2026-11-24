@@ -21,6 +21,7 @@ export declare class CdrError extends Error {
   readonly confidence: Confidence | null;
 }
 export declare class BinaryError extends CdrError {}
+export declare class ResourceLimitError extends BinaryError {}
 export declare class UnsupportedFormatError extends CdrError {}
 export declare class NotImplementedError extends CdrError {}
 export declare class EditError extends CdrError {}
@@ -110,19 +111,30 @@ export declare class ZipEntry {
   readonly isDirectory: boolean;
   readonly isModified: boolean;
   data(): Uint8Array;
+  /** Decompress and validate the entry size and CRC-32; throws on mismatch. */
+  verifyCrc(): void;
   text(): string;
-  setData(payload: Uint8Array): void;
+  setData(payload: Uint8Array | string): this;
+}
+
+export interface ZipLimits {
+  /** Maximum declared uncompressed bytes of one entry (stored entries also count their stored size). */
+  maxZipEntryBytes?: number;
+  /** Maximum sum of declared uncompressed entry sizes; not a process memory limit. */
+  maxZipTotalBytes?: number;
+  maxZipEntries?: number;
 }
 
 export declare class ZipArchive {
-  static parse(bytes: Uint8Array): ZipArchive;
+  static parse(bytes: Uint8Array, limits?: ZipLimits): ZipArchive;
   readonly entries: ZipEntry[];
   readonly comment: Uint8Array;
   readonly names: string[];
   has(name: string): boolean;
   entry(name: string): ZipEntry | undefined;
   read(name: string): Uint8Array;
-  text(name: string): string;
+  /** Decompress and verify every entry, including normally unused entries. */
+  verifyCrc(): void;
 }
 
 export declare function writeArchive(
@@ -157,8 +169,17 @@ export declare const DATA_FILE_LIST: 'content/dataFileList.dat';
 
 export type ContainerLayout = 'modern' | 'legacy-x7' | 'unknown';
 
-export interface CdrArchiveOptions {
+export interface CpngLimits {
+  /** Maximum inflated output of a single CPng frame. */
+  maxCpngFrameBytes?: number;
+  /** Maximum combined inflated output of CPng frames in one root RIFF. */
+  maxCpngTotalBytes?: number;
+}
+
+export interface CdrArchiveOptions extends ZipLimits, CpngLimits {
   strictMimetype?: boolean;
+  /** Verify every ZIP entry before opening; raw RIFF has no ZIP CRC. Off by default. */
+  verifyZipCrc?: boolean;
 }
 
 export interface CdrArchiveInfo {
@@ -231,7 +252,7 @@ export interface X7RiffPayload {
   extraFrames: Uint8Array[];
 }
 
-export declare function decodeX7Riff(bytes: Uint8Array): X7RiffPayload;
+export declare function decodeX7Riff(bytes: Uint8Array, options?: CpngLimits): X7RiffPayload;
 /** Rebuild a RIFF tree from a decoded X7 payload (sizes from the table). */
 export declare function buildX7Riff(
   payload: X7RiffPayload,
@@ -921,7 +942,7 @@ export interface BitmapsFile {
   warnings: string[];
 }
 
-export declare function parseBitmaps(bytes: Uint8Array): BitmapsFile;
+export declare function parseBitmaps(bytes: Uint8Array, options?: { maxPixels?: number }): BitmapsFile;
 /** Locate a Bitmaps stream inside a larger buffer (e.g. an X5 `bmpt` frame). */
 export declare function findBitmapsStream(bytes: Uint8Array): Uint8Array | null;
 /** Parse an OLE2 compound file into its streams, by full path. */
@@ -981,7 +1002,7 @@ export declare function detectColorSpace(
 export declare function base64Encode(bytes: Uint8Array): string;
 
 /** Windows BMP file decoder (1/4/8/24/32 bpp, bottom-up or top-down). */
-export declare function decodeBmp(bytes: Uint8Array): {
+export declare function decodeBmp(bytes: Uint8Array, options?: { maxPixels?: number }): {
   width: number;
   height: number;
   bitsPerPixel: number;
@@ -989,7 +1010,7 @@ export declare function decodeBmp(bytes: Uint8Array): {
   pixels: Uint8Array;
 };
 /** Decode a BMP file and re-encode it as PNG. */
-export declare function bmpToPng(bytes: Uint8Array): Uint8Array;
+export declare function bmpToPng(bytes: Uint8Array, options?: { maxPixels?: number }): Uint8Array;
 
 /** PNG encoder (8-bit RGB/RGBA, stored-DEFLATE IDAT). */
 export declare function encodePng(image: {
@@ -1037,7 +1058,28 @@ export interface ObjectBox {
   height: number;
 }
 
-export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'guide' | 'unknown';
+export type ObjectKind = 'shape' | 'curve' | 'text' | 'group' | 'bitmap' | 'guide' | 'unknown';
+
+/** Provenance flags on the model geometry; flags may overlap. */
+export interface GeometryFallback {
+  /** Shift applied in local CDR units (10,000 units per mm). */
+  fittedOrigin?: { x: number; y: number };
+  fittedToBox?: boolean;
+  synthesized?: boolean;
+  fromTwoPointPath?: boolean;
+}
+
+/** Lowered object geometry, distinct from the decoded `LodaGeometry`. */
+export type CdrGeometry = GeometryFallback & (
+  | { type: 'path'; commands: PathCommand[]; closed?: boolean; hasBezier?: boolean;
+      pointCount: number; localPoints: { x: number; y: number }[] | null }
+  | { type: 'rectangle'; width: number; height: number; localX: number; localY: number;
+      localWidth: number; localHeight: number; cornerRadius: number | null;
+      sectionScale: { x: number; y: number }; raw?: { v0: number; v1: number } }
+  | { type: 'ellipse'; rx: number; ry: number; localX: number; localY: number;
+      localRx: number; localRy: number; angle0: number | null; angle1: number | null;
+      raw?: { a: number; b: number } }
+);
 
 export declare class CdrObject {
   readonly id: number;
@@ -1047,7 +1089,7 @@ export declare class CdrObject {
   bbox: ObjectBox | null;
   obbx: Record<string, unknown> | null;
   transform: (TransformProperties & { matrix: AffineMatrix | null }) | null;
-  geometry: LodaGeometry | null;
+  geometry: CdrGeometry | null;
   fill: CmykColor | RgbColor | null;
   /** Two-stop fountain fill (`fill.type == "2"`), rendered as a linear gradient. */
   fillGradient: FountainFill | null;
@@ -1084,9 +1126,18 @@ export declare class CdrObject {
     content: string;
     fontFamily: string | null;
     fontSizePt: number | null;
+    bold: boolean;
+    italic: boolean;
+    /** Text styling inferred by a corpus-calibrated but unproven spnd mapping. */
+    inferredSpndStyle?: boolean;
+    /** Font size taken from the document-level default rather than this object. */
+    documentSizeFallback?: boolean;
     spnd: number | null;
     txtjField: number | null;
   } | null;
+  /** Object-scoped txsm records not fully examined. Offsets refer to RIFF chunk headers.
+   * `empty` may be an intentional empty story, and `skipped` follows a story already decoded. */
+  textSourceIssues: { chunkOffset: number; reason: 'unavailable' | 'invalid' | 'empty' | 'skipped' | 'truncated' }[];
   children: CdrObject[];
   flags: number | null;
   usdn: number | null;
@@ -1144,6 +1195,14 @@ export interface DocumentSummary {
 }
 
 /** What the parser decoded, and what it could not name. */
+export interface TextSourceIssueCounts {
+  unavailable: number;
+  invalid: number;
+  empty: number;
+  skipped: number;
+  truncated: number;
+}
+
 export interface DocumentDiagnostics {
   pages: number;
   layers: number;
@@ -1153,13 +1212,22 @@ export interface DocumentDiagnostics {
   unsupported: number;
   guides: number;
   salvaged: number;
+  /** Snapshot of parser warnings, including provisional placement of recovered content. */
+  warnings: string[];
   types: Record<string, number>;
   kinds: Record<string, number>;
   /** Drawable objects that fall entirely outside their sheet. */
   outsidePage: number;
   /** Union box (mm) of everything drawable in the document, or `null`. */
   contentBox: { x: number; y: number; width: number; height: number } | null;
-  master: { objects: number; drawable: number; chunks: number };
+  /** Master-page content is excluded from ordinary SVG output unless includeMasterPage is set. */
+  master: { objects: number; drawable: number; unsupported: number; guides: number; chunks: number;
+    unknownChunks: { name: string; path: string; count: number; size: number }[];
+    textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
+    /** Decoded text objects with one SVG style and paragraph frames without frame layout. */
+    textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+    /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
+    textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
     outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1170,6 +1238,24 @@ export interface DocumentDiagnostics {
   spotColors: { objects: number; tinted: number; missingAlternate: number };
   /** Non-uniform inline transparency effects retained but not rendered. */
   transparencyEffects: { gradient: number; other: number };
+  /** Content-page objects whose final geometry was approximated using a box or heuristic. */
+  geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
+  /** Content-page text objects with inferred/default sizes; missingSize renders as 12 pt in SVG. */
+  textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
+  /** Decoded content-page text counts: SVG uses one style per object and does not reflow paragraph frames.
+   * uniformStyleObjects is not a count of confirmed mixed-style text. */
+  textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+  /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
+  textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
+  /** RIFF txsm leaves not examined by a lowered object. Classification follows the model, not proven ownership;
+   * may overlap unknownChunks. Counts include all records, examples are capped at 20. */
+  unassignedTextSources: { available: boolean; page: number; master: number; outside: number; unknown: number;
+    examples: { chunkOffset: number; pageOffset: number | null; parentForm: string | null;
+      scope: 'page' | 'master' | 'outside' | 'unknown' }[]; truncated: boolean };
+  /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
+  pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
+    conflicts: { page: number; modelMm: { width: number; height: number };
+      candidateMm: { width: number; height: number }; stream: string | null; offset: number; rawRiff: boolean }[] };
   embeddedFonts: { families: number; embeddings: number };
 }
 
@@ -1209,6 +1295,8 @@ export declare function iccCmykTransform(bytes: Uint8Array): ((color: {
 
 export interface CdrDocumentOptions extends CdrArchiveOptions {
   enrich?: boolean;
+  /** Maximum pixels per Bitmaps.dat or embedded OLE presentation image. */
+  maxBitmapPixels?: number;
 }
 
 export interface EditOptions {

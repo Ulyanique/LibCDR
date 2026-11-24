@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
+import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
+
+const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
+const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
+const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+function synthetic(version = 1700) {
+  const enc = version < 1700 ? 'utf16le' : 'utf8';
+  const json = object => {
+    const b = Buffer.from(JSON.stringify(object), enc);
+    return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
+  };
+  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333' } } };
+  const override = { character: { latin: { font: 'Other', weight: '1024' } } };
+  return Buffer.concat([
+    u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
+    Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
+    u16(1), u16(0), u16(0), u16(1), u16(1), u16(0), json(override),
+    u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1),
+    Buffer.from([0xaa, 0xbb]),
+  ]);
+}
+
+test('modern txsm inventory reads bounded style records and descriptor usage', () => {
+  for (const version of [1600, 1700]) {
+    const r = inspectModernTxsm(synthetic(version), version);
+    assert.equal(r.frameFlag, 0);
+    assert.equal(r.frameId, 42);
+    assert.equal(r.styleId, 15);
+    assert.equal(r.baseStyle.justify, '2');
+    assert.equal(r.baseStyle.font, 'Arial');
+    assert.equal(r.runCount, 2);
+    assert.equal(r.runs[1].override.font, 'Other');
+    assert.equal(r.runs[1].override.weight, '1024');
+    assert.deepEqual(r.usage.map(x => [x.key, x.describedCharacters]), [[0, 1], [2, 1]]);
+    assert.deepEqual(r.unmatchedStyleIndices, []);
+    assert.deepEqual(r.descriptorText, { status: 'candidate', text: 'AB' });
+    assert.equal(r.remainingBytes, 2);
+    assert.equal(r.remainingHexPrefix, 'aabb');
+    assert.equal(r.remainingTruncated, false);
+  }
+});
+
+test('descriptor text candidate handles mixed widths conservatively', () => {
+  assert.deepEqual(candidateText([1, 2, 1], Uint8Array.of(65, 0x1f, 0x04, 33)), { status: 'candidate', text: 'AП!' });
+  assert.deepEqual(candidateText([2, 2], Uint8Array.of(0x3d, 0xd8, 0x00, 0xde)), { status: 'candidate', text: '😀' });
+  assert.equal(candidateText([1], Uint8Array.of(0xe9)).reason, 'unknown single-byte encoding');
+  assert.equal(candidateText([2], Uint8Array.of(65)).reason, 'descriptor/text byte length mismatch');
+  assert.equal(candidateText([2], Uint8Array.of(0, 0xd8)).reason, 'invalid UTF-16');
+  assert.equal(candidateText([3], Uint8Array.of(65, 66, 67)).reason, 'invalid width');
+});
+
+test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(original.subarray(original.length - oldTail.length).equals(oldTail));
+  const tail = Buffer.concat([u32(3), u32(0), u32(0), u32(1), u32(0), u32(0), u32(0),
+    u32(4), Buffer.from([65, 0x1f, 0x04, 66]), Buffer.alloc(1)]);
+  const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length), tail]);
+  assert.equal(inspectModernTxsm(payload, 1700).descriptorText.text, 'AПB');
+  assert.notEqual(decodeTxsm(payload).text, 'AПB');
+});
+
+test('long synthetic stories expose the structured trailing-window boundary without changing decoding', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(original.subarray(original.length - oldTail.length).equals(oldTail));
+  for (const length of [4092, 4093]) {
+    const text = 'A'.repeat(length);
+    const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length),
+      u32(length), Buffer.alloc(length * 8), u32(length), Buffer.from(text), Buffer.alloc(1)]);
+    const parsed = inspectModernTxsm(payload, 1700);
+    assert.equal(parsed.descriptorText.text, text);
+    assert.equal(parsed.textBytes, length);
+    const decoded = decodeTxsm(payload);
+    if (length === 4092) assert.equal(decoded.text, text);
+    else assert.equal(decoded.text, null);
+  }
+});
+
+test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothesis only', () => {
+  const source = synthetic();
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);
+  const at = source.indexOf(marker);
+  assert.ok(at > 0);
+  assert.equal(source.indexOf(marker, at + 1), -1);
+  const make = (extra, flags2 = 5) => Buffer.concat([
+    source.subarray(0, at + 4), u16(1), u16(0), u16(flags2), extra,
+    u32(3), Buffer.from('ENU', 'utf16le'), u32(2), Buffer.from('{}'), source.subarray(at + 10),
+  ]);
+  const payload = make(Buffer.concat([u32(1), Buffer.from('0')]));
+  assert.throws(() => inspectModernTxsm(payload, 1700), /unsupported run flags2 bit 0 at run 0/);
+  assert.throws(() => inspectModernTxsm(payload, 1800, { probeRunBit0: true }), /unsupported run flags2 bit 0/);
+  const parsed = inspectModernTxsm(payload, 1700, { probeRunBit0: true });
+  assert.equal(parsed.descriptorText.text, 'AB');
+  assert.equal(parsed.speculativeFields.length, 1);
+  assert.equal(parsed.speculativeFields[0].byteLength, 1);
+  assert.equal(parsed.speculativeFields[0].hexPrefix, '30');
+  assert.equal(parsed.speculativeFields[0].runIndex, 0);
+  const longField = inspectModernTxsm(make(Buffer.concat([u32(33), Buffer.alloc(33, 0xaa)])), 1700, { probeRunBit0: true }).speculativeFields[0];
+  assert.equal(longField.hexPrefix.length, 64);
+  assert.equal(longField.truncated, true);
+  assert.throws(() => inspectModernTxsm(make(u32(4097)), 1700, { probeRunBit0: true }), /speculative run field exceeds size limit/);
+  assert.throws(() => inspectModernTxsm(make(u32(4000)), 1700, { probeRunBit0: true }), /truncated/);
+  assert.throws(() => inspectModernTxsm(make(u32(1), 1), 1700, { probeRunBit0: true }), /unsupported run flags2 bit 0/);
+  const bytes = serializeRiff(listNode('RIFF', [leafNode('txsm', payload)], 'CDRT'));
+  const mock = /** @type {any} */ ({ version: { coreVersion: 1700 }, rootRiff: { root: walkRiff(bytes), bytes },
+    archive: { inlinePayloads: true, streamByPath: () => undefined } });
+  assert.equal(inspectModernDocument(mock).stories[0].status, 'unresolved');
+  assert.equal(inspectModernDocument(mock, { probeRunBit0: true }).stories[0].status, 'probed');
+});
+
+test('modern txsm inventory rejects unknown versions and malformed layouts', () => {
+  assert.throws(() => inspectModernTxsm(synthetic(), null), /known CoreVersion/);
+  assert.throws(() => inspectModernTxsm(synthetic(), 1500), /known CoreVersion/);
+  assert.throws(() => inspectModernTxsm(synthetic(), 2700), /known CoreVersion/);
+  assert.throws(() => inspectModernTxsm(synthetic().subarray(0, 30), 1700), /truncated/);
+  let b = synthetic(); b.writeUInt32LE(2, 41);
+  assert.throws(() => inspectModernTxsm(b, 1700), /single-frame/);
+  b = synthetic(); b.writeUInt32LE(1, 97);
+  assert.throws(() => inspectModernTxsm(b, 1700), /text-on-path/);
+  b = synthetic(); b.writeUInt32LE(0xffffffff, 138);
+  assert.throws(() => inspectModernTxsm(b, 1700), /style exceeds size limit|truncated/);
+});
+
+test('known-version req06 files show one paragraph and explicit story records', () => {
+  const names = readdirSync(dir).filter(n => /^req06_text_sizes_v.*\.cdr$/.test(n) && !/_v(15|27)\.cdr$/.test(n));
+  assert.equal(names.length, 13);
+  for (const name of names) {
+    const doc = CdrDocument.open(readFileSync(`${dir}/${name}`), { verifyZipCrc: true });
+    const before = doc.toSVG({ pageIndex: 1 });
+    const r = inspectModernDocument(doc);
+    assert.equal(r.stories.length, 5, name);
+    assert.ok(r.stories.every(x => x.status === 'inspected'), name);
+    for (const story of r.stories) {
+      if (story.status !== 'inspected') throw new Error('unexpected unresolved story');
+      assert.equal(story.descriptorText.status, 'candidate', name);
+      assert.equal(story.descriptorText.text, story.decodedText, name);
+    }
+    const p = r.stories.filter(x => x.frameFlag === 0);
+    assert.equal(p.length, 1, name);
+    assert.equal(p[0].baseStyle.justify, null, name);
+    assert.equal(p[0].baseStyle.interLineSpacing, '1000000', name);
+    assert.equal(p[0].runCount, 1, name);
+    assert.equal(p[0].baseStyle.sizeRaw, '49389', name);
+    assert.equal(doc.toSVG({ pageIndex: 1 }), before, 'inventory does not alter the model or SVG');
+  }
+});
+
+test('real req06 backup exposes mixed-width decoding loss without changing the model', () => {
+  const name = 'Резервная_копия_req06_text_sizes_v21.cdr';
+  const doc = CdrDocument.open(readFileSync(`${dir}/${name}`), { verifyZipCrc: true });
+  const svgBefore = doc.toSVG({ pageIndex: 1 });
+  const inventory = inspectModernDocument(doc);
+  const story = inventory.stories.find(s => s.chunkOffset === 3840);
+  assert.ok(story && story.status === 'inspected');
+  assert.equal(story.runCount, 4);
+  assert.equal(story.descriptorText.text, 'Arial 12\rArial 24 Bold\rArial 48 Italic\rПривет, мир!');
+  assert.notEqual(story.decodedText, story.descriptorText.text);
+  assert.ok([...doc.objects()].some(o => o.text?.content === story.decodedText));
+  assert.ok(svgBefore.includes(story.decodedText));
+  assert.equal(doc.toSVG({ pageIndex: 1 }), svgBefore);
+  assert.equal(doc.diagnostics().textDecoding.textObjects, 2);
+});
+
+test('stream cache evicts least recently used and does not retain empty or oversized streams', () => {
+  const counts = new Map();
+  const read = boundedStreamReader(path => {
+    counts.set(path, (counts.get(path) ?? 0) + 1);
+    return path === 'missing' ? undefined : new Uint8Array(path === 'big' ? 5 : path === 'empty' ? 0 : 2);
+  }, 4);
+  read('a'); read('b'); read('a'); read('c'); read('a'); read('b');
+  assert.equal(counts.get('a'), 1);
+  assert.equal(counts.get('b'), 2);
+  read('big'); read('big'); read('empty'); read('empty'); read('missing'); read('missing');
+  assert.equal(counts.get('big'), 2);
+  assert.equal(counts.get('empty'), 2);
+  assert.equal(counts.get('missing'), 2);
+  assert.throws(() => boundedStreamReader(() => undefined, -1), /invalid/);
+});
+
+test('inventory reuses a bounded data stream cache within one document inspection', () => {
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v16.cdr`), { verifyZipCrc: true });
+  const original = doc.archive.streamByPath.bind(doc.archive);
+  const calls = new Map();
+  doc.archive.streamByPath = path => { calls.set(path, (calls.get(path) ?? 0) + 1); return original(path); };
+  const result = inspectModernDocument(doc);
+  assert.equal(result.stories.length, 5);
+  assert.ok(calls.size > 0);
+  assert.ok([...calls.values()].every(count => count === 1));
+  inspectModernDocument(doc);
+  assert.ok([...calls.values()].every(count => count === 2), 'cache does not persist between inspections');
+});
+
+test('CLI rejects unknown version and reports X6 records with hash and CRC', () => {
+  const output = JSON.parse(execFileSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`], { encoding: 'utf8' }));
+  assert.equal(output.coreVersion, 1600);
+  assert.equal(output.zipIntegrity, 'verified');
+  assert.equal(output.probeRunBit0, false);
+  assert.equal(output.sha256, '49bd506d3519257cc79f4b82e7790c9adac21e9b60a2412dcd208584abbe578e');
+  const probe = JSON.parse(execFileSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`, '--probe-run-bit0'], { encoding: 'utf8' }));
+  assert.equal(probe.probeRunBit0, true);
+  assert.ok(probe.stories.every(s => s.status === 'inspected'));
+  const badOption = spawnSync(process.execPath, [script, `${dir}/req06_text_sizes_v16.cdr`, '--unknown'], { encoding: 'utf8' });
+  assert.notEqual(badOption.status, 0);
+  assert.match(badOption.stderr, /Usage/);
+  const bad = spawnSync(process.execPath, [script, `${dir}/req06_text_sizes_v27.cdr`], { encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /known CoreVersion/);
+});

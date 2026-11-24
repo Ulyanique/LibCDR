@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  javascript:
+    name: JavaScript and browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.3'
+      - name: Install JS test dependencies
+        working-directory: js
+        run: npm install --no-audit --no-fund
+      - name: Install browser test dependencies
+        working-directory: tools/render
+        run: npm install --no-audit --no-fund
+      - name: Test library and browser
+        working-directory: js
+        run: node --test
+      - name: Type-check library and web application
+        working-directory: js
+        run: |
+          ./node_modules/.bin/tsc -p jsconfig.json
+          ./node_modules/.bin/tsc -p ../web/jsconfig.json
+
+  test:
+    # Rust is preserved but paused; validate it explicitly on manual runs only.
+    if: github.event_name == 'workflow_dispatch'
+    name: Rust test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Format check
+        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --manifest-path rust/Cargo.toml --workspace
+
+      - name: Build FFI (cdylib)
+        run: cargo build --manifest-path rust/Cargo.toml -p cdr-ffi
+
+      - name: Test
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+
+      - name: CLI smoke (info/tree)
+        shell: bash
+        run: |
+          if [ -f samples/test.cdr ]; then
+            cargo run --manifest-path rust/Cargo.toml -p cdr -- info samples/test.cdr
+            cargo run --manifest-path rust/Cargo.toml -p cdr -- tree samples/test.cdr --json > /tmp/tree.json
+            cargo run --manifest-path rust/Cargo.toml -p cdr -- inspect "samples/test.cdr:content/root.dat" --hex-bytes 64
+            cargo run --manifest-path rust/Cargo.toml -p cdr -- preview samples/test.cdr --list
+          else
+            echo "No samples/test.cdr in CI checkout; skipping smoke"
+          fi
+
+      - name: FFI Python smoke
+        shell: bash
+        run: |
+          SAMPLE=""
+          if [ -f samples/re02_rect.cdr ]; then SAMPLE=samples/re02_rect.cdr
+          elif [ -f samples/test.cdr ]; then SAMPLE=samples/test.cdr
+          fi
+          if [ -n "$SAMPLE" ]; then
+            python rust/bindings/python/example_info.py "$SAMPLE"
+          else
+            echo "No sample CDR for FFI smoke; skipping"
+          fi

@@ -138,7 +138,25 @@ objects all carry direct references, and the style ids are still accounted
 for by `styles.style`. Guides are counted on their
 own line (`guides`): Corel keeps them as hairline objects of chunk type 22 on a
 `Guides` layer, they never print, and they must not inflate `unsupported`.
-Master-page objects are counted separately for the same reason:
+Master-page objects are counted separately. They can contain drawable content,
+not only guides; the normal SVG export and browser preview omit them. The
+viewer warns when drawable master content is present. `report.master.textFallbacks`
+separately counts provisional or unknown text sizes there; `report.textFallbacks`
+continues to count content pages only. `report.master.unsupported` counts master
+objects lacking geometry, bitmap or text (excluding guides and nonempty groups),
+while `master.guides` counts guides and `master.unknownChunks` inventories named
+unparsed records by path and byte size. `master.chunks` also includes unnamed
+entries, so it can exceed the named histogram. These records might be furniture,
+not necessarily lost artwork; the counts cover only the graph the parser found.
+`report.pageSizeCandidates` also records provisional page-level `lgob/loda`
+size candidates that disagree with the current model by more than 0.01 mm.
+These candidates are not applied and their interpretation is not confirmed;
+raw RIFF documents can deliberately use a frame around drawing content. The
+original `loda` remains in `unknownChunks`, including malformed or uninspected
+records. The viewer and corpus audit surface conflicts separately.
+`includeMasterPage: true` opts into SVG
+output but does not establish which pages master objects belong on, or ensure
+that they fall inside the SVG frame.
 
 ```js
 const report = doc.diagnostics();
@@ -252,11 +270,54 @@ measurements and why the overprint corners are measured rather than fitted.
 doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
            background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2,
            bitmaps: true, maxBitmapPx: 512 });
-documentToJson(doc);        // pretty JSON string / object
+documentToJson(doc);        // JSON string (pass { pretty: true } for an object)
 ```
 
-The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
-transforms and text placement, but it is not a round-trip format. A fountain
+An SVG for an explicitly selected page uses that page's current model size.
+Without `pageIndex`, the composite still uses one shared document frame. Neither
+mode applies unconfirmed page-size candidates from diagnostics.
+
+The JSON export summarizes geometry rather than including full path commands.
+It retains per-object `fittedOrigin` (local CDR units, 10,000 per mm),
+`fittedToBox`, `synthesized` and `fromTwoPointPath` when applicable, so a
+consumer can locate approximate objects; see `doc.diagnostics().geometryFallbacks`
+for content-page totals. These indicators can overlap and do not cover every
+possible inaccuracy. Synthesized ellipse bounds used in transform edits are
+sampled, not exact. Text objects also expose `inferredSpndStyle` when their
+style uses the provisional `spnd` mapping, and `documentSizeFallback` when a
+document-wide default supplies their size. `diagnostics().textFallbacks` counts
+these content-page objects and those with `missingSize` (SVG uses 12 pt for the
+latter), but cannot identify every typography error. `diagnostics().textLayout.paragraphFrames`
+counts decoded paragraph-text objects (`loda` type 6) separately for content and
+master pages. SVG does not reflow or align them to the paragraph frame; this is
+a count of exposed limitations, not proof that every frame renders incorrectly.
+`textLayout.uniformStyleObjects` counts all decoded text objects for which SVG
+uses one object-wide style, separately on content and master pages. It is not a
+count of confirmed mixed-style objects. These counts do not detect all other
+text-layout limitations. Text extraction currently relies on heuristics and can
+corrupt mixed-width text. `textDecoding.textObjects` counts text objects
+potentially affected on content and master pages (including edited text); it is
+not a count of confirmed errors and excludes stories not decoded as objects.
+`textDecoding.sourceIssues` separately counts object-scoped `txsm` records whose
+payload is unavailable, decoding threw (`invalid`), no text was extracted
+(`empty`), a later record was skipped after finding text (`skipped`), or the
+RIFF record was truncated. Empty can be intentional; these counts do not prove
+content loss. Each affected object's `textSourceIssues` lists the parsed RIFF
+chunk-header offsets and reasons; they are also included in its JSON summary.
+Content-page and master-page counts are separate. These issue counts cover only
+lowered object scopes. Separately, `diagnostics().unassignedTextSources` scans
+the parsed root RIFF for `txsm` leaves not examined in an object's scope. It
+counts them by the model's page/master classification, outside pages, and
+unknown page scope; examples include up to 20 RIFF chunk offsets, with
+`truncated` indicating additional examples. `available: false` means the root
+RIFF was unavailable, not that no records exist. Unassigned records can be
+metadata and may overlap `unknownChunks`; neither ownership nor text content is
+inferred. The scan covers only records visible in the parsed root RIFF, not all
+possible container streams or structures. A successfully extracted string is
+still heuristic and may be wrong.
+
+The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
+text placement may all be approximate or unsupported; it is not a round-trip format. A fountain
 fill (`fill.type == "2"`) is written as `<linearGradient gradientUnits=
 "userSpaceOnUse">` inside `<defs>`, one per object, with the ramp axis being the
 projection of the object's local box onto the stored angle; radial fountains are
@@ -454,8 +515,8 @@ remaining drawing work is.
 
 ## 12. Relationship to the Rust crates
 
-The JS library mirrors `crates/cdr-dat` (container/RIFF/payload) and
-`crates/cdr-model` (document graph), with the same confidence labels and the
+The JS library mirrors `rust/crates/cdr-dat` (container/RIFF/payload) and
+`rust/crates/cdr-model` (document graph), with the same confidence labels and the
 same verification samples. The Rust workspace remains the reference for research
 tooling (entropy maps, FFI, CLI `cdr-lab`); the JS package targets runtime
 consumers that cannot ship a native binary — browsers, Electron/Tauri front

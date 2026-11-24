@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { CdrDocument, parseColorString } from '../src/index.js';
+import { CdrArchive, CdrDocument, ResourceLimitError, leafNode, listNode, parseColorString, serializeRiff, toRiffNode, writeArchive } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -209,6 +209,56 @@ beforeEach(() => {
   byId(document, 'reset').click();
 });
 
+test('ui: oversized CDR is rejected before reading its bytes', async () => {
+  const file = new File(['x'], 'large.cdr', { type: 'application/zip' });
+  Object.defineProperty(file, 'size', { value: 128 * 1024 * 1024 + 1 });
+  let read = false;
+  Object.defineProperty(file, 'arrayBuffer', { value: () => { read = true; throw new Error('unexpected read'); } });
+  drop(window, file);
+  await until(() => /превышает 128 МиБ/.test(byId(document, 'status').textContent ?? ''), 'the size error');
+  assert.equal(read, false);
+});
+
+test('ui: an oversized BMP preview reports the limit without hiding the CDR', async () => {
+  const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  const archive = CdrArchive.open(page(name));
+  const entry = archive.zip.entry('metadata/thumbnails/page1.bmp');
+  const bmp = entry.data().slice();
+  const view = new DataView(bmp.buffer, bmp.byteOffset, bmp.byteLength);
+  view.setInt32(18, 5000, true);
+  view.setInt32(22, 5000, true);
+  entry.setData(bmp);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-preview.cdr', { type: 'application/zip' }));
+  await until(() => /Эскиз Corel не показан.*maxPixels/.test(byId(document, 'preview-caption').textContent ?? ''), 'the preview limit warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
+test('ui: oversized embedded bitmap stops document opening with a visible error', async () => {
+  const archive = CdrArchive.open(page('btm01_10x10_red24.cdr'));
+  const entry = archive.zip.entry('content/data/Bitmaps.dat');
+  const bytes = entry.data().slice();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(40 + 0x16, 5000, true);
+  view.setUint32(40 + 0x1a, 5000, true);
+  entry.setData(bytes);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-bitmap.cdr', { type: 'application/zip' }));
+  await until(() => /Не удалось прочитать файл:.*maxBitmapPixels/.test(byId(document, 'status').textContent ?? ''), 'the bitmap limit error');
+  assert.equal(byId(document, 'viewer-page').hidden, true);
+});
+
+test('ui: oversized PNG preview is reported without hiding the CDR', async () => {
+  const archive = CdrArchive.open(page('test.cdr'));
+  const entry = archive.zip.entry('previews/page1.png');
+  const png = entry.data().slice();
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  view.setUint32(16, 5000, false);
+  view.setUint32(20, 5000, false);
+  entry.setData(png);
+  drop(window, new File([writeArchive(archive.zip)], 'oversized-png.cdr', { type: 'application/zip' }));
+  await until(() => /Эскиз Corel не показан.*PNG preview.*maxPixels/.test(byId(document, 'preview-caption').textContent ?? ''), 'the PNG preview limit warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
 test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   drop(window, new File([page('test.cdr')], 'test.cdr', { type: 'application/zip' }));
 
@@ -289,6 +339,247 @@ test('ui: dropping a .cdr draws the page and lists its objects', async () => {
   const reportText = report.textContent ?? '';
   assert.match(reportText, /20 ×1/, 'the polygon is counted under its type code');
   assert.match(reportText, /shape ×4/, 'and the objects are counted by kind');
+});
+
+test('ui: a damaged embedded font is reported without hiding the document', async () => {
+  const archive = CdrArchive.open(page('re07_text_arial12.cdr'));
+  const embedding = archive.zip.entries.find((entry) => /^embed\/embedding\d+$/i.test(entry.name));
+  assert.ok(embedding);
+  embedding.setData(new Uint8Array(64));
+  drop(window, new File([writeArchive(archive.zip)], 'bad-font.cdr', { type: 'application/zip' }));
+  await until(() => /embedded font .*could not be decoded/.test(byId(document, 'notice').textContent ?? ''), 'the font warning');
+  assert.equal(byId(document, 'result').hidden, false);
+});
+
+test('ui: a resource limit during description stops opening visibly', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.bitmaps = () => { throw new ResourceLimitError('bitmap budget exceeded'); };
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'limited.cdr', { type: 'application/zip' }));
+    await until(() => /Не удалось прочитать файл:.*bitmap budget exceeded/.test(byId(document, 'status').textContent ?? ''), 'the budget error');
+    assert.equal(byId(document, 'result').hidden, true);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: a failed raster scan is visible and does not prevent viewing', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.bitmaps = () => { throw new Error('broken bitmap stream'); };
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'bad-raster.cdr', { type: 'application/zip' }));
+    await until(() => /broken bitmap stream/.test(byId(document, 'notice').textContent ?? ''), 'the raster warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Ошибка чтения/);
+    assert.equal(byId(document, 'result').hidden, false);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: an unknown text size is visible with the SVG default', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const object = [...doc.objects()].find((item) => item.text);
+    if (object) object.text.fontSizePt = null;
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re07_text_arial12.cdr')], 'unknown-size.cdr', { type: 'application/zip' }));
+    await until(() => /SVG использует 12 pt/.test(byId(document, 'notice').textContent ?? ''), 'the text size warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /неизвестный размер 1/);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: drawable master content and its unknown text size are visible as limitations', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const object = [...doc.objects()].find((item) => item.text);
+    if (object?.text && doc.masterPage?.layers.length) {
+      doc.masterPage.layers[0].objects.push(object);
+      object.text.fontSizePt = null;
+    }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re07_text_arial12.cdr')], 'master.cdr', { type: 'application/zip' }));
+    await until(() => /обычный просмотр и SVG их не включают/.test(byId(document, 'notice').textContent ?? ''), 'the master content warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Мастер-страница/);
+    assert.match(byId(document, 'notice').textContent ?? '', /Текст на мастер-странице:.*неизвестный размер — 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*неизвестный размер 1/);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: page and master records inserted into a real archive are visible', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */
+  const pages = [];
+  /** @param {any} node */
+  const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  assert.equal(pages.length, 2);
+  pages[0].children.push(leafNode('mast', new Uint8Array([1, 2, 3])));
+  pages[1].children.push(leafNode('test', new Uint8Array([4, 5])));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  drop(window, new File([writeArchive(archive.zip)], 'page-records.cdr', { type: 'application/zip' }));
+  await until(() => /Не разобрано 1 чанк на обычных страницах/.test(byId(document, 'notice').textContent ?? ''), 'page-level unknown chunk warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /Неразобранные чанки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница:.*неразобранных чанков — 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /mast ×1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /test ×1/);
+});
+
+test('ui: a provisional page-size conflict is visible without changing the page frame', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  const riff = archive.riff();
+  const root = toRiffNode(riff.root, riff.bytes);
+  /** @type {any[]} */ const pages = [];
+  /** @param {any} node */ const collect = (node) => {
+    if ((node.formType ?? '').trim() === 'page') pages.push(node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(root);
+  const bytes = new Uint8Array(60);
+  const view = new DataView(bytes.buffer);
+  [60, 2, 20, 32, 0, 40, 56, 60, 0x2ee0, 0x4aba, 1500000, 3000000, 0, 0, 1]
+    .forEach((v, i) => view.setUint32(i * 4, v, true));
+  pages[1].children.push(listNode('LIST', [leafNode('loda', bytes)], 'lgob'));
+  archive.entries.find((entry) => entry.name === 'content/root.dat').setData(serializeRiff(root));
+  drop(window, new File([writeArchive(archive.zip)], 'size-conflict.cdr', { type: 'application/zip' }));
+  await until(() => /Возможное расхождение размеров страниц/.test(byId(document, 'notice').textContent ?? ''), 'the provisional page size warning');
+  assert.match(byId(document, 'notice').textContent ?? '', /стр\. 1: модель 210 × 297 мм, кандидат 150 × 300 мм/);
+  assert.match(byId(document, 'notice').textContent ?? '', /не применены/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Размеры страниц: возможные расхождения\s*1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /210 × 297 → 150 × 300 мм/);
+});
+
+test('ui: unknown master-only content remains visible on an otherwise empty document', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    if (doc.masterPage?.layers.length) {
+      /** @type {any} */ (doc.masterPage.layers[0].objects).push({ kind: 'unknown', children: [],
+        unknown: [{ name: 'myst', path: 'master/obj/myst', size: 4 }] });
+    }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re01_empty.cdr')], 'unknown-master.cdr', { type: 'application/zip' }));
+    await until(() => /Мастер-страница: 1 объект/.test(byId(document, 'notice').textContent ?? ''), 'the master uncertainty warning');
+    assert.match(byId(document, 'notice').textContent ?? '', /На обычных страницах не найдено/);
+    assert.match(byId(document, 'facts').textContent ?? '', /без геометрии 1.*неразобранные чанки 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /myst ×1 \(master\/obj\/myst\)/);
+  } finally {
+    CdrDocument.open = original;
+  }
+});
+
+test('ui: provisional typography is reported for the real req06 X7 sample', async () => {
+  drop(window, new File([page('req06_text_sizes/req06_text_sizes_v15.cdr')], 'req06.cdr', { type: 'application/zip' }));
+  await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
+  assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
+  assert.match(byId(document, 'notice').textContent ?? '', /символы разной ширины могут искажаться/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: возможны ошибки декодирования\s*5/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: один стиль на объект\s*5/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);
+});
+
+test('ui: text sources outside objects are visible even when no objects were decoded', async () => {
+  const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
+    leafNode('txsm', Uint8Array.of(2))], 'CDRB'));
+  drop(window, new File([bytes], 'unassigned-text.cdr', { type: 'application/octet-stream' }));
+  await until(() => /Текстовые записи вне разобранных объектов: 2/.test(byId(document, 'notice').textContent ?? ''), 'unassigned text warning');
+  assert.match(byId(document, 'notice').textContent ?? '', /полнота содержимого не установлена/);
+  assert.match(byId(document, 'notice').textContent ?? '', /страницы 1 · мастер 0 · вне страниц 1/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи вне объектов\s*2/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи вне объектов\s*2.*RIFF @/);
+});
+
+test('ui: unavailable RIFF is not presented as a clean unassigned-text scan', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    doc.rootRiff = null;
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re01_empty.cdr')], 'no-riff.cdr', { type: 'application/zip' }));
+    await until(() => /записи txsm вне объектов не проверены/i.test(byId(document, 'notice').textContent ?? ''), 'unavailable RIFF warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи вне объектов\s*не проверены/);
+    assert.match(byId(document, 'notice').textContent ?? '', /полнота содержимого не установлена/);
+  } finally { CdrDocument.open = original; }
+});
+
+test('ui: unrecognised object text records are visible on content and master pages', async () => {
+  const flag = number => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, number, true); return b; };
+  const object = () => listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'obj');
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [leafNode('flgs', flag(0x10000)), object()], 'page'),
+    listNode('LIST', [leafNode('flgs', flag(0)), object()], 'page'),
+  ], 'CDRB'));
+  drop(window, new File([bytes], 'text-issues.cdr', { type: 'application/octet-stream' }));
+  await until(() => /Текстовые записи требуют проверки: 1/.test(byId(document, 'notice').textContent ?? ''), 'text source warning');
+  assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи: требуют проверки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница: текстовых записей требуют проверки — 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: требуют проверки.*ошибки разбора 1/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница: текстовые записи требуют проверки.*ошибки разбора 1/);
+});
+
+test('ui: master paragraph layout limitation is reported separately', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const paragraph = [...doc.objects()].find(object => object.text && object.loda?.typeCode === 6);
+    if (paragraph && doc.masterPage?.layers.length) doc.masterPage.layers[0].objects.push(paragraph);
+    return doc;
+  };
+  try {
+    drop(window, new File([page('req06_text_sizes/req06_text_sizes_v16.cdr')], 'master-paragraph.cdr', { type: 'application/zip' }));
+    await until(() => /Абзацных рамок без вёрстки — 1/.test(byId(document, 'notice').textContent ?? ''), 'the master paragraph warning');
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*абзацных рамок 1/);
+    assert.match(byId(document, 'notice').textContent ?? '', /Текстовых объектов с возможными ошибками декодирования — 1/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница \(не показана\).*возможны ошибки декодирования 1/);
+  } finally { CdrDocument.open = original; }
+});
+
+test('ui: approximated geometry is visible in document facts', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const object = [...doc.objects()].find((entry) => entry.geometry);
+    if (object) object.geometry.fittedToBox = true;
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re02_rect.cdr')], 'fallback.cdr', { type: 'application/zip' }));
+    await until(() => /Приближённая геометрия/.test(byId(document, 'facts').textContent ?? ''), 'the geometry warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /растянуто 1/);
+  } finally {
+    CdrDocument.open = original;
+  }
 });
 
 test('ui: spot colours are flagged as approximate', async () => {

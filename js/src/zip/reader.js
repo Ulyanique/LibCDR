@@ -9,7 +9,7 @@
  * @module zip/reader
  */
 
-import { BinaryError, UnsupportedFormatError } from '../errors.js';
+import { BinaryError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
 import { inflateRaw } from './inflate.js';
 import { crc32 } from './crc32.js';
 
@@ -93,7 +93,12 @@ export class ZipEntry {
     if (this.replacement) return this.replacement;
     if (this.method === METHOD_STORED) return this.rawData;
     if (this.method === METHOD_DEFLATE) {
-      const out = inflateRaw(this.rawData, { sizeHint: this.uncompressedSize || undefined });
+      // ZIP metadata is untrusted: never allocate its claimed size up front,
+      // and abort as soon as the stream exceeds the declared output length.
+      const out = inflateRaw(this.rawData, {
+        sizeHint: Math.min(this.uncompressedSize, 1 << 16),
+        maxSize: this.uncompressedSize,
+      });
       if (out.length !== this.uncompressedSize) {
         throw new BinaryError(
           `deflate size mismatch for '${this.name}': ${out.length} != ${this.uncompressedSize}`,
@@ -104,6 +109,23 @@ export class ZipEntry {
     throw new UnsupportedFormatError(
       `unsupported ZIP compression method ${this.method} for '${this.name}'`,
     );
+  }
+
+  /**
+   * Verify the decompressed payload against the central directory CRC and size.
+   * This reads the entire entry and can throw for unsupported compression.
+   * CRC-32 detects accidental corruption; it is not authentication.
+   * @returns {void}
+   */
+  verifyCrc() {
+    const payload = this.data();
+    if (payload.length !== this.uncompressedSize) {
+      throw new BinaryError(`ZIP size mismatch for '${this.name}': ${payload.length} != ${this.uncompressedSize}`);
+    }
+    const actual = crc32(payload);
+    if (actual !== (this.crc >>> 0)) {
+      throw new BinaryError(`ZIP CRC-32 mismatch for '${this.name}': ${actual.toString(16).padStart(8, '0')} != ${(this.crc >>> 0).toString(16).padStart(8, '0')}`);
+    }
   }
 
   /**
@@ -152,10 +174,17 @@ export class ZipArchive {
   /**
    * Parse a ZIP archive from bytes.
    * @param {Uint8Array} bytes
+   * @param {{maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number}} [limits]
    * @returns {ZipArchive}
    */
-  static parse(bytes) {
+  static parse(bytes, limits = {}) {
     if (!(bytes instanceof Uint8Array)) throw new TypeError('ZipArchive.parse expects a Uint8Array');
+    for (const name of ['maxZipEntryBytes', 'maxZipTotalBytes', 'maxZipEntries']) {
+      const value = limits[name];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new RangeError(`${name} must be a non-negative safe integer`);
+      }
+    }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const eocd = findEocd(bytes);
     if (eocd < 0) throw new UnsupportedFormatError('not a ZIP archive: end-of-central-directory record not found');
@@ -169,21 +198,38 @@ export class ZipArchive {
     // ZIP64 locator, when present.
     if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
       const locator = findSignatureBackwards(bytes, SIG_ZIP64_LOCATOR, eocd);
-      if (locator >= 0) {
-        const z64 = Number(view.getBigUint64(locator + 8, true));
-        if (view.getUint32(z64, true) !== SIG_ZIP64_EOCD) {
-          throw new BinaryError('ZIP64: bad end-of-central-directory signature');
-        }
-        entryCount = Number(view.getBigUint64(z64 + 32, true));
-        cdSize = Number(view.getBigUint64(z64 + 40, true));
-        cdOffset = Number(view.getBigUint64(z64 + 48, true));
+      if (locator < 0 || locator + 20 > eocd) throw new BinaryError('ZIP64: missing or truncated locator');
+      const z64 = Number(view.getBigUint64(locator + 8, true));
+      if (!Number.isSafeInteger(z64) || z64 + 56 > locator) {
+        throw new BinaryError('ZIP64: end-of-central-directory record out of bounds');
       }
+      if (view.getUint32(z64, true) !== SIG_ZIP64_EOCD) {
+        throw new BinaryError('ZIP64: bad end-of-central-directory signature');
+      }
+      const z64size = Number(view.getBigUint64(z64 + 4, true));
+      if (!Number.isSafeInteger(z64size) || z64size < 44 || z64 + 12 + z64size > locator) {
+        throw new BinaryError('ZIP64: invalid end-of-central-directory record size');
+      }
+      entryCount = Number(view.getBigUint64(z64 + 32, true));
+      cdSize = Number(view.getBigUint64(z64 + 40, true));
+      cdOffset = Number(view.getBigUint64(z64 + 48, true));
     }
 
+    if (!Number.isSafeInteger(entryCount) || !Number.isSafeInteger(cdOffset) || !Number.isSafeInteger(cdSize)) {
+      throw new BinaryError('ZIP: unsafe ZIP64 directory values');
+    }
+    const cdEnd = cdOffset + cdSize;
+    if (!Number.isSafeInteger(cdEnd) || cdEnd > eocd) {
+      throw new BinaryError('ZIP: central directory out of bounds');
+    }
+    if (limits.maxZipEntries !== undefined && entryCount > limits.maxZipEntries) {
+      throw new ResourceLimitError(`ZIP: entry count ${entryCount} exceeds maxZipEntries ${limits.maxZipEntries}`);
+    }
     const entries = [];
+    let totalSize = 0;
     let pos = cdOffset;
     for (let i = 0; i < entryCount; i += 1) {
-      if (pos + 46 > bytes.length) throw new BinaryError('ZIP: truncated central directory');
+      if (pos + 46 > cdEnd) throw new BinaryError('ZIP: truncated central directory');
       if (view.getUint32(pos, true) !== SIG_CENTRAL) {
         throw new BinaryError(`ZIP: bad central directory signature at ${pos}`);
       }
@@ -203,6 +249,8 @@ export class ZipArchive {
       const internalAttributes = view.getUint16(pos + 36, true);
       const externalAttributes = view.getUint32(pos + 38, true);
       let localHeaderOffset = view.getUint32(pos + 42, true);
+      const recordEnd = pos + 46 + nameLength + extraLength + entryCommentLength;
+      if (recordEnd > cdEnd) throw new BinaryError('ZIP: central directory entry out of bounds');
 
       const nameBytes = bytes.subarray(pos + 46, pos + 46 + nameLength);
       const centralExtra = bytes.subarray(pos + 46 + nameLength, pos + 46 + nameLength + extraLength);
@@ -214,20 +262,36 @@ export class ZipArchive {
       // ZIP64 extended information extra field (0x0001).
       let zip64 = false;
       const z64field = findExtraField(centralExtra, 0x0001);
+      const needsZip64 = uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff;
+      if (needsZip64 && !z64field) throw new BinaryError('ZIP64: missing entry extra field');
       if (z64field) {
         zip64 = true;
         let p = 0;
-        if (uncompressedSize === 0xffffffff) {
-          uncompressedSize = Number(z64field.getBigUint64(p, true));
+        const read64 = () => {
+          if (p + 8 > z64field.byteLength) throw new BinaryError('ZIP64: truncated entry extra field');
+          const value = Number(z64field.getBigUint64(p, true));
           p += 8;
-        }
-        if (compressedSize === 0xffffffff) {
-          compressedSize = Number(z64field.getBigUint64(p, true));
-          p += 8;
-        }
-        if (localHeaderOffset === 0xffffffff) {
-          localHeaderOffset = Number(z64field.getBigUint64(p, true));
-        }
+          return value;
+        };
+        if (uncompressedSize === 0xffffffff) uncompressedSize = read64();
+        if (compressedSize === 0xffffffff) compressedSize = read64();
+        if (localHeaderOffset === 0xffffffff) localHeaderOffset = read64();
+      }
+
+      if (![uncompressedSize, compressedSize, localHeaderOffset].every(Number.isSafeInteger)) {
+        throw new BinaryError('ZIP: unsafe ZIP64 entry values');
+      }
+      // Preflight every entry, including ones not normally opened, before the
+      // document parser can catch errors and accidentally hide a limit breach.
+      // Stored data is returned directly, so account for its compressed size too.
+      const budgetSize = method === METHOD_STORED ? Math.max(uncompressedSize, compressedSize) : uncompressedSize;
+      if (limits.maxZipEntryBytes !== undefined && budgetSize > limits.maxZipEntryBytes) {
+        throw new ResourceLimitError(`ZIP: entry '${decodeName(nameBytes)}' exceeds maxZipEntryBytes ${limits.maxZipEntryBytes}`);
+      }
+      totalSize += budgetSize;
+      if (!Number.isSafeInteger(totalSize)) throw new BinaryError('ZIP: unsafe total size');
+      if (limits.maxZipTotalBytes !== undefined && totalSize > limits.maxZipTotalBytes) {
+        throw new ResourceLimitError(`ZIP: entries exceed maxZipTotalBytes ${limits.maxZipTotalBytes}`);
       }
 
       if (localHeaderOffset + 30 > bytes.length) throw new BinaryError('ZIP: bad local header offset');
@@ -300,6 +364,11 @@ export class ZipArchive {
     const entry = this.byName.get(name);
     if (!entry) throw new BinaryError(`ZIP entry not found: '${name}'`);
     return entry.data();
+  }
+
+  /** Verify every entry, including entries the CDR model may not otherwise read. */
+  verifyCrc() {
+    for (const entry of this.entries) entry.verifyCrc();
   }
 
   /** Entry names in archive order. */

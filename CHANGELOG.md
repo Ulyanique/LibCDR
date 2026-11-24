@@ -7,8 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Report text stories exceeding the production trailing-search window in the
+  research audit, including cases where a heuristic result happens to match.
+- Preserve RIFF and payload stream coordinates in modern text audit exceptions.
+- Inventory uninterpreted text-story tail patterns and expose bounded hex prefixes
+  in research audit exceptions; do not assign them format semantics.
+- Group inspected text stories by descriptor-unit widths in the research audit,
+  without treating unit counts as Unicode characters or confirming encodings.
+- Add an isolated, time-bounded modern text corpus audit that retains exceptions
+  and keeps speculative probes separate from inspected-story comparisons.
+- Explicitly reject an unknown modern text-run flag in the research inventory;
+  add an opt-in bounded probe, with speculative stories excluded from comparisons.
+- Extend modern text research with a bounded stream cache and a reproducible
+  multiset comparison against supplied libcdr SVG pages; neither changes rendered text.
+- Set the unpublished JS development version to `0.1.0-dev.0` and document its
+  independent SemVer and release policy. Rust development is paused indefinitely.
+- Made JavaScript the primary project focus and moved the Rust workspace,
+  applications, bindings, headers and launcher to `rust/`. The sample corpus
+  and format knowledge remain shared at the repository root.
+- Proposed a JavaScript CI job (not yet active), and added a repository audit and the MIT and Apache-2.0
+  license texts to the npm package.
+
+### Fixed
+
+- Report `txsm` leaves in the parsed root RIFF that were not examined in a
+  lowered object's scope, including page/master/outside counts and bounded
+  examples, without assuming those records are visible text.
+- Retain object-scoped `txsm` source issues and expose separate content/master
+  counts in diagnostics, viewer and corpus audit, including records skipped
+  after a first text. Empty records are not assumed to be corrupt.
+- Warn that text extraction is heuristic and can corrupt mixed-width text;
+  expose potentially affected text-object counts separately for content and
+  master pages. Add descriptor-based research candidates without changing text.
+- Report that SVG uses one style per decoded text object, including master-page
+  counts, without claiming every object has mixed formatting. Add a bounded
+  research inventory for modern text-style and fragment records.
+- Report decoded paragraph text frames whose wrapping and alignment are not
+  reproduced by SVG, separately for content and master pages, in diagnostics,
+  the viewer and corpus audit.
+- Flag provisional page-size conflicts in diagnostics, viewer and corpus audit
+  without applying unconfirmed candidates; single-page SVG export now uses the
+  selected page's current model size instead of the document default.
+- Preserve unparsed records belonging to newly created and master pages, and
+  surface page-level unknown chunks in the viewer.
+- Report drawable master-page content omitted from the default viewer and SVG,
+  with separate master text fallbacks, unsupported objects and unknown chunk
+  inventories in diagnostics and corpus audit.
+- Surface unreadable or unrecognised embedded fonts in document diagnostics and
+  the viewer; report raster-scan failures instead of treating them as no rasters.
+- Reject ZIP central-directory and ZIP64 records that extend outside their
+  declared bounds, including truncated ZIP64 extra fields.
+- Preserve per-object geometry approximation flags in JSON summaries and when
+  converting fitted two-point paths to rectangles; correct the model geometry
+  TypeScript declaration. Recalculate transformed synthesized-shape bounds.
+- Compare path candidates against Bézier curve extrema instead of their control
+  hulls, avoiding unnecessary origin fitting. Use curve bounds when updating a
+  transformed path's bounding box as well.
+- Report box-shifted, stretched and synthesized geometry in diagnostics, corpus
+  inventory and the viewer instead of presenting these fallbacks as exact.
+- Reject incomplete bitmap pixel layouts with a warning rather than exposing
+  them for rendering; add optional per-image pixel limits for Bitmaps.dat and
+  OLE presentations. Bound BMP/DIB and PNG preview dimensions and PNG bytes in
+  the web viewer, and report when a preview is omitted.
+- Add optional ZIP entry-count and declared-size budgets and CPng frame/output
+  budgets; the web viewer enables them and rejects oversized CDR uploads before
+  reading. Other resource consumption remains unbounded.
+- Warn when salvaged `clpt`/`vect` content is provisionally placed on a page;
+  parser warnings are also included in `diagnostics()`.
+- Limit ZIP DEFLATE output to its declared size while decoding, and avoid
+  allocating the untrusted declared size upfront. This is not a complete
+  resource-budget defense against large or malicious documents.
+
 ### Added
 
+- Add research-only single-file and batch page-level `loda` inventories, with
+  optional embedded thumbnail dimensions, hashes and CRC checks; page-size
+  candidates are not applied to the model or SVG.
+- Inventory X7 text/style/font record links, bounded parent chains, text-run
+  flags, bounded secondary-field bytes and descriptor-to-run usage for research, including conservative candidate
+  correlations that are not applied to rendering;
+  report text objects with unknown sizes, which SVG displays using a 12 pt fallback.
+- Report provisional text style and document-wide font-size fallbacks per object,
+  in diagnostics, the viewer and the corpus audit.
+- Optional full ZIP CRC-32 verification before opening a document, per-entry and
+  archive verification methods, and `--verify-zip-crc` for corpus audits.
 - `cdr-dat::format_version`: corpus-verified `cdr:CoreVersion` ↔ RIFF form-type
   mapping (`CDRF`..`CDRT`), `FormatVersion` enum, `form_type_for_core_version`,
   `core_version_for_form_type`, and `RiffFile::format_version()`.
@@ -79,6 +163,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`research/python/payload_roundtrip.py`); new knowledge chunk CH00027.
 
 ## [0.1.0] - 2026-07-16
+
+This historical entry describes the Rust workspace, not a JavaScript release.
 
 ### Added
 

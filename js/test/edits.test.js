@@ -86,6 +86,20 @@ test('edit: scale ×2 reproduces re23_scale_2x', () => {
   assert.equal(ours.transform.ty, reference.transform.ty);
 });
 
+test('edit: synthesized rectangle updates and persists its transformed box', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  // Model the fallback dimensions without changing the unrelated loda payload.
+  object.geometry = { type: 'rectangle', localX: -2, localY: 3, localWidth: 4, localHeight: 5, synthesized: true };
+  doc.scaleObject(object, 2, 3, { center: { x: 0, y: 0 } });
+  const bounds = object.aabbWithMatrix(object.transform.matrix);
+  assertUnits(object.bbox.x, bounds.x1 / 10000, 0.0001, 'x');
+  assertUnits(object.bbox.y, bounds.y1 / 10000, 0.0001, 'y');
+  assertUnits(object.bbox.width, (bounds.x2 - bounds.x1) / 10000, 0.0001, 'width');
+  assertUnits(object.bbox.height, (bounds.y2 - bounds.y1) / 10000, 0.0001, 'height');
+  assert.deepEqual(firstObject(CdrDocument.open(doc.write())).bbox, object.bbox);
+});
+
 test('edit: translating a group moves every child (re13 → re24)', () => {
   const doc = open('re13_group');
   const group = firstObject(doc);

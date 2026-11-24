@@ -16,6 +16,8 @@ import { ZipArchive } from '../src/zip/reader.js';
 import { writeArchive } from '../src/zip/writer.js';
 import { inflateRaw, inflateZlib, adler32 } from '../src/zip/inflate.js';
 import { crc32 } from '../src/zip/crc32.js';
+import { CdrDocument } from '../src/model/document.js';
+import { openDocument } from '../../web/convert.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samplesDir = path.resolve(here, '../../samples');
@@ -59,6 +61,151 @@ test('inflateRaw decodes Node zlib deflate output', () => {
     const out = inflateRaw(new Uint8Array(compressed));
     assert.equal(Buffer.from(out).toString('latin1'), text, `round-trip failed for ${text.length} bytes`);
   }
+});
+
+test('inflate limits output while decoding rather than after allocating it', () => {
+  const bytes = Buffer.from('a'.repeat(8192));
+  const raw = new Uint8Array(deflateRawSync(bytes));
+  const wrapped = new Uint8Array(deflateSync(bytes));
+  assert.throws(() => inflateRaw(raw, { maxSize: 128 }), /exceeds maxSize/);
+  assert.throws(() => inflateZlib(wrapped, { maxSize: 128 }), /exceeds maxSize/);
+  assert.equal(inflateRaw(raw, { maxSize: 8192 }).length, 8192);
+  assert.throws(() => inflateRaw(raw, { maxSize: -1 }), /maxSize/);
+  assert.throws(() => inflateRaw(new Uint8Array(deflateRawSync(Buffer.from('a'))), { maxSize: 0 }), /exceeds maxSize/);
+});
+
+test('zip: forged entry sizes do not drive an upfront allocation or unlimited output', () => {
+  const archive = ZipArchive.parse(new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr'))));
+  const entry = archive.entries.find((e) => e.method === 8 && e.uncompressedSize > 1);
+  assert.ok(entry);
+  entry.uncompressedSize = 1;
+  assert.throws(() => entry.data(), /exceeds maxSize/);
+  entry.uncompressedSize = 0xffffffff;
+  assert.throws(() => entry.data(), /size mismatch/);
+});
+
+test('zip: configurable limits reject oversized archives before any entry is read', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr')));
+  const zip = ZipArchive.parse(bytes);
+  const largest = Math.max(...zip.entries.map((e) => Math.max(e.uncompressedSize, e.method === 0 ? e.compressedSize : 0)));
+  const total = zip.entries.reduce((sum, e) => sum + Math.max(e.uncompressedSize, e.method === 0 ? e.compressedSize : 0), 0);
+  assert.equal(ZipArchive.parse(bytes, { maxZipEntryBytes: largest, maxZipTotalBytes: total, maxZipEntries: zip.entries.length }).entries.length, zip.entries.length);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntryBytes: largest - 1 }), /maxZipEntryBytes/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipTotalBytes: total - 1 }), /maxZipTotalBytes/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntries: zip.entries.length - 1 }), /maxZipEntries/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipEntries: -1 }), /maxZipEntries/);
+  assert.throws(() => ZipArchive.parse(bytes, { maxZipTotalBytes: Infinity }), /maxZipTotalBytes/);
+  assert.throws(() => CdrDocument.open(bytes, { maxZipTotalBytes: 0 }), /maxZipTotalBytes/);
+
+  // Forged central directory declaration is rejected even for a lazily read entry.
+  const forged = bytes.slice();
+  new DataView(forged.buffer, forged.byteOffset, forged.byteLength).setUint32(zip.centralDirectoryOffset + 24, 0xfffffffe, true);
+  assert.throws(() => openDocument(forged), /maxZipEntryBytes/);
+});
+
+test('zip: optional CRC verification checks stored and deflated entries, including unused entries', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr')));
+  const zip = ZipArchive.parse(bytes);
+  const stored = zip.entries.find((entry) => entry.method === 0 && entry.uncompressedSize > 0);
+  const deflated = zip.entries.find((entry) => entry.method === 8 && entry.uncompressedSize > 0);
+  assert.ok(stored && deflated, 'fixture exercises both compression methods');
+  stored.verifyCrc();
+  deflated.verifyCrc();
+  zip.verifyCrc();
+  stored.crc ^= 1;
+  assert.throws(() => stored.verifyCrc(), /CRC-32 mismatch/);
+  stored.crc ^= 1;
+  stored.rawData[0] ^= 1;
+  assert.throws(() => stored.verifyCrc(), /CRC-32 mismatch/);
+  stored.rawData[0] ^= 1;
+  deflated.crc ^= 1;
+  assert.throws(() => zip.verifyCrc(), /CRC-32 mismatch/);
+  deflated.crc ^= 1;
+  stored.uncompressedSize++;
+  assert.throws(() => stored.verifyCrc(), /ZIP size mismatch/);
+  stored.setData('replacement');
+  stored.verifyCrc();
+  const originalMethod = deflated.method;
+  deflated.method = 99;
+  assert.throws(() => deflated.verifyCrc(), /unsupported ZIP compression method/);
+  deflated.method = originalMethod;
+
+  const damaged = bytes.slice();
+  const view = new DataView(damaged.buffer, damaged.byteOffset, damaged.byteLength);
+  let pos = zip.centralDirectoryOffset;
+  for (let i = 1; i < zip.entries.length; i++) {
+    pos += 46 + view.getUint16(pos + 28, true) + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
+  }
+  view.setUint32(pos + 16, view.getUint32(pos + 16, true) ^ 1, true);
+  assert.doesNotThrow(() => CdrDocument.open(damaged));
+  assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true }), /CRC-32 mismatch/);
+  assert.doesNotThrow(() => CdrDocument.open(bytes, { verifyZipCrc: true }));
+  assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true, maxZipEntries: 0 }), /maxZipEntries/);
+});
+
+test('zip: valid ZIP64 end record remains readable', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const archive = ZipArchive.parse(original);
+  const end = archive.eocdOffset;
+  const bytes = new Uint8Array(original.length + 76);
+  bytes.set(original.subarray(0, end));
+  bytes.set(original.subarray(end), end + 76);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(end, 0x06064b50, true);
+  view.setBigUint64(end + 4, 44n, true);
+  view.setUint16(end + 12, 45, true);
+  view.setUint16(end + 14, 45, true);
+  view.setBigUint64(end + 24, BigInt(archive.entries.length), true);
+  view.setBigUint64(end + 32, BigInt(archive.entries.length), true);
+  view.setBigUint64(end + 40, BigInt(end - archive.centralDirectoryOffset), true);
+  view.setBigUint64(end + 48, BigInt(archive.centralDirectoryOffset), true);
+  const locator = end + 56;
+  view.setUint32(locator, 0x07064b50, true);
+  view.setBigUint64(locator + 8, BigInt(end), true);
+  view.setUint32(locator + 16, 1, true);
+  const eocd = end + 76;
+  view.setUint16(eocd + 8, 0xffff, true);
+  view.setUint16(eocd + 10, 0xffff, true);
+  view.setUint32(eocd + 12, 0xffffffff, true);
+  view.setUint32(eocd + 16, 0xffffffff, true);
+  assert.equal(ZipArchive.parse(bytes).entries.length, archive.entries.length);
+  view.setBigUint64(end + 4, 43n, true);
+  assert.throws(() => ZipArchive.parse(bytes), /ZIP64: invalid end-of-central-directory record size/);
+
+  // ZIP64 entry extra contains only the fields whose central values are sentinels.
+  const entryBytes = original.slice();
+  const entryView = new DataView(entryBytes.buffer);
+  const cd = archive.centralDirectoryOffset;
+  const extra = cd + 46 + entryView.getUint16(cd + 28, true);
+  assert.ok(archive.entries[0].centralExtra.length >= 12);
+  entryView.setUint16(extra, 1, true);
+  entryView.setUint16(extra + 2, 8, true);
+  entryView.setBigUint64(extra + 4, BigInt(archive.entries[0].uncompressedSize), true);
+  entryView.setUint32(cd + 24, 0xffffffff, true);
+  assert.equal(ZipArchive.parse(entryBytes).entries[0].uncompressedSize, archive.entries[0].uncompressedSize);
+});
+
+test('zip: malformed directory records and ZIP64 metadata are bounded', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const archive = ZipArchive.parse(original);
+  const cd = archive.centralDirectoryOffset;
+  const eocd = archive.eocdOffset;
+  const corrupt = (change) => {
+    const bytes = original.slice();
+    change(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), bytes);
+    return bytes;
+  };
+  assert.throws(() => ZipArchive.parse(corrupt((view) => view.setUint32(eocd + 12, 45, true))), /truncated central directory/);
+  assert.throws(() => ZipArchive.parse(corrupt((view) => view.setUint16(cd + 28, 0xffff, true))), /central directory entry out of bounds/);
+  assert.throws(() => ZipArchive.parse(corrupt((view) => view.setUint32(eocd + 16, 0xfffffffe, true))), /central directory out of bounds/);
+  assert.throws(() => ZipArchive.parse(corrupt((view) => view.setUint16(eocd + 10, 0xffff, true))), /ZIP64: missing or truncated locator/);
+  assert.throws(() => ZipArchive.parse(corrupt((view) => {
+    view.setUint32(cd + 24, 0xffffffff, true);
+    const nameLength = view.getUint16(cd + 28, true);
+    const extra = cd + 46 + nameLength;
+    view.setUint16(extra, 1, true);
+    view.setUint16(extra + 2, 0, true);
+  })), /ZIP64: truncated entry extra field/);
 });
 
 test('inflateZlib verifies the Adler-32 trailer', () => {

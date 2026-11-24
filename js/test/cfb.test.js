@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompoundFile, extractOlePresentationBitmap } from '../src/index.js';
+import { readFileSync } from 'node:fs';
+import { CdrDocument, ResourceLimitError, parseCompoundFile, extractOlePresentationBitmap } from '../src/index.js';
 
 const SECTOR = 512;
 const END = 0xfffffffe;
@@ -125,6 +126,20 @@ test('extractOlePresentationBitmap carves the DIB out of the envelope', () => {
   assert.equal(bitmap.pixels[2], 255); // …its red channel
 });
 
+test('OLE presentation respects the document bitmap pixel limit', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../samples/re02_rect.cdr', import.meta.url)));
+  const payload = buildCompoundFile(buildPresentation());
+  const chunk = { name: 'ole2', kind: 'leaf', isList: false };
+  const riff = { root: { *walk() { yield chunk; } } };
+  const lower = (limit) => {
+    const doc = CdrDocument.open(bytes, { enrich: false, maxBitmapPixels: limit });
+    /** @type {any} */ (doc)._collectResources(riff, () => payload);
+    return doc.resources.oleEmbeddings.get(1);
+  };
+  assert.equal(lower(8).bitmap.width, 4);
+  assert.throws(() => lower(7), ResourceLimitError);
+});
+
 test('extractOlePresentationBitmap returns null without a plausible DIB', () => {
   assert.equal(extractOlePresentationBitmap(new Uint8Array(256)), null);
   assert.equal(extractOlePresentationBitmap(new Uint8Array(0)), null);
@@ -177,6 +192,36 @@ test('embedded fonts: an XOR-obfuscated sfnt names itself', async () => {
   const data = extractEmbeddedFontData(payload);
   assert.deepEqual([...data.subarray(0, 4)], [0, 1, 0, 0]);
   assert.equal(decodeEmbeddedFont(new Uint8Array(64)), null);
+});
+
+test('embedded fonts: unreadable and undecodable entries are reported on the first diagnostic pass', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../samples/re07_text_arial12.cdr', import.meta.url)));
+  const doc = CdrDocument.open(bytes);
+  const entry = doc.archive.entries.find((item) => /^embed\/embedding\d+$/i.test(item.name)).name;
+  doc.archive.replaceEntry(entry, new Uint8Array(64));
+  const report = doc.diagnostics();
+  assert.equal(report.embeddedFonts.embeddings, 1);
+  assert.ok(report.warnings.some((warning) => warning.includes(entry) && warning.includes('could not be decoded')));
+  assert.equal(doc.embeddedFontBytes(entry), null);
+  assert.equal(doc.diagnostics().warnings.filter((warning) => warning.includes(entry)).length, 1);
+
+  const broken = CdrDocument.open(bytes);
+  const original = broken.archive.read.bind(broken.archive);
+  broken.archive.read = (name) => {
+    if (name === 'font/fontTable.dat') throw new Error('damaged font table');
+    return original(name);
+  };
+  assert.ok(broken.archive.has('font/fontTable.dat'));
+  assert.ok(broken.diagnostics().warnings.some((warning) => warning.includes('damaged font table')));
+  assert.equal(broken.diagnostics().warnings.filter((warning) => warning.includes('damaged font table')).length, 1);
+
+  const limited = CdrDocument.open(bytes);
+  const limitedRead = limited.archive.read.bind(limited.archive);
+  limited.archive.read = (name) => {
+    if (name === 'font/fontTable.dat') throw new ResourceLimitError('font budget exceeded');
+    return limitedRead(name);
+  };
+  assert.throws(() => limited.embeddedFonts(), ResourceLimitError);
 });
 
 test('embedded fonts: the sample documents carry a real Arial', async () => {
