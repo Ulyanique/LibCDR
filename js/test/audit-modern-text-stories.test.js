@@ -11,7 +11,7 @@ const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs'
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
 const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
   usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
-  unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false,
+  unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false, textBytes: 1,
   descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
@@ -28,7 +28,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     candidateUnresolved: 1, heuristicMissing: 1, equal: 1, different: 1, multipleRuns: 1,
     twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1,
     widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
-    tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0 });
+    tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0,
+    textOverHeuristicWindow: 0, textByteLengthUnknown: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -85,6 +86,22 @@ test('tail patterns are counted without assigning semantics, including missing a
   assert.deepEqual([result.counts.tailNone, result.counts.tailFourZeroBytes, result.counts.tailOther, result.counts.tailUnknown], [1, 1, 2, 1]);
   assert.equal(result.exceptions[2].remainingTruncated, true);
   assert.equal(result.exceptions[2].remainingHexPrefix.length, 64);
+});
+
+test('byte-length limits remain visible even when text matches', () => {
+  const candidate = { status: 'candidate', text: 'x' };
+  const result = summarizeStories({ stories: [
+    story(candidate, 'x', { textBytes: 4092 }),
+    story(candidate, 'x', { textBytes: 4093 }),
+    story(candidate, 'x', { textBytes: -1 }),
+    { status: 'probed', textBytes: 5000 },
+  ] });
+  assert.equal(result.counts.textOverHeuristicWindow, 1);
+  assert.equal(result.counts.textByteLengthUnknown, 1);
+  assert.equal(result.exceptions[0].comparison, 'equal');
+  assert.equal(result.exceptions[0].textBytes, 4093);
+  assert.equal(result.exceptions[0].overHeuristicWindow, true);
+  assert.equal(result.exceptions[1].textBytes, null);
 });
 
 test('corpus modern text CLI audits CRC-checked samples and reports unknown version without guessing', () => {

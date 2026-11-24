@@ -67,6 +67,23 @@ test('descriptor candidate exposes a mixed-width heuristic mismatch without modi
   assert.notEqual(decodeTxsm(payload).text, 'AПB');
 });
 
+test('long synthetic stories expose the structured trailing-window boundary without changing decoding', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(original.subarray(original.length - oldTail.length).equals(oldTail));
+  for (const length of [4092, 4093]) {
+    const text = 'A'.repeat(length);
+    const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length),
+      u32(length), Buffer.alloc(length * 8), u32(length), Buffer.from(text), Buffer.alloc(1)]);
+    const parsed = inspectModernTxsm(payload, 1700);
+    assert.equal(parsed.descriptorText.text, text);
+    assert.equal(parsed.textBytes, length);
+    const decoded = decodeTxsm(payload);
+    if (length === 4092) assert.equal(decoded.text, text);
+    else assert.equal(decoded.text, null);
+  }
+});
+
 test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothesis only', () => {
   const source = synthetic();
   const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);

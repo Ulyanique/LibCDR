@@ -36,7 +36,8 @@ export function summarizeStories(inventory) {
     candidates: 0, candidateUnresolved: 0, heuristicMissing: 0, equal: 0, different: 0,
     multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
     widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
-    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0 };
+    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
+    textOverHeuristicWindow: 0, textByteLengthUnknown: 0 };
   /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
@@ -68,6 +69,10 @@ export function summarizeStories(inventory) {
     if (story.usage?.some(entry => entry.twoByteCharacters > 0)) counts.twoByteUnits++;
     if (story.unmatchedStyleIndices?.length) counts.unmatchedKeys++;
     if (story.remainingBytes > 0) counts.trailingBytes++;
+    const validTextBytes = Number.isSafeInteger(story.textBytes) && story.textBytes >= 0;
+    const overHeuristicWindow = validTextBytes && story.textBytes > 4092;
+    if (!validTextBytes) counts.textByteLengthUnknown++;
+    else if (overHeuristicWindow) counts.textOverHeuristicWindow++;
     const candidate = story.descriptorText;
     let comparison;
     if (candidate?.status !== 'candidate' || typeof candidate.text !== 'string') {
@@ -78,8 +83,9 @@ export function summarizeStories(inventory) {
       else if (candidate.text === story.decodedText) { counts.equal++; comparison = 'equal'; }
       else { counts.different++; comparison = 'different'; if (widthKind === 'mixed') counts.differentMixedWidth++; }
     }
-    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0) {
+    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes) {
       exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
+        textBytes: validTextBytes ? story.textBytes : null, overHeuristicWindow,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
         unmatchedStyleIndices: story.unmatchedStyleIndices ?? [], remainingBytes: story.remainingBytes ?? null,
         remainingHexPrefix: story.remainingHexPrefix ?? null, remainingTruncated: story.remainingTruncated ?? null });
@@ -113,7 +119,8 @@ function main() {
     stories: 0, inspected: 0, unresolved: 0, probed: 0, candidates: 0, candidateUnresolved: 0,
     heuristicMissing: 0, equal: 0, different: 0, multipleRuns: 0, twoByteUnits: 0, unmatchedKeys: 0, trailingBytes: 0,
     widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
-    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0 };
+    tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
+    textOverHeuristicWindow: 0, textByteLengthUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -154,6 +161,7 @@ function main() {
     'Probed stories use an unverified hypothesis and are excluded from candidate and match totals',
     'Width categories count descriptor units, not Unicode characters, glyphs or encodings',
     'Tail categories describe bytes after the text terminator, not their meaning; exception prefixes may contain file data',
+    'Text bytes over 4092 exceed the production structured-tail heuristic window; shorter stories may still fail decoding',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;
