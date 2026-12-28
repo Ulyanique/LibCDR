@@ -310,10 +310,13 @@ the parsed root RIFF for `txsm` leaves not examined in an object's scope. It
 counts them by the model's page/master classification, outside pages, and
 unknown page scope; examples include up to 20 RIFF chunk offsets, with
 `truncated` indicating additional examples. `available: false` means the root
-RIFF was unavailable, not that no records exist. Unassigned records can be
-metadata and may overlap `unknownChunks`; neither ownership nor text content is
-inferred. The scan covers only records visible in the parsed root RIFF, not all
-possible container streams or structures. A successfully extracted string is
+RIFF was unavailable, not that no records exist. `riffWarnings` counts warnings
+from parsing that RIFF tree: a positive count means the observed inventory may
+be incomplete, although warnings can concern unrelated structures. Zero does
+not prove completeness. Unassigned records can be metadata and may overlap
+`unknownChunks`; neither ownership nor text content is inferred. The scan
+covers only records visible in the parsed root RIFF, not all possible container
+streams or structures. A successfully extracted string is
 still heuristic and may be wrong.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and

@@ -73,7 +73,8 @@ test('corpus audit: unassigned page and outside text sources are not silently di
     const file = path.join(dir, 'unassigned.cdr');
     writeFileSync(file, bytes);
     const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
-    assert.deepEqual(report.summary.unassignedTextSources, { page: 1, master: 0, outside: 1, unknown: 0, filesUnavailable: 0 });
+    assert.deepEqual(report.summary.unassignedTextSources, { page: 1, master: 0, outside: 1, unknown: 0, filesUnavailable: 0, filesWithRiffWarnings: 1 });
+    assert.ok(report.files[0].unassignedTextSources.riffWarnings > 0);
     assert.equal(report.files[0].unassignedTextSources.examples.length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

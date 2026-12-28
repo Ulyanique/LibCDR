@@ -54,7 +54,7 @@ export function openDocument(input) {
  *     geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
  *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
  *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: import('../js/src/model/document.js').TextSourceIssueCounts},
- *     unassignedTextSources: {available: boolean, page: number, master: number, outside: number, unknown: number,
+ *     unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
  *       examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
  *     pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
  *       conflicts: {page: number, modelMm: {width: number, height: number}, candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},

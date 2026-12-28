@@ -867,13 +867,14 @@ export class CdrDocument {
    * Page scopes reflect the model's existing classification, not proven ownership.
    * Unknown layouts may have a RIFF tree without an object/page lowering pass.
    * @private
-   * @returns {{available: boolean, page: number, master: number, outside: number, unknown: number,
+   * @returns {{available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
    *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}}
    */
   _unassignedTextSources() {
-    /** @type {{available: boolean, page: number, master: number, outside: number, unknown: number,
+    /** @type {{available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
      *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}} */
-    const result = { available: Boolean(this.rootRiff?.root), page: 0, master: 0, outside: 0, unknown: 0, examples: [], truncated: false };
+    const result = { available: Boolean(this.rootRiff?.root), riffWarnings: this.rootRiff?.warnings.length ?? 0,
+      page: 0, master: 0, outside: 0, unknown: 0, examples: [], truncated: false };
     if (!this.rootRiff?.root) return result;
     for (const chunk of this.rootRiff.root.walk()) {
       if (chunk.isList || chunk.name !== 'txsm' || this._objectTextSourceOffsets.has(chunk.offset)) continue;
@@ -918,7 +919,7 @@ export class CdrDocument {
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
    *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
-   *   unassignedTextSources: {available: boolean, page: number, master: number, outside: number, unknown: number,
+   *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
    *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},

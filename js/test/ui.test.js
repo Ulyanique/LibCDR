@@ -505,6 +505,8 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
   assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /При разборе дерева RIFF получены предупреждения: 1.*учёт текстовых записей может быть неполным/i);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений 1/);
 });
 
 test('ui: text sources outside objects are visible even when no objects were decoded', async () => {

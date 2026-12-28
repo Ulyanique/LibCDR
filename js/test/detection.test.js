@@ -345,6 +345,19 @@ test('detection: unassigned text source examples are bounded and unavailable RIF
   assert.equal(unassigned.outside, 0);
 });
 
+test('detection: RIFF warnings qualify the unassigned-text inventory without discarding observed leaves', () => {
+  const bytes = serializeRiff(listNode('RIFF', [leafNode('txsm', Uint8Array.of(1))], 'CDRB'));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(4, view.getUint32(4, true) + 20, true);
+  const doc = CdrDocument.open(bytes);
+  const result = doc.diagnostics().unassignedTextSources;
+  assert.equal(result.available, true);
+  assert.equal(result.outside, 1);
+  assert.ok(result.riffWarnings > 0);
+  assert.equal(result.riffWarnings, doc.rootRiff.warnings.length);
+  assert.equal(result.examples.length, 1);
+});
+
 test('detection: out-of-range modern text stream indirection remains visible', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();

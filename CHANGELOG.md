@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Expose root RIFF parser warnings alongside the unassigned-text inventory in
+  diagnostics, corpus audit and the UI; the inventory may be incomplete.
 - Preserve text-free structural observations for speculative run-flag probes,
   while excluding them from confirmed candidate and match totals.
 - Inventory candidate text line-break boundaries and clarify that oracle text

@@ -653,6 +653,9 @@ async function loadCdr(file) {
   } else if (unassignedSummary?.count) {
     notes.push(`Текстовые записи вне разобранных объектов: ${unassignedSummary.count} (${unassignedSummary.detail}). Они не показаны как текст; их назначение не установлено. Эти записи могут также входить в неразобранные чанки.`);
   }
+  if (unassignedText?.available && unassignedText.riffWarnings) {
+    notes.push(`При разборе дерева RIFF получены предупреждения: ${unassignedText.riffWarnings}. Учёт текстовых записей может быть неполным, даже если найдено ноль записей вне объектов.`);
+  }
   if (textSourceIssues?.count) {
     notes.push(`Текстовые записи требуют проверки: ${textSourceIssues.count} (${textSourceIssues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены после уже найденного текста.`);
   }
@@ -727,7 +730,7 @@ function diagnosticsBlock(doc) {
   const unassigned = describeUnassignedTextSources(report.unassignedTextSources);
   if (report.objects === 0 && report.unknownChunks.length === 0 &&
       report.master.drawable === 0 && report.master.unsupported === 0 && report.master.chunks === 0 &&
-      report.unassignedTextSources.available && !unassigned.count) return null;
+      report.unassignedTextSources.available && !report.unassignedTextSources.riffWarnings && !unassigned.count) return null;
   const details = document.createElement('details');
   details.className = 'tree';
   details.id = 'diagnostics';
@@ -777,6 +780,9 @@ function diagnosticsBlock(doc) {
   } else if (unassigned.count) {
     const examples = report.unassignedTextSources.examples.map(e => `@${e.chunkOffset} (${e.scope})`).join(', ');
     row('Текстовые записи вне объектов', `${unassigned.count} · ${unassigned.detail} · RIFF ${examples}${report.unassignedTextSources.truncated ? ' …' : ''}`);
+  }
+  if (report.unassignedTextSources.available && report.unassignedTextSources.riffWarnings) {
+    row('Текстовые записи: дерево RIFF', `предупреждений ${report.unassignedTextSources.riffWarnings}; учёт может быть неполным`);
   }
   const textIssues = describeTextSourceIssues(report.textDecoding.sourceIssues);
   if (textIssues.count) row('Текстовые записи: требуют проверки', `${textIssues.count} · ${textIssues.detail}`);

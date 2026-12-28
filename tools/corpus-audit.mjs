@@ -35,7 +35,7 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   masterTextSpndStyle: 0, masterTextDocumentSize: 0, masterTextMissingSize: 0, masterTextParagraphFrames: 0, masterTextUniformStyleObjects: 0, masterTextDecodingObjects: 0,
   textSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
   masterTextSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
-  unassignedTextSources: { page: 0, master: 0, outside: 0, unknown: 0, filesUnavailable: 0 },
+  unassignedTextSources: { page: 0, master: 0, outside: 0, unknown: 0, filesUnavailable: 0, filesWithRiffWarnings: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -72,6 +72,7 @@ for (const path of files) {
     for (const key of Object.keys(summary.textSourceIssues)) summary.textSourceIssues[key] += d.textDecoding.sourceIssues[key];
     for (const key of ['page', 'master', 'outside', 'unknown']) summary.unassignedTextSources[key] += d.unassignedTextSources[key];
     if (!d.unassignedTextSources.available) summary.unassignedTextSources.filesUnavailable++;
+    if (d.unassignedTextSources.riffWarnings) summary.unassignedTextSources.filesWithRiffWarnings++;
     summary.pageSizeCandidates += d.pageSizeCandidates.candidates;
     summary.pageSizeConflicts += d.pageSizeCandidates.conflicts.length;
     summary.pageSizeUnresolved += d.pageSizeCandidates.unresolved;

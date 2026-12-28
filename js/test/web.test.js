@@ -83,6 +83,14 @@ test('web: describe() exposes missing paragraph frame layout', () => {
   assert.equal(describe(doc).diagnostics.master.textDecoding.textObjects, 0);
 });
 
+test('web: describe() exposes RIFF warnings alongside unassigned text inventory', () => {
+  const doc = open('re02_rect.cdr');
+  const initial = describe(doc).diagnostics.unassignedTextSources;
+  assert.equal(initial.riffWarnings, doc.rootRiff.warnings.length);
+  doc.rootRiff.warnings.push('simulated incomplete tree');
+  assert.equal(describe(doc).diagnostics.unassignedTextSources.riffWarnings, initial.riffWarnings + 1);
+});
+
 test('web: describe() summarises a document for the UI', () => {
   const doc = open('re02_rect.cdr');
   const info = describe(doc);
