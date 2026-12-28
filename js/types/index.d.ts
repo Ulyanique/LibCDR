@@ -1358,7 +1358,7 @@ export declare class CdrDocument {
     deflateRaw?: (data: Uint8Array) => Uint8Array;
   }): Uint8Array;
 
-  /** Prepares the target and descendants; conservatively rejects known shared payload ranges or an unverified RIFF index. */
+  /** Requires original document objects, references and child order; rejects known shared payload ranges or an unverified RIFF index. */
   translateObjectMm(object: CdrObject, dxMm: number, dyMm: number): CdrObject;
   /** Validates and prepares the target before committing; updateBbox: false deliberately leaves the box unchanged. */
   rotateObjectDeg(
@@ -1373,6 +1373,7 @@ export declare class CdrDocument {
     sy: number,
     options?: EditOptions & { center?: { x: number; y: number } },
   ): CdrObject;
+  /** Appearance setters require an object and payload reference from this document. */
   setObjectFill(
     object: CdrObject,
     channels: { c: number; m: number; y: number; k: number },

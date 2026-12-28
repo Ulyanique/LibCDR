@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Refuse edits using foreign document objects, substituted parse-time payload
+  references, or changed group membership during recursive translation.
 - Target the exact inline appearance property instead of the first matching
   colour or width in a payload; reject ambiguous target paths and invalid
   inputs, and reflect quantized stored colours in the in-memory model.

@@ -471,6 +471,12 @@ const DEFAULT_OPEN_OPTIONS = {
   enrich: true,
 };
 
+// Private provenance of objects and their original retained references. Public
+// object models are mutable, so a matching descriptor alone cannot establish
+// that a caller supplied an object from this document or its own reference.
+/** @type {WeakMap<CdrDocument, WeakMap<CdrObject, {refs: Record<string, object|null>, children: CdrObject[]}>>} */
+const EDIT_PROVENANCE = new WeakMap();
+
 /** A CorelDRAW document. */
 export class CdrDocument {
   /**
@@ -478,6 +484,7 @@ export class CdrDocument {
    * @param {{strictMimetype?: boolean, enrich?: boolean, maxBitmapPixels?: number}} [options]
    */
   constructor(archive, options = {}) {
+    EDIT_PROVENANCE.set(this, new WeakMap());
     if (options.maxBitmapPixels !== undefined && (!Number.isSafeInteger(options.maxBitmapPixels) || options.maxBitmapPixels < 0)) {
       throw new RangeError('maxBitmapPixels must be a non-negative safe integer');
     }
@@ -1295,6 +1302,32 @@ export class CdrDocument {
   }
 
   /**
+   * Check the object identity and retained references captured when it was
+   * lowered. RIFF overlap checks remain necessary; this does not prove that
+   * opaque data cannot reference the payload.
+   * @private
+   * @param {CdrObject} object
+   * @param {string[]} keys
+   * @param {boolean} [checkChildren]
+   */
+  _assertEditableObject(object, keys, checkChildren = false) {
+    const original = object && EDIT_PROVENANCE.get(this)?.get(object);
+    if (!original) throw new EditError('object does not belong to this document');
+    for (const key of keys) {
+      const expected = original.refs[key];
+      const actual = object.refs?.[key];
+      if (!expected && !actual) continue;
+      if (!expected || !actual || ['stream', 'offset', 'size', 'chunkOffset', 'descriptorOffset'].some(field => expected[field] !== actual[field])) {
+        throw new EditError(`object ${key} payload reference changed since parsing`);
+      }
+    }
+    if (checkChildren && (!Array.isArray(object.children) || object.children.length !== original.children.length ||
+      object.children.some((child, index) => child !== original.children[index]))) {
+      throw new EditError('object children changed since parsing; recursive translation refused');
+    }
+  }
+
+  /**
    * Translate an object (and, for groups, its children) by millimetres.
    *
    * Prepares the object's and descendants' `trfd`/`bbox` changes on copies,
@@ -1342,6 +1375,7 @@ export class CdrDocument {
     };
     /** @param {CdrObject} target */
     const prepare = (target) => {
+      this._assertEditableObject(target, ['trfd', 'bbox'], true);
       /** @type {{target: CdrObject, transform?: any, bbox?: any}} */
       const update = { target };
       const trfdRef = target.refs.trfd;
@@ -1455,6 +1489,7 @@ export class CdrDocument {
    * @returns {CdrObject}
    */
   _stageMatrixTransform(object, options, compute) {
+    this._assertEditableObject(object, options.updateBbox === false ? ['trfd'] : ['trfd', 'bbox']);
     const ref = object.refs.trfd;
     if (!ref) throw new EditError('object has no retained trfd payload');
     const center = options.center ?? this._bboxCenterUnits(object);
@@ -1555,6 +1590,7 @@ export class CdrDocument {
    * @param {{model?: 'cmyk100'|'cmyk255'}} [options]
    */
   setObjectFill(object, channels, options = {}) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
     patchLodaFill(payload, [channels?.c, channels?.m, channels?.y, channels?.k], options);
@@ -1577,6 +1613,7 @@ export class CdrDocument {
    * @param {number} widthPt
    */
   setObjectOutlineWidth(object, widthPt) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
     if (!Number.isFinite(widthPt) || widthPt < 0) throw new EditError('outline width must be a finite nonnegative number');
@@ -1611,6 +1648,7 @@ export class CdrDocument {
    * @param {{keepColorModel?: boolean}} [options]
    */
   setObjectOutlineColor(object, channels, options = {}) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
     patchLodaOutlineColor(payload, [channels?.c, channels?.m, channels?.y, channels?.k]);
@@ -2615,6 +2653,10 @@ export class CdrDocument {
     }
     object.unknown = this._collectUnknown(node, helpers.payloadFor, helpers.refFor, OBJECT_CONSUMED);
     if (splineDecoded) object.unknown = object.unknown.filter((entry) => entry.name !== 'ppdt');
+    EDIT_PROVENANCE.get(this).set(object, {
+      refs: Object.fromEntries(['loda', 'trfd', 'bbox'].map(key => [key, object.refs[key] ? { ...object.refs[key] } : null])),
+      children: [...object.children],
+    });
     return object;
   }
 

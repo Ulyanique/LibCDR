@@ -39,6 +39,76 @@ function assertUnits(actual, expected, units, message) {
   );
 }
 
+test('edit: foreign objects from an identical file cannot modify this document or either model', () => {
+  const operations = [
+    (doc, object) => doc.translateObjectMm(object, 1, 0),
+    (doc, object) => doc.rotateObjectDeg(object, 10),
+    (doc, object) => doc.scaleObject(object, 2, 2),
+    (doc, object) => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }),
+    (doc, object) => doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 }),
+    (doc, object) => doc.setObjectOutlineWidth(object, 1.13),
+  ];
+  for (const operation of operations) {
+    const doc = open('re03_rect_fill_c100');
+    const other = open('re03_rect_fill_c100');
+    const own = firstObject(doc);
+    const foreign = firstObject(other);
+    const bytes = Uint8Array.from(doc.archive.streamByPath(own.refs.loda.stream));
+    const beforeOwn = JSON.stringify(own.toJSON());
+    const beforeForeign = JSON.stringify(foreign.toJSON());
+    assert.throws(() => operation(doc, foreign), /does not belong to this document/);
+    assert.equal(doc.archive.isModified, false);
+    assert.equal(other.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(own.refs.loda.stream), bytes);
+    assert.equal(JSON.stringify(own.toJSON()), beforeOwn);
+    assert.equal(JSON.stringify(foreign.toJSON()), beforeForeign);
+  }
+});
+
+test('edit: another object’s valid descriptors cannot be substituted as target references', () => {
+  /** @type {[string, (doc: CdrDocument, object: any) => any][]} */
+  const cases = [
+    ['loda', (doc, object) => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 })],
+    ['trfd', (doc, object) => doc.translateObjectMm(object, 1, 0)],
+    ['bbox', (doc, object) => doc.rotateObjectDeg(object, 10)],
+  ];
+  for (const [key, operation] of cases) {
+    const doc = open('re10_two_shapes');
+    const objects = [...doc.objects()].filter(object => object.refs[key]);
+    assert.ok(objects.length >= 2, key);
+    const [target, other] = objects;
+    const path = target.refs[key].stream;
+    const bytes = Uint8Array.from(doc.archive.streamByPath(path));
+    const before = JSON.stringify(objects.map(object => object.toJSON()));
+    target.refs[key] = { ...other.refs[key] };
+    assert.throws(() => operation(doc, target), /payload reference changed since parsing/);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), bytes);
+    assert.equal(JSON.stringify(objects.map(object => object.toJSON())), before);
+  }
+});
+
+test('edit: recursive translation rejects modified group membership without partial changes', () => {
+  for (const mutation of [
+    (group, other) => { group.children.push(firstObject(other)); },
+    (group) => { group.children.reverse(); },
+    (group) => { group.children.push(group); },
+  ]) {
+    const doc = open('re13_group');
+    const other = open('re13_group');
+    const group = firstObject(doc);
+    const path = group.refs.trfd.stream;
+    const bytes = Uint8Array.from(doc.archive.streamByPath(path));
+    const originalChildren = [...group.children];
+    const before = JSON.stringify(originalChildren.map(child => ({ bbox: child.bbox, transform: child.transform })));
+    mutation(group, other);
+    assert.throws(() => doc.translateObjectMm(group, 1, 0), /children changed since parsing/);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), bytes);
+    assert.equal(JSON.stringify(originalChildren.map(child => ({ bbox: child.bbox, transform: child.transform }))), before);
+  }
+});
+
 test('edit: translate +10 mm reproduces re11_rect_moved', () => {
   const doc = open('re02_rect');
   const object = firstObject(doc);
@@ -98,7 +168,7 @@ test('edit: failed rotate and scale leave both the model and pending streams unc
     const beforeModel = JSON.stringify({ transform: object.transform, bbox: object.bbox });
     const dirty = doc.archive.isModified;
     object.refs.bbox.size = 1;
-    assert.throws(() => operation === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /bbox requires 16 bytes/);
+    assert.throws(() => operation === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /payload reference changed since parsing/);
     assert.equal(doc.archive.isModified, dirty);
     assert.deepEqual(doc.archive.streamByPath(path), beforeBytes);
     assert.equal(JSON.stringify({ transform: object.transform, bbox: object.bbox }), beforeModel);
@@ -130,7 +200,7 @@ test('edit: transforms reject invalid matrices, bounds and overlapping payloads 
     const path = object.refs.trfd.stream;
     const before = Uint8Array.from(doc.archive.streamByPath(path));
     object.refs.bbox = { ...object.refs.trfd, size: 16 };
-    assert.throws(() => kind === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /overlapping payloads/);
+    assert.throws(() => kind === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /payload reference changed since parsing/);
     assert.equal(doc.archive.isModified, false);
     assert.deepEqual(doc.archive.streamByPath(path), before);
   }
@@ -211,7 +281,7 @@ test('edit: failed group translation leaves model and streams unchanged', () => 
     const beforeObjects = JSON.stringify([group, ...group.children].map(o => ({ bbox: o.bbox, transform: o.transform })));
     const modifiedBefore = doc.archive.isModified;
     group.children[group.children.length - 1].refs.bbox.size = 1;
-    assert.throws(() => doc.translateObjectMm(group, 10, 0), /bbox requires 16 bytes/);
+    assert.throws(() => doc.translateObjectMm(group, 10, 0), /payload reference changed since parsing/);
     assert.equal(doc.archive.isModified, modifiedBefore);
     assert.deepEqual(doc.archive.streamByPath(path), beforeStream);
     assert.equal(JSON.stringify([group, ...group.children].map(o => ({ bbox: o.bbox, transform: o.transform }))), beforeObjects);
@@ -233,7 +303,7 @@ test('edit: translation rejects invalid values, overflowing coordinates and over
   const path = group.refs.trfd.stream;
   const before = Uint8Array.from(doc.archive.streamByPath(path));
   group.children[1].refs.trfd = { ...group.children[0].refs.trfd };
-  assert.throws(() => doc.translateObjectMm(group, 1, 0), /overlapping payloads/);
+  assert.throws(() => doc.translateObjectMm(group, 1, 0), /payload reference changed since parsing/);
   assert.equal(doc.archive.isModified, false);
   assert.deepEqual(doc.archive.streamByPath(path), before);
   for (const invalid of [{ offset: -1 }, { offset: Number.MAX_SAFE_INTEGER }, { stream: 'missing.dat' }]) {
@@ -346,7 +416,7 @@ test('edit: absent provenance, RIFF warnings and pending root edits refuse unver
     if (mode === 'root-zip-edit') doc.archive.zip.entry(doc.archive.rootPath).setData(doc.archive.read(doc.archive.rootPath));
     const dirty = doc.archive.isModified;
     const before = Uint8Array.from(doc.archive.streamByPath(path));
-    assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /cannot verify payload ownership/, mode);
+    assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /cannot verify payload ownership|payload reference changed since parsing/, mode);
     assert.equal(doc.archive.isModified, dirty);
     assert.deepEqual(doc.archive.streamByPath(path), before);
   }

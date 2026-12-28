@@ -383,7 +383,13 @@ its existing object offsets still point to the intended data. Translation prepar
 committing; rotation and scale prepare the target matrix and optional bbox
 before committing. These operations reject overlapping target payloads and
 invalid or overflowing coordinates, and copy touched streams, increasing peak
-memory. Before these edits and in-place appearance edits, the library verifies
+memory. Before these edits and in-place appearance edits, the library checks that each
+object came from this document and each used payload reference still matches
+its parse-time value. Recursive translation also requires each visited object's
+children to match the original sequence. This rejects foreign objects, reference
+substitution, and edited group membership; reopen a document rather than reuse
+objects from another instance. It does not prove that a caller has not directly
+mutated stream bytes or other mutable model fields. The library also verifies
 that each target matches its original RIFF descriptor and checks for overlaps
 with other visible 16-byte descriptor candidates. It refuses edits on a match,
 on RIFF warnings, or if the root stream has pending edits. This conservative
