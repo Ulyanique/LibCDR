@@ -843,7 +843,10 @@ export declare function lodaSummary(loda: DecodedLoda): Record<string, unknown>;
  * Length-preserving payload patchers.
  *
  * They mutate the given buffer and throw {@link EditError} when the edited value
- * cannot keep the original byte width (see `docs/JS-LIBRARY.md#5-editing-limits`).
+ * cannot keep the original byte width or the target JSON field cannot be safely
+ * identified (see `docs/JS-LIBRARY.md#5-editing-limits`). Colour channels must
+ * be integers in 0..255; `model` is retained for compatibility but the stored
+ * model determines encoding. These low-level functions do not verify ownership.
  */
 export declare function patchLodaFill(
   bytes: Uint8Array,

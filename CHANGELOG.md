@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Target the exact inline appearance property instead of the first matching
+  colour or width in a payload; reject ambiguous target paths and invalid
+  inputs, and reflect quantized stored colours in the in-memory model.
 - Refuse object edits when target payloads overlap other visible RIFF descriptor
   candidates, or the RIFF ownership index cannot be verified; opaque references
   can still be missed and conservative false positives are possible.

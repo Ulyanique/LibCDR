@@ -58,7 +58,6 @@ import {
   extractUtf16StringsAnyParity,
   parseColorString,
   ptToUnits,
-  unitsToPt,
 } from '../payload/common.js';
 import { u32 } from '../binary/reader.js';
 import { pageSizeMm } from '../xml.js';
@@ -1558,10 +1557,12 @@ export class CdrDocument {
   setObjectFill(object, channels, options = {}) {
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
-    patchLodaFill(payload, [channels.c, channels.m, channels.y, channels.k], options);
+    patchLodaFill(payload, [channels?.c, channels?.m, channels?.y, channels?.k], options);
+    const decoded = decodeLoda(payload);
+    if (!decoded.fill) throw new EditError('cannot set an inactive or unsupported solid fill by changing its colour alone');
     this._commitPayload(ref, payload);
-    object.fill = { space: 'cmyk', ...channels };
-    object.loda = decodeLoda(this._payloadView(ref));
+    object.fill = decoded.fill;
+    object.loda = decoded;
     return object;
   }
 
@@ -1578,15 +1579,24 @@ export class CdrDocument {
   setObjectOutlineWidth(object, widthPt) {
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
+    if (!Number.isFinite(widthPt) || widthPt < 0) throw new EditError('outline width must be a finite nonnegative number');
     const raw = Math.round(ptToUnits(widthPt));
     patchLodaOutlineWidth(payload, raw);
+    const decoded = decodeLoda(payload);
+    if (raw !== 0 && (!decoded.outline || decoded.outline.widthRaw !== raw)) {
+      throw new EditError('outline width could not be verified');
+    }
     this._commitPayload(ref, payload);
-    object.loda = decodeLoda(this._payloadView(ref));
-    object.stroke = {
-      color: object.stroke?.color ?? null,
-      widthPt: unitsToPt(raw),
-      widthMm: (raw / 254_000) * 25.4,
-    };
+    object.loda = decoded;
+    object.stroke = decoded.outline ? {
+      color: decoded.outline.color,
+      widthPt: decoded.outline.widthPt,
+      widthMm: decoded.outline.widthPt !== null ? (decoded.outline.widthPt * 25.4) / 72 : null,
+      caps: decoded.outline.caps,
+      join: decoded.outline.join,
+      miterLimit: decoded.outline.miterLimit,
+      behindFill: decoded.outline.behindFill,
+    } : null;
     return object;
   }
 
@@ -1603,12 +1613,19 @@ export class CdrDocument {
   setObjectOutlineColor(object, channels, options = {}) {
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
-    patchLodaOutlineColor(payload, [channels.c, channels.m, channels.y, channels.k]);
+    patchLodaOutlineColor(payload, [channels?.c, channels?.m, channels?.y, channels?.k]);
+    const decoded = decodeLoda(payload);
+    if (!decoded.outline?.color) throw new EditError('cannot set colour of an inactive or unsupported outline');
     this._commitPayload(ref, payload);
-    object.loda = decodeLoda(this._payloadView(ref));
+    object.loda = decoded;
     object.stroke = {
-      ...(object.stroke ?? { widthPt: null, widthMm: null }),
-      color: { space: 'cmyk', ...channels },
+      color: decoded.outline.color,
+      widthPt: decoded.outline.widthPt,
+      widthMm: decoded.outline.widthPt !== null ? (decoded.outline.widthPt * 25.4) / 72 : null,
+      caps: decoded.outline.caps,
+      join: decoded.outline.join,
+      miterLimit: decoded.outline.miterLimit,
+      behindFill: decoded.outline.behindFill,
     };
     return object;
   }

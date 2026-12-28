@@ -361,6 +361,17 @@ What *is* allowed:
 * outline widths with the same digit count;
 * any matrix/bbox change (fixed-size 48 B / 16 B).
 
+Appearance edits locate the exact inline JSON property and reject duplicate
+keys on the target path, escaped target values, unsupported models and JSON
+larger than 8 MiB. Colours require four integer channels in 0–255; the stored
+model is retained (`CMYK,USER` quantizes through 0–100). The `model` option
+is retained for compatibility but does not override the stored model. Outline
+width must be finite and nonnegative. High-level colour setters refuse an
+inactive or unsupported solid fill/outline instead of claiming to activate it;
+they decode the prepared payload before committing and report the quantized
+stored colour. The low-level `patchLoda*` functions operate on the supplied
+buffer directly and do not validate payload ownership or activate styles.
+
 Archive access reflects pending changes: `read()` and `streamByPath()` prefer a
 mutable stream, then an entry replacement, then the original ZIP entry.
 `mutableStream()` copies the latest version, including a pending

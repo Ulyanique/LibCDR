@@ -22,7 +22,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, EditError, leafNode, serializeRiff, toRiffNode } from '../src/index.js';
+import { CdrDocument, EditError, extractInlineJson, leafNode, patchLodaFill, patchLodaOutlineColor,
+  patchLodaOutlineWidth, serializeRiff, toRiffNode } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -397,6 +398,89 @@ test('edit: colour edits refuse to change the total digit width', () => {
     () => red.setObjectOutlineColor(firstObject(red), { c: 255, m: 0, y: 0, k: 0 }),
     /must keep its width/,
   );
+});
+
+test('edit: outline colour targets its property when fill has the same colour model', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  const before = structuredClone(doc.objectInlineJson(object));
+  doc.setObjectOutlineColor(object, { c: 254, m: 0, y: 0, k: 0 });
+  const after = doc.objectInlineJson(object);
+  assert.deepEqual(after.fill, before.fill, 'default fill fields are untouched');
+  assert.match(after.outline.color, /^CMYK,USER,100,0,0,0,/);
+  assert.deepEqual(object.stroke.color, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 }, '100-scale round-trip is reflected in the model');
+  const reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  const saved = firstObject(reopened);
+  assert.deepEqual(reopened.objectInlineJson(saved), after);
+  assert.deepEqual(saved.stroke, object.stroke);
+});
+
+test('edit: appearance patchers target exact JSON properties despite repeated fields and UTF-8', () => {
+  const text = JSON.stringify({ note: 'Другой цвет 😀', fill: { type: '1', width: '1764',
+    primaryColor: 'CMYK,USER,0,0,0,100,100,GUID', secondaryColor: 'CMYK,USER,0,0,0,100,100,GUID' },
+    nested: { outline: { color: 'CMYK,USER,0,0,0,100,100,GUID', width: '1764' } },
+    outline: { color: 'CMYK,USER,0,0,0,100,100,GUID', width: '1764' } });
+  const bytes = new TextEncoder().encode(text);
+  const original = JSON.parse(text);
+  patchLodaOutlineColor(bytes, [255, 0, 0, 0]);
+  patchLodaOutlineWidth(bytes, 4000);
+  const first = extractInlineJson(bytes).json;
+  assert.deepEqual(first.fill, original.fill);
+  assert.deepEqual(first.nested, original.nested);
+  assert.equal(first.outline.color, 'CMYK,USER,100,0,0,0,100,GUID');
+  assert.equal(first.outline.width, '4000');
+  patchLodaFill(bytes, [0, 255, 0, 0]);
+  const next = extractInlineJson(bytes).json;
+  assert.equal(next.fill.primaryColor, 'CMYK,USER,0,100,0,0,100,GUID');
+  assert.equal(next.fill.secondaryColor, original.fill.secondaryColor);
+  assert.deepEqual(next.outline, first.outline);
+  assert.equal(next.note, original.note);
+});
+
+test('edit: ambiguous or escaped target JSON is rejected without modifying bytes', () => {
+  const samples = [
+    '{"fill":{},"outline":{"color":"CMYK,USER,0,0,0,100,100,G"},"outline":{"color":"CMYK,USER,0,0,0,100,100,G"}}',
+    '{"fill":{},"outline":{"color":"CMYK,USER,0,0,0,100,100,G","\\u0063olor":"CMYK,USER,0,0,0,100,100,G"}}',
+    '{"fill":{},"outline":{"color":"CMYK\\u002cUSER,0,0,0,100,100,G"}}',
+  ];
+  for (const text of samples) {
+    const bytes = new TextEncoder().encode(text);
+    const before = Uint8Array.from(bytes);
+    assert.throws(() => patchLodaOutlineColor(bytes, [255, 0, 0, 0]), EditError);
+    assert.deepEqual(bytes, before);
+  }
+  const duplicateWidth = new TextEncoder().encode('{"fill":{},"outline":{"width":"1764","\\u0077idth":"1764"}}');
+  const originalWidth = Uint8Array.from(duplicateWidth);
+  assert.throws(() => patchLodaOutlineWidth(duplicateWidth, 4000), EditError);
+  assert.deepEqual(duplicateWidth, originalWidth);
+  const otherWidth = new TextEncoder().encode('{"fill":{"width":"1764"},"outline":{"color":"CMYK,USER,0,0,0,100,100,G"}}');
+  const before = Uint8Array.from(otherWidth);
+  assert.throws(() => patchLodaOutlineWidth(otherWidth, 4000), EditError);
+  assert.deepEqual(otherWidth, before);
+});
+
+test('edit: invalid colours, widths and inactive fills are refused without changes', () => {
+  for (const value of [NaN, Infinity, -1, 256, 1.5]) {
+    const doc = open('re03_rect_fill_c100');
+    const object = firstObject(doc);
+    const path = object.refs.loda.stream;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    assert.throws(() => doc.setObjectFill(object, { c: value, m: 0, y: 0, k: 0 }), EditError);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+  }
+  for (const width of [NaN, Infinity, -1]) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    assert.throws(() => doc.setObjectOutlineWidth(object, width), EditError);
+    assert.equal(doc.archive.isModified, false);
+  }
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  const before = doc.objectInlineJson(object);
+  assert.throws(() => doc.setObjectFill(object, { c: 255, m: 0, y: 0, k: 0 }), /inactive or unsupported solid fill/);
+  assert.equal(doc.archive.isModified, false);
+  assert.deepEqual(doc.objectInlineJson(object), before);
 });
 
 test('edit: outline colour red → green (same digit width)', () => {

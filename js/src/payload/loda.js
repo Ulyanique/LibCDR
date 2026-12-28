@@ -283,7 +283,7 @@ function readJsonObject(bytes, offset) {
  * Locate the inline appearance JSON inside a `loda` blob and parse it.
  *
  * @param {Uint8Array} bytes
- * @returns {{json: object, offset: number, text: string}|null}
+ * @returns {{json: object, offset: number, end: number, text: string}|null}
  */
 export function extractInlineJson(bytes) {
   let searchFrom = 0;
@@ -293,7 +293,7 @@ export function extractInlineJson(bytes) {
     const parsed = readJsonObject(bytes, at);
     if (parsed && parsed.text.includes('"fill"')) {
       try {
-        return { json: JSON.parse(parsed.text), offset: at, text: parsed.text };
+        return { json: JSON.parse(parsed.text), offset: at, end: parsed.end, text: parsed.text };
       } catch {
         // Fall through: try the next candidate.
       }
@@ -1143,129 +1143,195 @@ export function decodeLoda(bytes) {
   };
 }
 
-/**
- * Rewrite the four CMYK channel digits of an inline `CMYK…,USER,` colour.
- *
- * The rewrite is length-preserving **as a block**: individual fields may gain
- * or lose digits as long as the `c,m,y,k` span keeps its width (so `255,0,0,0`
- * may become `0,255,0,0` but not `0,0,0,0`). This keeps every downstream stream
- * offset valid, which is what makes round-trip edits safe without repacking.
- *
- * @param {Uint8Array} bytes
- * @param {Uint8Array} needle prefix bytes such as `CMYK100,USER,`
- * @param {number[]} channels four channel values
- * @param {string} label used in errors
- * @returns {{offset: number, span: number}}
- */
-function rewriteChannelSpan(bytes, needle, channels, label) {
-  const at = indexOfBytes(bytes, needle);
-  if (at < 0) throw new EditError(`no inline ${label} found in loda payload`);
-  const start = at + needle.length;
-  let field = 0;
-  let cursor = start;
-  let end = start;
-  for (; cursor < bytes.length && field <= 4; cursor += 1) {
-    if (bytes[cursor] === 0x2c) {
-      field += 1;
-      if (field === 4) {
-        end = cursor;
-        break;
-      }
-    }
+/** Maximum inline JSON size accepted by the in-place appearance editor. */
+const JSON_PATCH_WORK_LIMIT = 8 * 1024 * 1024;
+
+/** @param {number[]} channels */
+function requireCmykChannels(channels) {
+  if (!Array.isArray(channels) || channels.length !== 4 ||
+      channels.some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
+    throw new EditError('CMYK channels must be integers between 0 and 255');
   }
-  if (field < 4) throw new EditError(`unterminated inline ${label} value list`);
-  const oldText = new TextDecoder('latin1').decode(bytes.subarray(start, end));
-  const nextText = channels.join(',');
-  if (oldText.length !== nextText.length) {
-    throw new EditError(
-      `${label} must keep its width: "${oldText}" (${oldText.length}) → "${nextText}" (${nextText.length})`,
-    );
+}
+
+/** @param {Uint8Array} bytes @param {number} start @param {number} limit */
+function jsonStringEnd(bytes, start, limit) {
+  if (bytes[start] !== 0x22) throw new EditError('expected JSON string in appearance');
+  for (let at = start + 1; at < limit; at++) {
+    if (bytes[at] === 0x5c) { at++; continue; }
+    if (bytes[at] === 0x22) return at + 1;
   }
-  bytes.set(Uint8Array.from(nextText, (c) => c.charCodeAt(0)), start);
-  return { offset: at, span: end - start };
+  throw new EditError('unterminated JSON string in appearance');
 }
 
 /**
- * Patch the inline `CMYK…` fill of an object `loda` in place.
- *
- * Channel digits are matched against the colour model actually stored in the
- * payload (`CMYK255,USER` / `CMYK100,USER` use 0..255, `CMYK,USER` uses 0..100).
- *
+ * Locate one immediate property of an object without confusing strings or
+ * nested objects for keys. Duplicate targeted keys are intentionally refused.
  * @param {Uint8Array} bytes
- * @param {[number, number, number, number]} channels 0..255
- * @param {{model?: 'cmyk100'|'cmyk255'}} [options]
+ * @param {number} objectStart
+ * @param {number} limit
+ * @param {string} wanted
+ * @returns {number} value start in bytes
+ */
+function uniqueJsonProperty(bytes, objectStart, limit, wanted) {
+  if (bytes[objectStart] !== 0x7b) throw new EditError(`inline JSON ${wanted} parent is not an object`);
+  const stack = [0x7d];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let found = -1;
+  for (let at = objectStart + 1; at < limit;) {
+    const byte = bytes[at];
+    if (byte === 0x22) {
+      const end = jsonStringEnd(bytes, at, limit);
+      if (stack.length === 1) {
+        let next = end;
+        while (next < limit && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[next])) next++;
+        if (bytes[next] === 0x3a) {
+          let key;
+          try { key = JSON.parse(decoder.decode(bytes.subarray(at, end))); }
+          catch { throw new EditError('invalid JSON key in appearance'); }
+          if (key === wanted) {
+            if (found !== -1) throw new EditError(`duplicate inline JSON property '${wanted}'`);
+            next++;
+            while (next < limit && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[next])) next++;
+            found = next;
+          }
+        }
+      }
+      at = end;
+      continue;
+    }
+    if (byte === 0x7b) stack.push(0x7d);
+    else if (byte === 0x5b) stack.push(0x5d);
+    else if (byte === 0x7d || byte === 0x5d) {
+      if (stack.pop() !== byte) throw new EditError('invalid JSON nesting in appearance');
+      if (!stack.length) {
+        if (found === -1) throw new EditError(`missing inline JSON property '${wanted}'`);
+        return found;
+      }
+    }
+    at++;
+  }
+  throw new EditError('unterminated JSON object in appearance');
+}
+
+/**
+ * Locate an unescaped JSON string at exactly `section.property`, checking the
+ * bytes against the parsed value. Other duplicate keys or opaque data are not
+ * changed. Escaped target values are conservatively rejected.
+ * @param {Uint8Array} bytes
+ * @param {{json: object, offset: number, end: number, text: string}} inline
+ * @param {string} section
+ * @param {string} property
+ * @param {string} expectedValue
+ * @returns {{start: number, end: number}}
+ */
+function jsonPropertyStringSpan(bytes, inline, section, property, expectedValue) {
+  if (inline.end - inline.offset > JSON_PATCH_WORK_LIMIT) throw new EditError('appearance JSON exceeds edit work limit');
+  const parent = uniqueJsonProperty(bytes, inline.offset, inline.end, section);
+  const valueStart = uniqueJsonProperty(bytes, parent, inline.end, property);
+  const valueEnd = jsonStringEnd(bytes, valueStart, inline.end);
+  const raw = bytes.subarray(valueStart + 1, valueEnd - 1);
+  if (raw.includes(0x5c)) throw new EditError(`escaped inline JSON ${section}.${property} is unsupported`);
+  let value;
+  try { value = new TextDecoder('utf-8', { fatal: true }).decode(raw); }
+  catch { throw new EditError('invalid UTF-8 in appearance value'); }
+  if (value !== expectedValue) throw new EditError(`inline JSON ${section}.${property} could not be verified`);
+  return { start: valueStart + 1, end: valueEnd - 1 };
+}
+
+/**
+ * Commit one equal-length ASCII patch only if reparsing the modified JSON
+ * changes exactly the expected semantic value.
+ * @param {Uint8Array} bytes
+ * @param {{json: object, offset: number, end: number, text: string}} inline
+ * @param {number} start
+ * @param {number} end
+ * @param {string} replacement
+ * @param {string} expected
+ * @param {string} label
+ */
+function applyVerifiedJsonSpan(bytes, inline, start, end, replacement, expected, label) {
+  const patch = Uint8Array.from(replacement, character => character.charCodeAt(0));
+  if (start < inline.offset || end > inline.end || end - start !== patch.length) throw new EditError(`invalid inline ${label} span`);
+  const scratch = Uint8Array.from(bytes.subarray(inline.offset, inline.end));
+  scratch.set(patch, start - inline.offset);
+  let verified = false;
+  try { verified = JSON.stringify(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(scratch))) === expected; }
+  catch { /* the candidate is not safe */ }
+  if (!verified) throw new EditError(`cannot verify inline ${label} without changing other fields`);
+  bytes.set(patch, start);
+}
+
+/**
+ * Change one exact colour property, preserving the remainder of its value.
+ * @param {Uint8Array} bytes
+ * @param {'fill'|'outline'} section
+ * @param {'primaryColor'|'color'} property
+ * @param {[number, number, number, number]} channels
+ * @param {string} label
+ * @returns {{replaced: string, offset: number}}
+ */
+function patchJsonColor(bytes, section, property, channels, label) {
+  requireCmykChannels(channels);
+  const inline = extractInlineJson(bytes);
+  const current = inline?.json?.[section]?.[property];
+  if (!inline || typeof current !== 'string') throw new EditError(`no inline ${label} found in loda payload`);
+  const match = /^(CMYK(?:100|255)?),USER,(\d+),(\d+),(\d+),(\d+)(,.*)$/.exec(current);
+  if (!match) throw new EditError(`unsupported inline ${label} colour model`);
+  const values = match[1] === 'CMYK' ? channels.map(value => Math.round(value * 100 / 255)) : channels;
+  const prefix = `${match[1]},USER,`;
+  const oldText = match.slice(2, 6).join(',');
+  const nextText = values.join(',');
+  if (oldText.length !== nextText.length) {
+    throw new EditError(`${label} must keep its width: "${oldText}" (${oldText.length}) → "${nextText}" (${nextText.length})`);
+  }
+  const span = jsonPropertyStringSpan(bytes, inline, section, property, current);
+  if (oldText === nextText) return { replaced: prefix, offset: span.start };
+  const expectedObject = JSON.parse(inline.text);
+  expectedObject[section][property] = prefix + nextText + match[6];
+  const start = span.start + prefix.length;
+  applyVerifiedJsonSpan(bytes, inline, start, start + oldText.length, nextText, JSON.stringify(expectedObject), label);
+  return { replaced: prefix, offset: span.start };
+}
+
+/**
+ * Patch the inline solid fill colour channels in place. The exact JSON field
+ * is verified; ambiguous, escaped or unsupported variants may be rejected.
+ * @param {Uint8Array} bytes
+ * @param {[number, number, number, number]} channels integers in 0..255
+ * @param {{model?: 'cmyk100'|'cmyk255'}} [options] reserved for compatibility
  * @returns {{replaced: string, offset: number}}
  */
 export function patchLodaFill(bytes, channels, options = {}) {
-  const inline = extractInlineJson(bytes);
-  const primary = inline?.json?.fill?.primaryColor;
-  if (typeof primary === 'string') {
-    const match = /^(CMYK(?:100|255)?),USER,/.exec(primary);
-    if (!match) {
-      throw new EditError(`unsupported inline fill colour model: "${primary}"`);
-    }
-    const values =
-      match[1] === 'CMYK'
-        ? channels.map((v) => Math.round((v * 100) / 255))
-        : channels;
-    const prefix = `${match[1]},USER,`;
-    const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
-    const { offset } = rewriteChannelSpan(bytes, needle, values, 'CMYK fill');
-    return { replaced: prefix, offset };
-  }
-  // No fill block at all: only the explicit model option can help.
-  const model = options.model ?? 'cmyk100';
-  const prefix = model === 'cmyk255' ? 'CMYK255,USER,' : 'CMYK100,USER,';
-  const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
-  const { offset } = rewriteChannelSpan(bytes, needle, channels, 'CMYK fill');
-  return { replaced: prefix, offset };
+  return patchJsonColor(bytes, 'fill', 'primaryColor', channels, 'CMYK fill');
 }
 
 /**
  * Patch the inline outline colour, preserving the stored colour model.
- *
  * @param {Uint8Array} bytes
- * @param {[number, number, number, number]} channels 0..255
+ * @param {[number, number, number, number]} channels integers in 0..255
  */
 export function patchLodaOutlineColor(bytes, channels) {
-  const inline = extractInlineJson(bytes);
-  const outline = inline?.json?.outline;
-  if (!outline || typeof outline.color !== 'string') {
-    throw new EditError('no inline outline colour in loda payload');
-  }
-  const match = /^(CMYK(?:100|255)?),USER,/.exec(outline.color);
-  if (!match) throw new EditError(`unsupported outline colour model: "${outline.color}"`);
-  const values = match[1] === 'CMYK' ? channels.map((v) => Math.round((v * 100) / 255)) : channels;
-  const prefix = `${match[1]},USER,`;
-  const needle = Uint8Array.from(prefix, (c) => c.charCodeAt(0));
-  rewriteChannelSpan(bytes, needle, values, 'outline colour');
+  patchJsonColor(bytes, 'outline', 'color', channels, 'outline colour');
 }
 
 /**
- * Patch the inline outline width (`"width":"<raw>"`) in place.
- *
- * Corel stores the width as an ASCII integer of page units inside the JSON
- * string, so the digit count is fixed by the file being edited.
- *
+ * Patch only the inline outline width string, preserving its byte length.
  * @param {Uint8Array} bytes
- * @param {number} widthRaw
+ * @param {number} widthRaw nonnegative integer in page units
  */
 export function patchLodaOutlineWidth(bytes, widthRaw) {
-  const key = Uint8Array.from('"width":"', (c) => c.charCodeAt(0));
-  const at = indexOfBytes(bytes, key);
-  if (at < 0) throw new EditError('no inline outline width found in loda payload');
-  const start = at + key.length;
-  let end = start;
-  while (end < bytes.length && bytes[end] !== 0x22) end += 1;
-  if (end >= bytes.length) throw new EditError('unterminated outline width in loda');
-  const old = new TextDecoder('latin1').decode(bytes.subarray(start, end));
+  if (!Number.isSafeInteger(widthRaw) || widthRaw < 0) throw new EditError('outline width must be a nonnegative safe integer');
+  const inline = extractInlineJson(bytes);
+  const current = inline?.json?.outline?.width;
+  if (!inline || typeof current !== 'string' || !/^\d+$/.test(current)) throw new EditError('no supported inline outline width in loda payload');
   const next = String(widthRaw);
-  if (old.length !== next.length) {
-    throw new EditError(
-      `outline width must keep its width: "${old}" (${old.length}) → "${next}" (${next.length})`,
-    );
-  }
-  bytes.set(Uint8Array.from(next, (c) => c.charCodeAt(0)), start);
+  if (current.length !== next.length) throw new EditError(`outline width must keep its width: "${current}" (${current.length}) → "${next}" (${next.length})`);
+  const span = jsonPropertyStringSpan(bytes, inline, 'outline', 'width', current);
+  if (current === next) return;
+  const expectedObject = JSON.parse(inline.text);
+  expectedObject.outline.width = next;
+  applyVerifiedJsonSpan(bytes, inline, span.start, span.end, next, JSON.stringify(expectedObject), 'outline width');
 }
 
 /**
