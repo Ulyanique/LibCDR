@@ -113,6 +113,26 @@ test('run declaration relationships are per-key totals with strict consistency c
   assert.equal(result.exceptions[0].comparison, 'equal');
 });
 
+test('probed stories retain bounded structural observations without contributing evidence or exposing text', () => {
+  const probe = { status: 'probed', chunkOffset: 42, runCount: 2, characterCount: 3, textBytes: 4,
+    descriptorText: { status: 'candidate', text: 'AПB' }, decodedText: 'AПB', unmatchedStyleIndices: [],
+    remainingBytes: 0, speculativeFields: [{ byteLength: 1, hexPrefix: '30' }] };
+  const report = summarizeStories({ stories: [probe] });
+  assert.equal(report.counts.probed, 1);
+  assert.equal(report.counts.inspected, 0);
+  assert.equal(report.counts.candidates, 0);
+  assert.equal(report.counts.equal, 0);
+  assert.deepEqual(report.exceptions[0].probeObservation, { runCount: 2, descriptorUnits: 3, textBytes: 4,
+    candidateStatus: 'candidate', heuristicComparison: 'equal', unmatchedKeyCount: 0, remainingBytes: 0 });
+  assert.ok(!JSON.stringify(report).includes('AПB'));
+  const missing = summarizeStories({ stories: [{ status: 'probed', runCount: -1 }] }).exceptions[0].probeObservation;
+  assert.equal(missing.runCount, null);
+  assert.equal(missing.heuristicComparison, 'unavailable');
+  assert.equal(missing.candidateStatus, 'unresolved');
+  assert.equal(missing.unmatchedKeyCount, null);
+  assert.equal(summarizeStories({ stories: [{ ...probe, decodedText: 'different' }] }).exceptions[0].probeObservation.heuristicComparison, 'different');
+});
+
 test('candidate line break counts overlap and retain equal-text cases without normalization', () => {
   const s = text => story({ status: 'candidate', text }, text);
   const result = summarizeStories({ stories: [s('\rA'), s('A\n'), s('\r\n'), s(''),

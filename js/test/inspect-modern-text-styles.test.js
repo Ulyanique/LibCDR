@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
 import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
+import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -184,7 +185,14 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   const mock = /** @type {any} */ ({ version: { coreVersion: 1700 }, rootRiff: { root: walkRiff(bytes), bytes },
     archive: { inlinePayloads: true, streamByPath: () => undefined } });
   assert.equal(inspectModernDocument(mock).stories[0].status, 'unresolved');
-  assert.equal(inspectModernDocument(mock, { probeRunBit0: true }).stories[0].status, 'probed');
+  const inventory = inspectModernDocument(mock, { probeRunBit0: true });
+  assert.equal(inventory.stories[0].status, 'probed');
+  const summary = summarizeStories(inventory);
+  assert.equal(summary.counts.probed, 1);
+  assert.equal(summary.counts.candidates, 0);
+  assert.equal(summary.exceptions[0].probeObservation.descriptorUnits, 2);
+  assert.equal(summary.exceptions[0].probeObservation.candidateStatus, 'candidate');
+  assert.equal(summary.exceptions[0].probeObservation.heuristicComparison, 'equal');
 });
 
 test('modern txsm inventory rejects unknown versions and malformed layouts', () => {

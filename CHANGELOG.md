@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Preserve text-free structural observations for speculative run-flag probes,
+  while excluding them from confirmed candidate and match totals.
 - Inventory candidate text line-break boundaries and clarify that oracle text
   comparison normalizes CR, LF and CRLF and cannot detect their differences.
 - Add a hash-pinned, research-only req06 size probe to reproduce controlled

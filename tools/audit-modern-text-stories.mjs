@@ -93,7 +93,17 @@ export function summarizeStories(inventory) {
     }
     if (story?.status === 'probed') {
       counts.probed++;
-      exceptions.push({ ...source, status: 'probed', speculativeFields: story.speculativeFields ?? [] });
+      // Retain structural observations without folding a speculative parse into evidence counts or copying its text.
+      const candidate = story.descriptorText;
+      const validCandidate = candidate?.status === 'candidate' && typeof candidate.text === 'string';
+      const heuristicComparison = validCandidate && typeof story.decodedText === 'string'
+        ? (candidate.text === story.decodedText ? 'equal' : 'different') : 'unavailable';
+      const nonnegative = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+      const unmatched = Array.isArray(story.unmatchedStyleIndices) ? story.unmatchedStyleIndices : null;
+      exceptions.push({ ...source, status: 'probed', speculativeFields: story.speculativeFields ?? [],
+        probeObservation: { runCount: nonnegative(story.runCount), descriptorUnits: nonnegative(story.characterCount),
+          textBytes: nonnegative(story.textBytes), candidateStatus: validCandidate ? 'candidate' : 'unresolved',
+          heuristicComparison, unmatchedKeyCount: unmatched?.length ?? null, remainingBytes: nonnegative(story.remainingBytes) } });
       continue;
     }
     if (story?.status !== 'inspected') throw new Error('unknown story status');
@@ -239,7 +249,7 @@ function main() {
   console.log(JSON.stringify({ probeRunBit0: probe, timeoutMs, summary, files: results, limitations: [
     'Version-uninspected files are not evidence of a complete or valid document',
     'Only single-frame, single-paragraph, no-path stories are inspected; exceptions are retained',
-    'Probed stories use an unverified hypothesis and are excluded from candidate and match totals',
+    'Probed stories use an unverified hypothesis; their structural observations are not proof and are excluded from candidate and match totals',
     'Width categories count descriptor units, not Unicode characters, glyphs or encodings',
     'Tail categories describe bytes after the text terminator, not their meaning; exception prefixes may contain file data',
     'Text bytes over 4092 exceed the production structured-tail heuristic window; shorter stories may still fail decoding',
