@@ -153,10 +153,23 @@ export function inspectModernTxsm(bytes, coreVersion, options = {}) {
   const characterCount = r.u32();
   if (characterCount > Math.floor(r.remaining / 8)) throw new Error('invalid character descriptor count');
   const usage = new Map();
+  // The descriptor key occupies seven bits after the low bit is masked.
+  // Track transitions with constant memory, without retaining text or the full sequence.
+  const seenKeys = new Uint8Array(128);
+  let previousKey = -1, keyTransitions = 0, keyDecreases = 0, keyReentries = 0;
   const widths = characterCount <= MAX_CANDIDATE_CHARACTERS ? new Uint8Array(characterCount) : null;
   for (let i = 0; i < characterCount; i++) {
     const desc = r.u32(); r.skip(4);
     const key = (desc >>> 16) & 0xfe;
+    if (key !== previousKey) {
+      if (previousKey !== -1) {
+        keyTransitions++;
+        if (key < previousKey) keyDecreases++;
+        if (seenKeys[key / 2]) keyReentries++;
+      }
+      seenKeys[key / 2] = 1;
+      previousKey = key;
+    }
     const entry = usage.get(key) ?? { key, describedCharacters: 0, twoByteCharacters: 0 };
     entry.describedCharacters++;
     if (desc & 1) entry.twoByteCharacters++;
@@ -175,6 +188,8 @@ export function inspectModernTxsm(bytes, coreVersion, options = {}) {
   return { frameFlag, frameId, styleId, baseStyleBytes: base.byteLength,
     baseStyle: base.style ? styleSummary(base.style) : null, runCount, runs,
     characterCount, usage: [...usage.values()].sort((a, b) => a.key - b.key), unmatchedStyleIndices,
+    keyOrder: !characterCount ? 'empty' : keyReentries ? 'repeated' : keyDecreases ? 'nonmonotonic' : 'ascending',
+    keyTransitions, keyDecreases, keyReentries,
     textBytes, lastDescriptorWidth: widths?.length ? widths[widths.length - 1] : null,
     textEndsWithZero: rawText.length ? rawText[rawText.length - 1] === 0 : null,
     descriptorText, speculativeFields, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
@@ -216,6 +231,7 @@ export function inspectModernDocument(doc, options = {}) {
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
     'Optional run bit 0 field is an unverified hypothesis; such stories are marked probed, not inspected',
     'Other run flag bits are recorded but not individually interpreted; inspected does not prove their semantics or absence of extra fields',
+    'Descriptor key order is a numeric observation, not proof of run boundaries, Unicode positions or visual styles',
     'Style records are observations, not resolved inheritance, object ownership or visual layout',
     'Decoded text uses existing heuristics; descriptorText is an unverified ASCII/UTF-16 candidate, not a verified text shaper',
     'No candidate is applied to the model, diagnostics or SVG' ] };

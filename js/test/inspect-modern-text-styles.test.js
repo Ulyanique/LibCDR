@@ -47,6 +47,23 @@ test('modern txsm inventory reads bounded style records and descriptor usage', (
   }
 });
 
+test('descriptor key transitions distinguish ascending, reordered and re-entered keys', () => {
+  const source = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(source.subarray(source.length - oldTail.length).equals(oldTail));
+  const make = keys => Buffer.concat([source.subarray(0, source.length - oldTail.length), u32(keys.length),
+    ...keys.map(key => Buffer.concat([u32(key << 16), u32(0)])), u32(keys.length), Buffer.alloc(keys.length, 65), Buffer.alloc(1)]);
+  for (const [keys, expected] of [
+    [[], ['empty', 0, 0, 0]],
+    [[0, 0, 2, 2, 4], ['ascending', 2, 0, 0]],
+    [[2, 2, 0], ['nonmonotonic', 1, 1, 0]],
+    [[0, 2, 0, 2], ['repeated', 3, 1, 2]],
+  ]) {
+    const r = inspectModernTxsm(make(keys), 1700);
+    assert.deepEqual([r.keyOrder, r.keyTransitions, r.keyDecreases, r.keyReentries], expected);
+  }
+});
+
 test('descriptor text candidate handles mixed widths conservatively', () => {
   assert.deepEqual(candidateText([1, 2, 1], Uint8Array.of(65, 0x1f, 0x04, 33)), { status: 'candidate', text: 'AП!' });
   assert.deepEqual(candidateText([2, 2], Uint8Array.of(0x3d, 0xd8, 0x00, 0xde)), { status: 'candidate', text: '😀' });

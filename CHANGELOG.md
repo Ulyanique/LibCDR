@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inventory descriptor-key ordering and re-entry without retaining full sequences;
+  report nonmonotonic and repeated keys in the research audit.
 - Compare observed per-run declarations with descriptor-key totals in the
   research audit, retaining unusual or unclassifiable cases without inferring semantics.
 - Count observed modern-text run flag patterns and clarify that successful

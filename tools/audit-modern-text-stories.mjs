@@ -57,6 +57,15 @@ export function classifyRunCounts(story) {
   return 'other';
 }
 
+/** Validate bounded descriptor-key order metadata without reconstructing the descriptor sequence. */
+export function classifyKeyOrder(story) {
+  const n = story?.characterCount, t = story?.keyTransitions, d = story?.keyDecreases, r = story?.keyReentries;
+  if (![n, t, d, r].every(Number.isSafeInteger) || n < 0 || t < 0 || t > Math.max(0, n - 1) ||
+      d < 0 || d > t || r < 0 || r > t || (r > 0 && d === 0)) return 'unknown';
+  const expected = n === 0 ? 'empty' : r > 0 ? 'repeated' : d > 0 ? 'nonmonotonic' : 'ascending';
+  return story.keyOrder === expected ? expected : 'unknown';
+}
+
 /** Summarise only inspected stories. Probed stories and unresolved ones are not folded into evidence counts. */
 export function summarizeStories(inventory) {
   if (!Array.isArray(inventory?.stories)) throw new Error('invalid story inventory');
@@ -68,7 +77,8 @@ export function summarizeStories(inventory) {
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
-    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0 };
+    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0,
+    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 };
   /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
@@ -92,6 +102,8 @@ export function summarizeStories(inventory) {
     counts[widthKey]++;
     const runCountRelation = classifyRunCounts(story);
     counts[{ exact: 'runCountExact', firstPlusOne: 'runCountFirstPlusOne', other: 'runCountOther', unknown: 'runCountUnknown' }[runCountRelation]]++;
+    const keyOrder = classifyKeyOrder(story);
+    counts[{ ascending: 'keyOrderAscending', nonmonotonic: 'keyOrderNonmonotonic', repeated: 'keyOrderRepeated', empty: 'keyOrderEmpty', unknown: 'keyOrderUnknown' }[keyOrder]]++;
     // This is a byte-pattern inventory, not an interpretation of the tail.
     if (!Number.isSafeInteger(story.remainingBytes) || story.remainingBytes < 0 ||
         typeof story.remainingHexPrefix !== 'string') counts.tailUnknown++;
@@ -130,9 +142,10 @@ export function summarizeStories(inventory) {
         if (story.textEndsWithZero === true) counts.textEndsWithZeroDifferent++;
       }
     }
-    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || runCountRelation === 'other' || runCountRelation === 'unknown' || story.textEndsWithZero === true) {
+    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || runCountRelation === 'other' || runCountRelation === 'unknown' || keyOrder === 'repeated' || keyOrder === 'nonmonotonic' || keyOrder === 'unknown' || story.textEndsWithZero === true) {
       exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
-        runFlagsAvailable: validRuns, runCountRelation,
+        runFlagsAvailable: validRuns, runCountRelation, keyOrder,
+        keyTransitions: story.keyTransitions ?? null, keyDecreases: story.keyDecreases ?? null, keyReentries: story.keyReentries ?? null,
         textBytes: validTextBytes ? story.textBytes : null, overHeuristicWindow,
         lastDescriptorWidth: story.lastDescriptorWidth ?? null, textEndsWithZero: story.textEndsWithZero ?? null,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
@@ -172,7 +185,8 @@ function main() {
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
-    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0 };
+    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0,
+    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -217,6 +231,7 @@ function main() {
     'A zero last text byte can be part of a code unit; it does not by itself establish an error or encoding',
     'Run flag counts are per story and overlapping; bits other than flags2 bit 2 are not individually interpreted or proven safe',
     'Run count relationships are observational per-key totals, not proof of declaration semantics, contiguous runs or visual styles',
+    'Descriptor-key order describes numeric transitions, not Unicode offsets, style inheritance or visual layout',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;

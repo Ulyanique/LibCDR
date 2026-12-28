@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { classifyWidths, classifyRunCounts, summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
+import { classifyWidths, classifyRunCounts, classifyKeyOrder, summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
 
 const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs', import.meta.url));
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
 const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
   runs: [{ key: 0, declaredCharacters: 2, flags1: 0, flags2: 4 }], usage: [{ key: 0, describedCharacters: 1, twoByteCharacters: 0 }],
-  unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false, textBytes: 1,
+  unmatchedStyleIndices: [], keyOrder: 'ascending', keyTransitions: 0, keyDecreases: 0, keyReentries: 0,
+  remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false, textBytes: 1,
   descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
@@ -31,7 +32,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 1, runFlags2OtherBits: 1, runFlagsUnknown: 0,
-    runCountExact: 0, runCountFirstPlusOne: 4, runCountOther: 0, runCountUnknown: 0 });
+    runCountExact: 0, runCountFirstPlusOne: 4, runCountOther: 0, runCountUnknown: 0,
+    keyOrderAscending: 4, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -108,6 +110,22 @@ test('run declaration relationships are per-key totals with strict consistency c
   assert.equal(result.counts.runCountOther, 1);
   assert.equal(result.exceptions[0].runCountRelation, 'other');
   assert.equal(result.exceptions[0].comparison, 'equal');
+});
+
+test('descriptor order classes reject inconsistent metadata and retain unusual orders', () => {
+  const base = { characterCount: 4, keyTransitions: 2, keyDecreases: 0, keyReentries: 0, keyOrder: 'ascending' };
+  assert.equal(classifyKeyOrder(base), 'ascending');
+  assert.equal(classifyKeyOrder({ ...base, keyDecreases: 1, keyOrder: 'nonmonotonic' }), 'nonmonotonic');
+  assert.equal(classifyKeyOrder({ ...base, keyDecreases: 1, keyReentries: 1, keyOrder: 'repeated' }), 'repeated');
+  assert.equal(classifyKeyOrder({ characterCount: 0, keyTransitions: 0, keyDecreases: 0, keyReentries: 0, keyOrder: 'empty' }), 'empty');
+  assert.equal(classifyKeyOrder({ ...base, keyTransitions: 4 }), 'unknown');
+  assert.equal(classifyKeyOrder({ ...base, keyOrder: 'repeated' }), 'unknown');
+  assert.equal(classifyKeyOrder({ ...base, keyReentries: 1, keyOrder: 'repeated' }), 'unknown');
+  assert.equal(classifyKeyOrder({}), 'unknown');
+  const result = summarizeStories({ stories: [story({ status: 'candidate', text: 'x' }, 'x',
+    { characterCount: 3, keyTransitions: 2, keyDecreases: 1, keyReentries: 1, keyOrder: 'repeated' }), { status: 'probed' }] });
+  assert.equal(result.counts.keyOrderRepeated, 1);
+  assert.equal(result.exceptions[0].keyOrder, 'repeated');
 });
 
 test('run flags are overlapping per-story observations, not validated semantics', () => {
@@ -196,6 +214,10 @@ test('corpus modern text CLI locates mixed-width disagreement in the controlled 
   assert.equal(note.payloadOffset, 26584);
   assert.equal(note.payloadSize, 10790);
   assert.equal(note.widthKind, 'mixed');
+  assert.equal(note.keyOrder, 'repeated');
+  assert.equal(note.keyTransitions, 5);
+  assert.equal(note.keyDecreases, 2);
+  assert.equal(note.keyReentries, 2);
   assert.equal(note.remainingBytes, 4);
 });
 
