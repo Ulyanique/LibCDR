@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Add a separate half-point oracle hypothesis to research comparisons while
+  retaining strict size mismatches and documenting the oracle-version caveat.
 - Add a research-only, ambiguity-aware per-unit comparison of modern text
   segments and SVG font sizes; do not apply its hypotheses to the renderer.
 - Expose a bounded prefix of descriptor-key segments in the research inventory;

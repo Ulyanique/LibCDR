@@ -15,14 +15,14 @@ const normalize = text => text.replace(/\r/g, '\n');
 const sizePt = raw => {
   if ((typeof raw !== 'string' && typeof raw !== 'number') || !/^\d+(?:\.\d+)?$/.test(String(raw))) return null;
   const n = Number(raw) * 72 / 254000;
-  const rounded = Math.round(n * 100) / 100;
-  return Number.isFinite(n) && rounded > 0 && n <= 100000 ? rounded : null;
+  return Number.isFinite(n) && Math.round(n * 100) > 0 && n <= 100000 ? n : null;
 };
 const limitations = [
   'Experimental direct-run size with base-style fallback; inheritance and unknown flags are not resolved',
   'Offsets count UTF-16 units, not Unicode code points, glyphs or shaped characters',
   'One SVG page and unique equal text do not prove object identity, page scope or document completeness',
   'Only text and font size are compared; font family, weight, italic, layout and Corel output are not validated',
+  'Half-point rounding is a separate hypothesis for libcdr 0.1.7, not a correction or proof of oracle provenance',
   'Line endings CR and LF are normalized; CRLF stories and unsupported SVG text structures are excluded',
 ];
 
@@ -55,7 +55,7 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
       return result('unresolved', 'invalid or duplicate run key');
     runs.set(run.key, run);
   }
-  const expected = [];
+  const expected = [], halfPointExpected = [];
   let position = 0, previous = null;
   for (const segment of story.keySegments) {
     if (!Number.isSafeInteger(segment?.startUnit) || segment.startUnit !== position ||
@@ -64,7 +64,10 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
     const run = runs.get(segment.key);
     const size = sizePt(run.override?.sizeRaw ?? story.baseStyle?.sizeRaw);
     if (size === null) return result('unresolved', 'missing or invalid size hypothesis');
-    for (let i = 0; i < segment.unitCount; i++) expected.push(size);
+    for (let i = 0; i < segment.unitCount; i++) {
+      expected.push(Math.round(size * 100) / 100);
+      halfPointExpected.push(Math.round(size * 2) / 2);
+    }
     position += segment.unitCount;
     previous = segment.key;
   }
@@ -97,16 +100,20 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
   }
   if (unsupported) return result('unresolved', 'SVG contains unsupported text elements', { svgTexts: texts.length, unsupportedSvgTexts: unsupported });
   if (svgMatches.length !== 1) return result('unresolved', 'matching SVG text is missing or ambiguous', { svgTexts: texts.length, matchingSvgTexts: svgMatches.length });
-  const actual = svgMatches[0], examples = [];
-  let mismatches = 0;
-  for (let i = 0; i < expected.length; i++) {
-    if (expected[i] !== actual[i]) {
-      mismatches++;
-      if (examples.length < MAX_EXAMPLES) examples.push({ unitOffset: i, expectedSizePt: expected[i], svgSizePt: actual[i] ?? null });
+  const actual = svgMatches[0];
+  const measure = hypothesis => {
+    const examples = [];
+    let mismatches = 0;
+    for (let i = 0; i < hypothesis.length; i++) {
+      if (hypothesis[i] !== actual[i]) {
+        mismatches++;
+        if (examples.length < MAX_EXAMPLES) examples.push({ unitOffset: i, expectedSizePt: hypothesis[i], svgSizePt: actual[i] ?? null });
+      }
     }
-  }
-  return result('compared', null, { units: expected.length, matchingUnits: expected.length - mismatches,
-    mismatches, examples, examplesTruncated: mismatches > examples.length, svgTexts: texts.length, matchingSvgTexts: 1 });
+    return { matchingUnits: hypothesis.length - mismatches, mismatches, examples, examplesTruncated: mismatches > examples.length };
+  };
+  return result('compared', null, { units: expected.length, ...measure(expected),
+    halfPointHypothesis: measure(halfPointExpected), svgTexts: texts.length, matchingSvgTexts: 1 });
 }
 
 function readBounded(file) {

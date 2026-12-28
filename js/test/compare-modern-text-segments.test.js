@@ -31,6 +31,19 @@ test('compares candidate text and size by UTF-16 unit, including line-ending nor
   assert.deepEqual(different.examples, [{ unitOffset: 2, expectedSizePt: 24, svgSizePt: 30 }]);
 });
 
+test('half-point hypothesis is separate and uses unrounded raw sizes', () => {
+  const data = simple();
+  data.stories[0].baseStyle.sizeRaw = '28075';
+  const page = doc('<text><tspan font-size="8">\nA\n</tspan><tspan font-size="24">\nB</tspan></text>');
+  const report = compareModernSegments(data, page, 42);
+  assert.equal(report.mismatches, 2);
+  assert.equal(report.halfPointHypothesis.mismatches, 0);
+  data.stories[0].baseStyle.sizeRaw = '43215'; // 12.249921... pt, below the half-point threshold
+  const boundary = compareModernSegments(data, doc('<text><tspan font-size="12">\nA\n</tspan><tspan font-size="24">\nB</tspan></text>'), 42);
+  assert.equal(boundary.examples[0].expectedSizePt, 12.25);
+  assert.equal(boundary.halfPointHypothesis.mismatches, 0);
+});
+
 test('unit offsets handle surrogate pairs and mismatch examples are bounded', () => {
   const data = simple();
   const story = data.stories[0];
