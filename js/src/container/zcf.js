@@ -422,6 +422,27 @@ export class CdrArchive {
     return copy;
   }
 
+  /**
+   * Commit already prepared fixed-size copies together, after validating every
+   * destination. Existing mutable buffers retain identity for callers.
+   * @internal
+   * @param {Map<string, Uint8Array>} copies
+   */
+  _commitStreamCopies(copies) {
+    if (!copies.size) return;
+    if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents keep their payloads inline; editing them is not supported');
+    for (const [path, bytes] of copies) {
+      if (!this.zip.has(path)) throw new BinaryError(`stream not found: '${path}'`);
+      const current = this.streamByPath(path);
+      if (!current || current.length !== bytes.length) throw new BinaryError(`stream size changed while editing: '${path}'`);
+    }
+    for (const [path, bytes] of copies) {
+      const existing = this._streamOverrides.get(path);
+      if (existing) existing.set(bytes);
+      else this._streamOverrides.set(path, bytes);
+    }
+  }
+
   /** Convert a stream id into an archive path, or `null`. */
   streamPathForId(streamId) {
     const basename = this.dataFileList[streamId];

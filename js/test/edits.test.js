@@ -117,6 +117,66 @@ test('edit: translating a group moves every child (re13 → re24)', () => {
   }
 });
 
+test('edit: failed group translation leaves model and streams unchanged', () => {
+  for (const pending of [false, true]) {
+    const doc = open('re13_group');
+    const group = firstObject(doc);
+    const path = group.refs.trfd.stream;
+    const retained = pending ? doc.archive.mutableStream(path) : null;
+    if (retained) retained[0] ^= 1;
+    const beforeStream = Uint8Array.from(doc.archive.streamByPath(path));
+    const beforeObjects = JSON.stringify([group, ...group.children].map(o => ({ bbox: o.bbox, transform: o.transform })));
+    const modifiedBefore = doc.archive.isModified;
+    group.children[group.children.length - 1].refs.bbox.size = 1;
+    assert.throws(() => doc.translateObjectMm(group, 10, 0), /bbox requires 16 bytes/);
+    assert.equal(doc.archive.isModified, modifiedBefore);
+    assert.deepEqual(doc.archive.streamByPath(path), beforeStream);
+    assert.equal(JSON.stringify([group, ...group.children].map(o => ({ bbox: o.bbox, transform: o.transform }))), beforeObjects);
+    if (retained) assert.equal(doc.archive.mutableStream(path), retained, 'pending mutable buffer keeps its identity');
+  }
+});
+
+test('edit: translation rejects invalid values, overflowing coordinates and overlapping targets before commit', () => {
+  for (const delta of [NaN, Infinity, -Infinity, 429496.7296]) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const before = Uint8Array.from(doc.archive.streamByPath(object.refs.trfd.stream));
+    assert.throws(() => doc.translateObjectMm(object, delta, 0), EditError);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(object.refs.trfd.stream), before);
+  }
+  const doc = open('re13_group');
+  const group = firstObject(doc);
+  const path = group.refs.trfd.stream;
+  const before = Uint8Array.from(doc.archive.streamByPath(path));
+  group.children[1].refs.trfd = { ...group.children[0].refs.trfd };
+  assert.throws(() => doc.translateObjectMm(group, 1, 0), /overlapping payloads/);
+  assert.equal(doc.archive.isModified, false);
+  assert.deepEqual(doc.archive.streamByPath(path), before);
+  for (const invalid of [{ offset: -1 }, { offset: Number.MAX_SAFE_INTEGER }, { stream: 'missing.dat' }]) {
+    const fresh = open('re13_group');
+    const g = firstObject(fresh);
+    const original = Uint8Array.from(fresh.archive.streamByPath(g.refs.trfd.stream));
+    Object.assign(g.children[1].refs.bbox, invalid);
+    assert.throws(() => fresh.translateObjectMm(g, 1, 0), EditError);
+    assert.equal(fresh.archive.isModified, false);
+    assert.deepEqual(fresh.archive.streamByPath(g.refs.trfd.stream), original);
+  }
+});
+
+test('edit: successful translation preserves pending mutable-stream identity and prior changes', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  const path = object.refs.trfd.stream;
+  const current = doc.archive.mutableStream(path);
+  const originalX = object.bbox.x;
+  doc.translateObjectMm(object, 5, 0);
+  assert.equal(doc.archive.mutableStream(path), current);
+  assert.deepEqual(doc.archive.read(path), current);
+  assertUnits(object.bbox.x, originalX + 5, 1e-4, 'model translated');
+  assertUnits(firstObject(CdrDocument.open(doc.write(), { verifyZipCrc: true })).bbox.x, originalX + 5, 1e-4, 'persisted translation');
+});
+
 test('edit: fill cyan → magenta matches re04 (length-preserving)', () => {
   const doc = open('re03_rect_fill_c100');
   const object = firstObject(doc);

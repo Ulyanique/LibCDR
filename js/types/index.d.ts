@@ -1355,6 +1355,7 @@ export declare class CdrDocument {
     deflateRaw?: (data: Uint8Array) => Uint8Array;
   }): Uint8Array;
 
+  /** Prepares and validates the target and descendants before committing; rejects overlapping target payloads. */
   translateObjectMm(object: CdrObject, dxMm: number, dyMm: number): CdrObject;
   rotateObjectDeg(
     object: CdrObject,

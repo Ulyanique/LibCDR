@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Prepare group translations on stream copies and commit only after all target
+  payloads validate; reject invalid coordinates and overlapping target ranges.
 - Preserve pending entry replacements when an object edit subsequently patches
   the same stream; archive reads now reflect pending mutable-stream edits.
 

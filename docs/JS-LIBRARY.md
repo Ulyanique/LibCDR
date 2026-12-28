@@ -368,10 +368,14 @@ mutable stream, then an entry replacement, then the original ZIP entry.
 `flush()` and `write()` retain that order. These byte arrays can be mutable;
 use `mutableStream()` or `replaceEntry()` to register changes for write-back.
 This ordering does not validate a manually replaced stream or guarantee that
-its existing object offsets still point to the intended data. Transform edits
-are not transactional: if a later payload or group child fails after an
-in-place patch, earlier changes may remain in memory. After a failed transform,
-reopen a known-good saved copy rather than assuming the document is unchanged.
+its existing object offsets still point to the intended data. Translation
+prepares and validates the target and its descendants before committing; it
+rejects overlapping target payloads and invalid or overflowing coordinates.
+It copies each touched stream, increasing peak memory. This check cannot prove
+that unrelated objects or opaque records do not share the same bytes. Rotation
+and scaling are not transactional: failure after a patch may leave earlier
+changes in memory. After a failed rotation or scale, reopen a known-good saved
+copy rather than assuming the document is unchanged.
 
 What is **not** implemented (yet): adding/removing objects, changing text
 (`txsm` is variable-length), changing page setup, repacking streams. Those need

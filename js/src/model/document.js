@@ -1239,9 +1239,10 @@ export class CdrDocument {
   /**
    * Translate an object (and, for groups, its children) by millimetres.
    *
-   * Patches the object's `trfd` matrix (`tx`/`ty`) and its `bbox` corners in the
-   * page stream, keeping every other byte intact — the same surgical approach
-   * validated in Rust on `re02 → re11`.
+   * Prepares the object's and descendants' `trfd`/`bbox` changes on copies,
+   * verifies them and commits only after all target payloads pass validation.
+   * Overlap among target payloads is rejected. Other objects or unparsed data
+   * may still reference the same bytes; this does not establish ownership.
    *
    * @param {CdrObject} object
    * @param {number} dxMm
@@ -1251,32 +1252,80 @@ export class CdrDocument {
   translateObjectMm(object, dxMm, dyMm) {
     const dxUnits = Math.round(dxMm * UNITS_PER_MM);
     const dyUnits = Math.round(dyMm * UNITS_PER_MM);
+    if (!Number.isSafeInteger(dxUnits) || !Number.isSafeInteger(dyUnits)) {
+      throw new EditError('translation must be finite and within safe integer units');
+    }
+    /** @type {Map<string, Uint8Array>} */
+    const copies = new Map();
+    /** @type {{stream: string, start: number, end: number}[]} */
+    const ranges = [];
+    /** @type {{target: CdrObject, transform?: any, bbox?: any}[]} */
+    const updates = [];
+    /** @param {{stream: string, offset: number, size: number}} ref */
+    const viewFor = (ref) => {
+      if (typeof ref.stream !== 'string' || !Number.isSafeInteger(ref.offset) || !Number.isSafeInteger(ref.size) || ref.offset < 0 || ref.size < 0) {
+        throw new EditError('invalid payload reference for translation');
+      }
+      let stream = copies.get(ref.stream);
+      if (!stream) {
+        const original = this.archive.streamByPath(ref.stream);
+        if (!original) throw new EditError(`stream not found: '${ref.stream}'`);
+        stream = Uint8Array.from(original);
+        copies.set(ref.stream, stream);
+      }
+      if (ref.offset > stream.length || ref.size > stream.length - ref.offset) {
+        throw new EditError(`payload out of bounds in '${ref.stream}'`);
+      }
+      if (ref.size) ranges.push({ stream: ref.stream, start: ref.offset, end: ref.offset + ref.size });
+      return stream.subarray(ref.offset, ref.offset + ref.size);
+    };
     /** @param {CdrObject} target */
-    const apply = (target) => {
+    const prepare = (target) => {
+      /** @type {{target: CdrObject, transform?: any, bbox?: any}} */
+      const update = { target };
       const trfdRef = target.refs.trfd;
       if (trfdRef) {
-        const stream = this.archive.mutableStream(trfdRef.stream);
-        const view = stream.subarray(trfdRef.offset, trfdRef.offset + trfdRef.size);
+        const view = viewFor(trfdRef);
         const { matrix } = decodeTrfd(view);
-        if (matrix) {
-          patchTrfdMatrix(view, { tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits });
-          target.transform = {
-            matrix: { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits },
-            ...transformProperties({ ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits }),
-          };
+        if (!matrix) throw new EditError('trfd has no matrix to translate');
+        const next = { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits };
+        if (!Number.isFinite(next.tx) || !Number.isFinite(next.ty)) throw new EditError('translated matrix is not finite');
+        patchTrfdMatrix(view, { tx: next.tx, ty: next.ty });
+        const decoded = decodeTrfd(view).matrix;
+        if (!decoded || Object.keys(next).some(key => decoded[key] !== next[key])) {
+          throw new EditError('trfd translation could not be verified');
         }
+        update.transform = { matrix: next, ...transformProperties(next) };
       }
       const bboxRef = target.refs.bbox;
       if (bboxRef) {
-        const stream = this.archive.mutableStream(bboxRef.stream);
-        const view = stream.subarray(bboxRef.offset, bboxRef.offset + bboxRef.size);
+        const view = viewFor(bboxRef);
+        const { quad } = decodeBbox(view);
+        const coordinates = [quad.x1 + dxUnits, quad.y1 + dyUnits, quad.x2 + dxUnits, quad.y2 + dyUnits];
+        if (coordinates.some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
+          throw new EditError('translated bbox exceeds signed 32-bit coordinates');
+        }
         patchBboxTranslate(view, dxUnits, dyUnits);
         const decoded = decodeBbox(view);
-        target.bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
+        update.bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
       }
-      for (const child of target.children) apply(child);
+      updates.push(update);
+      for (const child of target.children) prepare(child);
     };
-    apply(object);
+    prepare(object);
+    ranges.sort((a, b) => a.stream < b.stream ? -1 : a.stream > b.stream ? 1 : a.start - b.start || a.end - b.end);
+    for (let i = 1; i < ranges.length; i++) {
+      const previous = ranges[i - 1];
+      const current = ranges[i];
+      if (current.stream === previous.stream && current.start < previous.end && current.end > current.start) {
+        throw new EditError(`overlapping payloads in '${current.stream}' during translation`);
+      }
+    }
+    this.archive._commitStreamCopies(copies);
+    for (const update of updates) {
+      if (update.transform) update.target.transform = update.transform;
+      if (update.bbox) update.target.bbox = update.bbox;
+    }
     return object;
   }
 
