@@ -210,6 +210,7 @@ export declare class CdrArchive {
   readonly containerXmlPath: string | null;
 
   has(path: string): boolean;
+  /** Reads pending mutable streams and entry replacements before the original ZIP entry. */
   read(path: string): Uint8Array;
   readText(path: string): string;
   replaceEntry(path: string, payload: Uint8Array | string): this;
@@ -218,6 +219,7 @@ export declare class CdrArchive {
   version(): FormatVersionInfo | null;
   streamByBasename(basename: string): Uint8Array | undefined;
   streamByPath(path: string): Uint8Array | undefined;
+  /** Copy-on-write stream; starts from any pending entry replacement. */
   mutableStream(path: string): Uint8Array;
   streamPathForId(streamId: number): string | null;
   dataStreams(): Map<string, Uint8Array>;

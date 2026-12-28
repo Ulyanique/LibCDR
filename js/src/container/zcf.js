@@ -183,6 +183,8 @@ export class CdrArchive {
    * @returns {Uint8Array}
    */
   read(path) {
+    const stream = this._streamOverrides.get(path);
+    if (stream) return stream;
     const override = this._entryOverrides.get(path);
     if (override) return override;
     if (!this.zip) throw new BinaryError(`raw RIFF document has no entries: '${path}'`);
@@ -394,6 +396,7 @@ export class CdrArchive {
    */
   streamByPath(path) {
     if (this._streamOverrides.has(path)) return this._streamOverrides.get(path);
+    if (this._entryOverrides.has(path)) return this._entryOverrides.get(path);
     if (!this.zip?.has(path)) return undefined;
     return this.zip.read(path);
   }
@@ -412,7 +415,9 @@ export class CdrArchive {
     const existing = this._streamOverrides.get(path);
     if (existing) return existing;
     if (!this.zip.has(path)) throw new BinaryError(`stream not found: '${path}'`);
-    const copy = Uint8Array.from(this.zip.read(path));
+    // A whole-entry replacement may already be pending. Copy that version,
+    // not the original ZIP entry, so a later patch cannot discard it.
+    const copy = Uint8Array.from(this.read(path));
     this._streamOverrides.set(path, copy);
     return copy;
   }

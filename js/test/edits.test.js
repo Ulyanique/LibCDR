@@ -189,6 +189,54 @@ test('edit: writes keep the archive readable and unmodified entries intact', () 
   );
 });
 
+test('edit: replacing a stream before editing an object does not discard the replacement', () => {
+  const doc = open('re03_rect_fill_c100');
+  const object = firstObject(doc);
+  const path = object.refs.loda.stream;
+  const original = doc.archive.streamByPath(path);
+  const replacement = new Uint8Array(original.length + 4);
+  replacement.set(original);
+  replacement.set([0xde, 0xad, 0xbe, 0xef], original.length);
+  doc.archive.replaceEntry(path, replacement);
+  assert.deepEqual(doc.archive.read(path), replacement);
+  assert.deepEqual(doc.archive.streamByPath(path), replacement);
+
+  doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 });
+  const pending = doc.archive.streamByPath(path);
+  assert.deepEqual(pending.subarray(-4), Uint8Array.of(0xde, 0xad, 0xbe, 0xef));
+  assert.deepEqual(doc.archive.read(path), pending, 'read sees the pending object edit');
+  const reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  assert.deepEqual(reopened.archive.read(path).subarray(-4), Uint8Array.of(0xde, 0xad, 0xbe, 0xef));
+  assert.deepEqual(firstObject(reopened).fill, { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
+  doc.setObjectFill(object, { c: 255, m: 0, y: 0, k: 0 });
+  const twice = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  assert.deepEqual(twice.archive.read(path).subarray(-4), Uint8Array.of(0xde, 0xad, 0xbe, 0xef));
+  assert.deepEqual(firstObject(twice).fill, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
+});
+
+test('edit: stream and entry replacements follow last-write order across flush and write', () => {
+  const doc = open('re02_rect');
+  const path = firstObject(doc).refs.loda.stream;
+  const archive = doc.archive;
+  const first = Uint8Array.of(1, 2, 3);
+  archive.replaceEntry(path, first);
+  assert.deepEqual(archive.streamByPath(path), first);
+  const mutable = archive.mutableStream(path);
+  mutable[1] = 4;
+  assert.deepEqual(archive.read(path), Uint8Array.of(1, 4, 3));
+  assert.deepEqual(archive.dataStreams().get(path), Uint8Array.of(1, 4, 3));
+  assert.deepEqual(first, Uint8Array.of(1, 2, 3), 'copy-on-write does not mutate the entry replacement');
+  archive.flush();
+  assert.deepEqual(archive.read(path), Uint8Array.of(1, 4, 3));
+  assert.deepEqual(archive.streamByPath(path), Uint8Array.of(1, 4, 3));
+  archive.replaceEntry(path, Uint8Array.of(9, 8, 7));
+  assert.deepEqual(archive.read(path), Uint8Array.of(9, 8, 7));
+  archive.mutableStream(path)[2] = 6;
+  assert.deepEqual(archive.read(path), Uint8Array.of(9, 8, 6));
+  const written = archive.toBytes();
+  assert.deepEqual(CdrDocument.open(written, { verifyZipCrc: true }).archive.read(path), Uint8Array.of(9, 8, 6));
+});
+
 test('edit: edits can be chained and survive a write/reopen cycle', () => {
   const doc = open('re02_rect');
   const object = firstObject(doc);

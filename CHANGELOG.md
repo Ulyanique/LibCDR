@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve pending entry replacements when an object edit subsequently patches
+  the same stream; archive reads now reflect pending mutable-stream edits.
+
 ### Changed
 
 - Make `serializeRiffFile` reject byte-different reserialization, and reject

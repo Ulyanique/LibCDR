@@ -361,6 +361,18 @@ What *is* allowed:
 * outline widths with the same digit count;
 * any matrix/bbox change (fixed-size 48 B / 16 B).
 
+Archive access reflects pending changes: `read()` and `streamByPath()` prefer a
+mutable stream, then an entry replacement, then the original ZIP entry.
+`mutableStream()` copies the latest version, including a pending
+`replaceEntry()`; a later `replaceEntry()` supersedes the mutable stream.
+`flush()` and `write()` retain that order. These byte arrays can be mutable;
+use `mutableStream()` or `replaceEntry()` to register changes for write-back.
+This ordering does not validate a manually replaced stream or guarantee that
+its existing object offsets still point to the intended data. Transform edits
+are not transactional: if a later payload or group child fails after an
+in-place patch, earlier changes may remain in memory. After a failed transform,
+reopen a known-good saved copy rather than assuming the document is unchanged.
+
 What is **not** implemented (yet): adding/removing objects, changing text
 (`txsm` is variable-length), changing page setup, repacking streams. Those need
 a structural re-encoder for `loda` and a stream relocator; the format notes in

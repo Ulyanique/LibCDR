@@ -1454,9 +1454,8 @@ export class CdrDocument {
   /**
    * Set an object's outline colour (0..255 CMYK channels).
    *
-   * When the new digits do not fit the old slot, the payload is appended to the
-   * stream and the `root.dat` indirection descriptor is repointed — offsets of
-   * every other payload stay untouched.
+   * Channel digits are patched in place; a replacement that changes the
+   * length of the original slot is rejected with `EditError`.
    *
    * @param {CdrObject} object
    * @param {{c: number, m: number, y: number, k: number}} channels
