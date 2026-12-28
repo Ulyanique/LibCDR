@@ -175,7 +175,9 @@ export function inspectModernTxsm(bytes, coreVersion, options = {}) {
   return { frameFlag, frameId, styleId, baseStyleBytes: base.byteLength,
     baseStyle: base.style ? styleSummary(base.style) : null, runCount, runs,
     characterCount, usage: [...usage.values()].sort((a, b) => a.key - b.key), unmatchedStyleIndices,
-    textBytes, descriptorText, speculativeFields, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
+    textBytes, lastDescriptorWidth: widths?.length ? widths[widths.length - 1] : null,
+    textEndsWithZero: rawText.length ? rawText[rawText.length - 1] === 0 : null,
+    descriptorText, speculativeFields, remainingBytes, remainingHexPrefix, remainingTruncated: remainingBytes > remainingPrefix.length };
 }
 
 /** @param {CdrDocument} doc @param {{probeRunBit0?: boolean}} [options] */

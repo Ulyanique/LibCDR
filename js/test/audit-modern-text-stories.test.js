@@ -29,7 +29,7 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1,
     widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0,
-    textOverHeuristicWindow: 0, textByteLengthUnknown: 0 });
+    textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -86,6 +86,21 @@ test('tail patterns are counted without assigning semantics, including missing a
   assert.deepEqual([result.counts.tailNone, result.counts.tailFourZeroBytes, result.counts.tailOther, result.counts.tailUnknown], [1, 1, 2, 1]);
   assert.equal(result.exceptions[2].remainingTruncated, true);
   assert.equal(result.exceptions[2].remainingHexPrefix.length, 64);
+});
+
+test('zero final text bytes are counted independently of comparison and do not imply an error', () => {
+  const result = summarizeStories({ stories: [
+    story({ status: 'candidate', text: 'AB' }, 'AB', { textEndsWithZero: true }),
+    story({ status: 'candidate', text: 'AB' }, 'B', { textEndsWithZero: true, lastDescriptorWidth: 2 }),
+    story({ status: 'candidate', text: 'AB' }, null, { textEndsWithZero: true }),
+    story({ status: 'candidate', text: 'C' }, 'D', { textEndsWithZero: false }),
+    { status: 'probed', textEndsWithZero: true },
+  ] });
+  assert.equal(result.counts.textEndsWithZero, 3);
+  assert.equal(result.counts.textEndsWithZeroDifferent, 1);
+  assert.equal(result.exceptions[0].comparison, 'equal');
+  assert.equal(result.exceptions[0].textEndsWithZero, true);
+  assert.equal(result.exceptions[1].lastDescriptorWidth, 2);
 });
 
 test('byte-length limits remain visible even when text matches', () => {

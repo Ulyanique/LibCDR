@@ -67,6 +67,26 @@ test('descriptor candidate exposes a mixed-width heuristic mismatch without modi
   assert.notEqual(decodeTxsm(payload).text, 'AПB');
 });
 
+test('zero high byte at the end of text can send the heuristic to a trimming fallback', () => {
+  const source = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(source.subarray(source.length - oldTail.length).equals(oldTail));
+  const text = ' AB ';
+  const bytes = Buffer.from(text, 'utf16le');
+  const descriptors = Buffer.concat([...text].map(() => Buffer.concat([u32(1), u32(0)])));
+  const payload = Buffer.concat([source.subarray(0, source.length - oldTail.length),
+    u32(text.length), descriptors, u32(bytes.length), bytes, Buffer.alloc(1)]);
+  const parsed = inspectModernTxsm(payload, 1700);
+  assert.equal(parsed.descriptorText.text, text);
+  assert.equal(parsed.lastDescriptorWidth, 2);
+  assert.equal(parsed.textEndsWithZero, true);
+  assert.equal(decodeTxsm(payload).text, 'AB');
+  const single = Buffer.concat([source.subarray(0, source.length - oldTail.length),
+    u32(1), u32(1), u32(0), u32(2), Buffer.from([65, 0]), Buffer.alloc(1)]);
+  assert.equal(inspectModernTxsm(single, 1700).descriptorText.text, 'A');
+  assert.equal(decodeTxsm(single).text, null);
+});
+
 test('long synthetic stories expose the structured trailing-window boundary without changing decoding', () => {
   const original = synthetic();
   const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);

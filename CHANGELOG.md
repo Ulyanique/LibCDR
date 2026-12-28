@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inventory zero final text bytes separately from terminators and add synthetic
+  regression examples of whitespace loss in the current heuristic.
 - Report text stories exceeding the production trailing-search window in the
   research audit, including cases where a heuristic result happens to match.
 - Preserve RIFF and payload stream coordinates in modern text audit exceptions.
