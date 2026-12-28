@@ -104,6 +104,19 @@ test('long synthetic stories expose the structured trailing-window boundary with
   }
 });
 
+test('uninterpreted run bits remain observations, not validation of flag semantics', () => {
+  const payload = synthetic();
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);
+  const at = payload.indexOf(marker);
+  assert.ok(at > 0);
+  assert.equal(payload.indexOf(marker, at + 1), -1);
+  payload.writeUInt16LE(0x80, at + 8);
+  const parsed = inspectModernTxsm(payload, 1700);
+  assert.equal(parsed.runs[0].flags2, 0x80);
+  assert.equal(parsed.descriptorText.text, 'AB');
+  assert.deepEqual(parsed.speculativeFields, []);
+});
+
 test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothesis only', () => {
   const source = synthetic();
   const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);

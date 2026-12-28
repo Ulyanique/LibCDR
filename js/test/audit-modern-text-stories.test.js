@@ -10,14 +10,14 @@ import { classifyWidths, summarizeStories } from '../../tools/audit-modern-text-
 const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs', import.meta.url));
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
 const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
-  usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
+  runs: [{ flags1: 0, flags2: 4 }], usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
   unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false, textBytes: 1,
   descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
   const report = summarizeStories({ stories: [
     story({ status: 'candidate', text: 'A' }, 'A', { runCount: 2, characterCount: 2,
-      usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4, remainingHexPrefix: '00000000' }),
+      runs: [{ flags1: 0, flags2: 4 }, { flags1: 0x3fff, flags2: 0x14 }], usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4, remainingHexPrefix: '00000000' }),
     story({ status: 'candidate', text: 'B' }, 'C'),
     story({ status: 'candidate', text: 'D' }, null),
     story({ status: 'unresolved', reason: 'unknown encoding' }, 'E'),
@@ -29,7 +29,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     twoByteUnits: 1, unmatchedKeys: 1, trailingBytes: 1,
     widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0,
-    textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0 });
+    textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
+    runFlags1Nonzero: 1, runFlags2OtherBits: 1, runFlagsUnknown: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -86,6 +87,21 @@ test('tail patterns are counted without assigning semantics, including missing a
   assert.deepEqual([result.counts.tailNone, result.counts.tailFourZeroBytes, result.counts.tailOther, result.counts.tailUnknown], [1, 1, 2, 1]);
   assert.equal(result.exceptions[2].remainingTruncated, true);
   assert.equal(result.exceptions[2].remainingHexPrefix.length, 64);
+});
+
+test('run flags are overlapping per-story observations, not validated semantics', () => {
+  const candidate = { status: 'candidate', text: 'x' };
+  const make = runs => story(candidate, 'x', { runs, runCount: runs.length });
+  const result = summarizeStories({ stories: [
+    make([{ flags1: 0, flags2: 4 }]),
+    make([{ flags1: 1, flags2: 4 }, { flags1: 0, flags2: 0x14 }]),
+    make([]), make([{ flags1: 0, flags2: 65536 }]),
+    story(candidate, 'x', { runs: [], runCount: 1 }),
+    { status: 'probed', runs: [{ flags1: 1, flags2: 5 }], runCount: 1 },
+  ] });
+  assert.equal(result.counts.runFlags1Nonzero, 1);
+  assert.equal(result.counts.runFlags2OtherBits, 1);
+  assert.equal(result.counts.runFlagsUnknown, 2);
 });
 
 test('zero final text bytes are counted independently of comparison and do not imply an error', () => {

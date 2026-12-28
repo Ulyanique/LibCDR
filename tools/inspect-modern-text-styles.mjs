@@ -215,6 +215,7 @@ export function inspectModernDocument(doc, options = {}) {
   return { coreVersion: version, stories, limitations: [
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
     'Optional run bit 0 field is an unverified hypothesis; such stories are marked probed, not inspected',
+    'Other run flag bits are recorded but not individually interpreted; inspected does not prove their semantics or absence of extra fields',
     'Style records are observations, not resolved inheritance, object ownership or visual layout',
     'Decoded text uses existing heuristics; descriptorText is an unverified ASCII/UTF-16 candidate, not a verified text shaper',
     'No candidate is applied to the model, diagnostics or SVG' ] };

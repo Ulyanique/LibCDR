@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Count observed modern-text run flag patterns and clarify that successful
+  research parsing does not validate the semantics of unhandled flag bits.
 - Inventory zero final text bytes separately from terminators and add synthetic
   regression examples of whitespace loss in the current heuristic.
 - Report text stories exceeding the production trailing-search window in the

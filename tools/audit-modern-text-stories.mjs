@@ -38,7 +38,8 @@ export function summarizeStories(inventory) {
     widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
-    textEndsWithZero: 0, textEndsWithZeroDifferent: 0 };
+    textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
+    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0 };
   /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
@@ -67,6 +68,15 @@ export function summarizeStories(inventory) {
     else if (story.remainingBytes === 4 && story.remainingHexPrefix === '00000000') counts.tailFourZeroBytes++;
     else counts.tailOther++;
     if (story.runCount > 1) counts.multipleRuns++;
+    const validRuns = Number.isSafeInteger(story.runCount) && story.runCount >= 0 && Array.isArray(story.runs) &&
+      story.runs.length === story.runCount && story.runs.every(run =>
+        Number.isInteger(run?.flags1) && run.flags1 >= 0 && run.flags1 <= 0xffff &&
+        Number.isInteger(run?.flags2) && run.flags2 >= 0 && run.flags2 <= 0xffff);
+    if (!validRuns) counts.runFlagsUnknown++;
+    else {
+      if (story.runs.some(run => run.flags1 !== 0)) counts.runFlags1Nonzero++;
+      if (story.runs.some(run => (run.flags2 & 0xfffb) !== 0)) counts.runFlags2OtherBits++;
+    }
     if (story.usage?.some(entry => entry.twoByteCharacters > 0)) counts.twoByteUnits++;
     if (story.unmatchedStyleIndices?.length) counts.unmatchedKeys++;
     if (story.remainingBytes > 0) counts.trailingBytes++;
@@ -89,8 +99,9 @@ export function summarizeStories(inventory) {
         if (story.textEndsWithZero === true) counts.textEndsWithZeroDifferent++;
       }
     }
-    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || story.textEndsWithZero === true) {
+    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || story.textEndsWithZero === true) {
       exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
+        runFlagsAvailable: validRuns,
         textBytes: validTextBytes ? story.textBytes : null, overHeuristicWindow,
         lastDescriptorWidth: story.lastDescriptorWidth ?? null, textEndsWithZero: story.textEndsWithZero ?? null,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
@@ -128,7 +139,8 @@ function main() {
     widthSingleByte: 0, widthTwoByte: 0, widthMixed: 0, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
-    textEndsWithZero: 0, textEndsWithZeroDifferent: 0 };
+    textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
+    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -171,6 +183,7 @@ function main() {
     'Tail categories describe bytes after the text terminator, not their meaning; exception prefixes may contain file data',
     'Text bytes over 4092 exceed the production structured-tail heuristic window; shorter stories may still fail decoding',
     'A zero last text byte can be part of a code unit; it does not by itself establish an error or encoding',
+    'Run flag counts are per story and overlapping; bits other than flags2 bit 2 are not individually interpreted or proven safe',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;
