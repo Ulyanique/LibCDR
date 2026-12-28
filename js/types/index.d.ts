@@ -1418,6 +1418,9 @@ export declare function toRiffNode(
 export declare function serializeRiffNode(node: RiffNode): Uint8Array;
 export declare function serializeRiff(root: RiffNode): Uint8Array;
 /** Re-serialize a parsed stream, preserving the original pad bytes. */
+/** Re-serialize only if byte-identical to the input, otherwise throw EditError;
+ * indexed/headerless RIFF bodies are not supported. For deliberate tree edits,
+ * serializeRiff(toRiffNode(...)) can discard unparsed data and original padding. */
 export declare function serializeRiffFile(file: import('./src/riff.js').RiffFile): Uint8Array;
 export declare function leafNode(id: string, payload: Uint8Array): RiffNode;
 export declare function listNode(id: string, children: RiffNode[], formType?: string | null): RiffNode;
@@ -1520,7 +1523,8 @@ export declare function rgbToCmyk255(rgb: [number, number, number]): [number, nu
  * Build a document from primitives by cloning template objects.
  *
  * Experimental: the output is re-parsed and self-checked, but has not been
- * validated against CorelDRAW itself.
+ * validated against CorelDRAW itself. Throws EditError if the main template's
+ * RIFF cannot be rebuilt byte-identically before intentional modifications.
  */
 export declare function buildShapeDocument(
   templateBytes: Uint8Array,

@@ -462,6 +462,13 @@ export function buildShapeDocument(templateBytes, shapes, options = {}) {
   const archive = doc.archive;
   const riff = archive.riff();
   const rootNode = toRiffNode(riff.root, riff.bytes);
+  // This builder rewrites the target tree using serializeRiff (which writes
+  // zero padding). Refuse templates whose source tree cannot survive that
+  // exact operation; RIFF warnings alone do not cover every possible loss.
+  const rebuiltTemplate = serializeRiff(rootNode);
+  if (rebuiltTemplate.length !== riff.bytes.length || rebuiltTemplate.some((byte, index) => byte !== riff.bytes[index])) {
+    throw new EditError('cannot rebuild template RIFF without changing source bytes; tree may be incomplete, indexed, or contain nonzero padding');
+  }
 
   /** @type {string[]} */
   const warnings = [];

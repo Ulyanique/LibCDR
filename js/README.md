@@ -158,7 +158,10 @@ Full command reference: [`docs/JS-LIBRARY.md` §7](../docs/JS-LIBRARY.md).
 
 `buildShapeDocument(template, shapes)` writes rectangles, ellipses and paths by
 cloning objects that CorelDRAW itself produced, patching verified fields and
-rebuilding `root.dat`:
+rebuilding `root.dat`. Before intentional edits, the builder rejects a main
+template whose RIFF tree cannot be rebuilt byte-identically, including some
+indexed bodies, unparsed tails and nonzero padding. It deliberately replaces
+page objects and does not promise a lossless edit of the original document:
 
 ```js
 import { buildShapeDocument } from '@libcdr/cdr';

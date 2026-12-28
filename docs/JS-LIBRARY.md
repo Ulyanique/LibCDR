@@ -609,10 +609,20 @@ documents, and it is deliberately template-based.
 
 | Module | What it does |
 |--------|--------------|
-| `src/riff-writer.js` | Re-serializes a parsed RIFF tree with sizes **re-measured** from the tree, so children can be added, removed or replaced. Untouched modern files come out byte-identical (50/50, verified by `test/build.test.js`), pad bytes included. |
+| `src/riff-writer.js` | Serializes node trees with sizes **re-measured**; `serializeRiff` writes zero padding and may drop unparsed bytes. `serializeRiffFile` attempts to restore original padding and throws `EditError` unless the result is byte-identical to the parsed source. |
 | `src/payload/loda-write.js` | Length-changing surgery on `loda`: locate the inline JSON, replace one value while keeping every other byte, fix `json_len`, `total_size` and the directory entries that point past the JSON, then **re-decode** the payload and refuse it if the object kind, geometry or directory moved. The byte check is exact: nothing after the JSON may change except its position. |
 | `src/payload/loda-path.js` | Path (`type_code 3`) payloads: `splitLoda` / `joinLoda` rebuild the header and the `N + 1` directory around a **new** geometry section, so the point count is free. `buildPathLoda` takes absolute page points, applies contour flags and patches the fill/stroke JSON, then re-decodes to prove the point count survived. |
 | `src/model/build.js` | `buildShapeDocument(template, shapes)` clones a rectangle/ellipse/path object that CorelDRAW itself wrote, patches its geometry and colours, writes fresh `bbox`/`obbx`/`trfd`/`spid` descriptors, appends payloads to the template's data stream and rebuilds `root.dat`. Rotation becomes a real object matrix; paths come from a second template document. |
+
+Before modifying the main template, the builder compares its exact RIFF bytes
+with the tree serialized by `serializeRiff` and throws `EditError` if they
+differ. This deliberately rejects nonzero original padding, unparsed bytes,
+and indexed/headerless bodies when they cannot survive that writer; it does
+not guarantee that other streams or document semantics are preserved. The
+builder intentionally replaces page objects. A no-edit `doc.write()` remains a
+separate byte-identical fast path. For deliberate low-level tree edits,
+`toRiffNode` plus `serializeRiff` is still available but can discard opaque
+container data or change padding; callers must assess that risk themselves.
 
 ```js
 import { buildShapeDocument } from '@libcdr/cdr';

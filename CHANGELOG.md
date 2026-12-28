@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Make `serializeRiffFile` reject byte-different reserialization, and reject
+  shape-builder templates whose main RIFF would change before intentional edits.
+  Low-level node serialization remains explicit and potentially lossy.
 - Report missing odd-sized RIFF chunk alignment at known boundaries; strict
   parsing rejects it. This does not validate alignment between chunks.
 - Report bytes after the declared RIFF root and its possible alignment byte;
