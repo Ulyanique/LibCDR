@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, EditError } from '../src/index.js';
+import { CdrDocument, EditError, leafNode, serializeRiff, toRiffNode } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -257,6 +257,111 @@ test('edit: successful translation preserves pending mutable-stream identity and
   assert.deepEqual(doc.archive.read(path), current);
   assertUnits(object.bbox.x, originalX + 5, 1e-4, 'model translated');
   assertUnits(firstObject(CdrDocument.open(doc.write(), { verifyZipCrc: true })).bbox.x, originalX + 5, 1e-4, 'persisted translation');
+});
+
+test('edit: known overlapping descriptors refuse object edits without changing data', () => {
+  const cases = [
+    { name: 're03_rect_fill_c100', key: 'loda', apply: (d, o) => d.setObjectFill(o, { c: 0, m: 255, y: 0, k: 0 }) },
+    { name: 're02_rect', key: 'bbox', apply: (d, o) => d.translateObjectMm(o, 1, 0) },
+    { name: 're02_rect', key: 'trfd', apply: (d, o) => d.rotateObjectDeg(o, 45) },
+    { name: 're02_rect', key: 'trfd', apply: (d, o) => d.scaleObject(o, 2, 2) },
+    { name: 're02_rect', key: 'loda', apply: (d, o) => d.setObjectOutlineWidth(o, 1.13) },
+    { name: 're21_outline_red', key: 'loda', apply: (d, o) => d.setObjectOutlineColor(o, { c: 255, m: 0, y: 255, k: 0 }) },
+  ];
+  for (const spec of cases) for (const mode of ['exact', 'partial']) {
+    const source = open(spec.name);
+    const ref = firstObject(source).refs[spec.key];
+    const riff = source.archive.riff();
+    const descriptor = Uint8Array.from(riff.bytes.subarray(ref.chunkOffset + 8, ref.chunkOffset + 24));
+    if (mode === 'partial') {
+      const view = new DataView(descriptor.buffer);
+      view.setUint32(4, 2, true);
+      view.setUint32(8, ref.offset + ref.size - 1, true);
+    }
+    const root = toRiffNode(riff.root, riff.bytes);
+    root.children.push(leafNode('zzzz', descriptor));
+    source.archive.replaceEntry(source.archive.rootPath, serializeRiff(root));
+    const doc = CdrDocument.open(source.write(), { verifyZipCrc: true });
+    const object = firstObject(doc);
+    const path = object.refs[spec.key].stream;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    const model = JSON.stringify({ transform: object.transform, bbox: object.bbox, fill: object.fill, stroke: object.stroke });
+    assert.throws(() => spec.apply(doc, object), /payload may overlap 'zzzz'.*editing refused/, `${spec.name} ${mode}`);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+    assert.equal(JSON.stringify({ transform: object.transform, bbox: object.bbox, fill: object.fill, stroke: object.stroke }), model);
+  }
+});
+
+test('edit: adjacent descriptor ranges are not overlaps', () => {
+  const source = open('re03_rect_fill_c100');
+  const ref = firstObject(source).refs.loda;
+  const riff = source.archive.riff();
+  const descriptor = Uint8Array.from(riff.bytes.subarray(ref.chunkOffset + 8, ref.chunkOffset + 24));
+  const view = new DataView(descriptor.buffer);
+  view.setUint32(4, 1, true);
+  view.setUint32(8, ref.offset + ref.size, true);
+  const root = toRiffNode(riff.root, riff.bytes);
+  root.children.push(leafNode('zzzz', descriptor));
+  source.archive.replaceEntry(source.archive.rootPath, serializeRiff(root));
+  const doc = CdrDocument.open(source.write());
+  doc.setObjectFill(firstObject(doc), { c: 0, m: 255, y: 0, k: 0 });
+  assert.deepEqual(firstObject(CdrDocument.open(doc.write(), { verifyZipCrc: true })).fill,
+    { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
+});
+
+test('edit: overlap index agrees with brute force for nested, equal and adjacent ranges', () => {
+  const doc = open('re02_rect');
+  const internal = /** @type {any} */ (doc);
+  let state = 0x12345678;
+  const next = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state; };
+  for (let trial = 0; trial < 40; trial++) {
+    internal._indirections.clear();
+    const records = [];
+    for (let i = 0; i < 12; i++) {
+      const start = next() % 32, size = next() % 16 + 1, chunkOffset = 100 + i;
+      const entry = { target: { path: 'stream.dat' }, record: { isImmediate: false, offset: start, size },
+        chunk: { offset: chunkOffset }, chunkId: 'test' };
+      internal._indirections.set(chunkOffset, entry);
+      records.push({ stream: 'stream.dat', offset: start, size, chunkOffset });
+    }
+    for (const ref of records) {
+      const overlaps = records.some(other => other.chunkOffset !== ref.chunkOffset &&
+        other.offset < ref.offset + ref.size && ref.offset < other.offset + other.size);
+      if (overlaps) assert.throws(() => internal._assertExclusivePayloads([ref]), /payload may overlap/);
+      else assert.doesNotThrow(() => internal._assertExclusivePayloads([ref]));
+    }
+  }
+});
+
+test('edit: absent provenance, RIFF warnings and pending root edits refuse unverified edits', () => {
+  for (const mode of ['provenance', 'warnings', 'root-edit', 'root-zip-edit']) {
+    const doc = open('re03_rect_fill_c100');
+    const object = firstObject(doc);
+    const path = object.refs.loda.stream;
+    if (mode === 'provenance') delete object.refs.loda.chunkOffset;
+    if (mode === 'warnings') doc.rootRiff.warnings.push('simulated incomplete RIFF tree');
+    if (mode === 'root-edit') doc.archive.replaceEntry(doc.archive.rootPath, Uint8Array.from(doc.archive.read(doc.archive.rootPath)));
+    if (mode === 'root-zip-edit') doc.archive.zip.entry(doc.archive.rootPath).setData(doc.archive.read(doc.archive.rootPath));
+    const dirty = doc.archive.isModified;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /cannot verify payload ownership/, mode);
+    assert.equal(doc.archive.isModified, dirty);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+  }
+});
+
+test('edit: invalid appearance payload references do not read or change unrelated bytes', () => {
+  for (const invalid of [{ offset: -1 }, { offset: Number.MAX_SAFE_INTEGER }, { size: -1 }]) {
+    const doc = open('re03_rect_fill_c100');
+    const object = firstObject(doc);
+    const ref = object.refs.loda;
+    const before = Uint8Array.from(doc.archive.streamByPath(ref.stream));
+    Object.assign(ref, invalid);
+    assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), EditError);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(ref.stream), before);
+  }
 });
 
 test('edit: fill cyan → magenta matches re04 (length-preserving)', () => {

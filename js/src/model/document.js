@@ -1237,6 +1237,65 @@ export class CdrDocument {
   // ────────────────────────────────────────────────────────────────────────────
 
   /**
+   * Refuse edits whose known RIFF descriptor ranges may be shared. All 16-byte
+   * leaf records are candidates, so this can conservatively reject false
+   * positives and cannot prove that opaque records do not contain references.
+   * @private
+   * @param {{stream: string, offset: number, size: number, chunkOffset?: number}[]} refs
+   */
+  _assertExclusivePayloads(refs) {
+    if (!refs.length) return;
+    if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingRootEdit()) {
+      throw new EditError('cannot verify payload ownership: RIFF index is unavailable, has warnings, or has pending edits');
+    }
+    const targetStreams = new Set(refs.map(ref => ref.stream));
+    /** @type {Map<string, {start: number, end: number, chunkOffset: number, name: string}[]>} */
+    const byStream = new Map();
+    for (const entry of this._indirections.values()) {
+      const path = entry.target.path;
+      if (!path || !targetStreams.has(path) || entry.record.isImmediate || entry.record.size === 0) continue;
+      const list = byStream.get(path) ?? [];
+      list.push({ start: entry.record.offset, end: entry.record.offset + entry.record.size,
+        chunkOffset: entry.chunk.offset, name: entry.chunkId });
+      byStream.set(path, list);
+    }
+    // Prefix maxima allow each overlap query to skip its own descriptor in
+    // O(log n), even when many ranges are nested or share the same start.
+    /** @type {Map<string, {start: number, first: any, second: any}[]>} */
+    const indexes = new Map();
+    for (const [path, list] of byStream) {
+      list.sort((a, b) => a.start - b.start || a.chunkOffset - b.chunkOffset);
+      let first = null, second = null;
+      indexes.set(path, list.map(item => {
+        if (!first || item.end > first.end) { second = first; first = item; }
+        else if (!second || item.end > second.end) second = item;
+        return { start: item.start, first, second };
+      }));
+    }
+    for (const ref of refs) {
+      const own = this._indirections.get(ref.chunkOffset);
+      if (!own || own.record.isImmediate || own.target.path !== ref.stream ||
+          own.record.offset !== ref.offset || own.record.size !== ref.size) {
+        throw new EditError('cannot verify payload ownership: reference does not match its original RIFF descriptor');
+      }
+      if (!ref.size) continue;
+      const index = indexes.get(ref.stream) ?? [];
+      let lo = 0, hi = index.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (index[mid].start < ref.offset + ref.size) lo = mid + 1;
+        else hi = mid;
+      }
+      if (!lo) continue;
+      const best = index[lo - 1];
+      const other = best.first?.chunkOffset === ref.chunkOffset ? best.second : best.first;
+      if (other && other.end > ref.offset) {
+        throw new EditError(`payload may overlap '${other.name}' at RIFF @${other.chunkOffset} in '${ref.stream}'; editing refused`);
+      }
+    }
+  }
+
+  /**
    * Translate an object (and, for groups, its children) by millimetres.
    *
    * Prepares the object's and descendants' `trfd`/`bbox` changes on copies,
@@ -1259,6 +1318,8 @@ export class CdrDocument {
     const copies = new Map();
     /** @type {{stream: string, start: number, end: number}[]} */
     const ranges = [];
+    /** @type {{stream: string, offset: number, size: number, chunkOffset?: number}[]} */
+    const targetRefs = [];
     /** @type {{target: CdrObject, transform?: any, bbox?: any}[]} */
     const updates = [];
     /** @param {{stream: string, offset: number, size: number}} ref */
@@ -1277,6 +1338,7 @@ export class CdrDocument {
         throw new EditError(`payload out of bounds in '${ref.stream}'`);
       }
       if (ref.size) ranges.push({ stream: ref.stream, start: ref.offset, end: ref.offset + ref.size });
+      targetRefs.push(ref);
       return stream.subarray(ref.offset, ref.offset + ref.size);
     };
     /** @param {CdrObject} target */
@@ -1321,6 +1383,7 @@ export class CdrDocument {
         throw new EditError(`overlapping payloads in '${current.stream}' during translation`);
       }
     }
+    this._assertExclusivePayloads(targetRefs);
     this.archive._commitStreamCopies(copies);
     for (const update of updates) {
       if (update.transform) update.target.transform = update.transform;
@@ -1401,6 +1464,8 @@ export class CdrDocument {
     const copies = new Map();
     /** @type {{stream: string, start: number, end: number}[]} */
     const ranges = [];
+    /** @type {{stream: string, offset: number, size: number, chunkOffset?: number}[]} */
+    const targetRefs = [];
     /** @param {{stream: string, offset: number, size: number}} source */
     const viewFor = (source) => {
       if (typeof source.stream !== 'string' || !Number.isSafeInteger(source.offset) || !Number.isSafeInteger(source.size) || source.offset < 0 || source.size < 0) {
@@ -1422,6 +1487,7 @@ export class CdrDocument {
         throw new EditError(`overlapping payloads in '${source.stream}' during transform`);
       }
       if (source.size) ranges.push({ stream: source.stream, start, end });
+      targetRefs.push(source);
       return stream.subarray(start, end);
     };
     const view = viewFor(ref);
@@ -1453,6 +1519,7 @@ export class CdrDocument {
         height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
       };
     }
+    this._assertExclusivePayloads(targetRefs);
     this.archive._commitStreamCopies(copies);
     object.transform = { matrix: next, ...transformProperties(next) };
     if (nextBox) object.bbox = nextBox;
@@ -1560,9 +1627,12 @@ export class CdrDocument {
    * @returns {Uint8Array}
    */
   _payloadView(ref) {
+    if (typeof ref.stream !== 'string' || !Number.isSafeInteger(ref.offset) || !Number.isSafeInteger(ref.size) || ref.offset < 0 || ref.size < 0) {
+      throw new EditError('invalid payload reference');
+    }
     const stream = this.archive.streamByPath(ref.stream);
     if (!stream) throw new EditError(`stream not found: '${ref.stream}'`);
-    if (ref.offset + ref.size > stream.length) {
+    if (ref.offset > stream.length || ref.size > stream.length - ref.offset) {
       throw new EditError(`payload out of bounds in '${ref.stream}'`);
     }
     return stream.subarray(ref.offset, ref.offset + ref.size);
@@ -1586,6 +1656,7 @@ export class CdrDocument {
           'CDR payloads are fixed-size — see docs/JS-LIBRARY.md#5-editing-limits',
       );
     }
+    this._assertExclusivePayloads([ref]);
     this.archive.mutableStream(ref.stream).set(payload, ref.offset);
   }
 

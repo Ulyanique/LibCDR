@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Refuse object edits when target payloads overlap other visible RIFF descriptor
+  candidates, or the RIFF ownership index cannot be verified; opaque references
+  can still be missed and conservative false positives are possible.
 - Prepare rotation and scaling before committing the matrix and bounding box;
   reject invalid inputs or an unavailable outline unless bbox updates are disabled.
 - Prepare group translations on stream copies and commit only after all target

@@ -372,8 +372,14 @@ its existing object offsets still point to the intended data. Translation prepar
 committing; rotation and scale prepare the target matrix and optional bbox
 before committing. These operations reject overlapping target payloads and
 invalid or overflowing coordinates, and copy touched streams, increasing peak
-memory. The checks cannot prove that unrelated objects or opaque records do not
-share the same bytes. Rotation and scale do not transform descendants, and if a
+memory. Before these edits and in-place appearance edits, the library verifies
+that each target matches its original RIFF descriptor and checks for overlaps
+with other visible 16-byte descriptor candidates. It refuses edits on a match,
+on RIFF warnings, or if the root stream has pending edits. This conservative
+check can reject non-descriptors and cannot detect references hidden in opaque
+or unparsed data, untracked direct byte mutations, or other container streams;
+it is not proof of exclusive ownership. Reopen after a root edit before editing
+objects. Rotation and scale do not transform descendants, and if a
 bbox exists but the outline is unavailable, they reject rather than silently
 leave it stale. `updateBbox: false` explicitly leaves the bbox unchanged and can
 therefore produce an inconsistent document; no bounds are checked for that bbox.
