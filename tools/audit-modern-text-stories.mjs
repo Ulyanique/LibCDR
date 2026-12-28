@@ -29,6 +29,34 @@ export function classifyWidths(story) {
   return 'mixed';
 }
 
+/** Compare per-key run declarations with descriptor counts, without inferring semantics or order. */
+export function classifyRunCounts(story) {
+  if (!Number.isSafeInteger(story?.characterCount) || story.characterCount < 0 ||
+      !Number.isSafeInteger(story.runCount) || story.runCount < 0 || story.runCount > 128 ||
+      !Array.isArray(story.runs) || story.runs.length !== story.runCount || !Array.isArray(story.usage)) return 'unknown';
+  const usage = new Map();
+  let total = 0;
+  for (const item of story.usage) {
+    if (!Number.isInteger(item?.key) || item.key < 0 || item.key >= story.runCount * 2 || item.key % 2 || usage.has(item.key) ||
+        !Number.isSafeInteger(item.describedCharacters) || item.describedCharacters < 0) return 'unknown';
+    usage.set(item.key, item.describedCharacters);
+    total += item.describedCharacters;
+    if (!Number.isSafeInteger(total)) return 'unknown';
+  }
+  if (total !== story.characterCount) return 'unknown';
+  let exact = true, firstPlusOne = story.runCount > 0;
+  for (let i = 0; i < story.runs.length; i++) {
+    const run = story.runs[i];
+    if (run?.key !== i * 2 || !Number.isInteger(run.declaredCharacters) || run.declaredCharacters < 0 || run.declaredCharacters > 0xffff) return 'unknown';
+    const count = usage.get(run.key) ?? 0;
+    if (run.declaredCharacters !== count) exact = false;
+    if (run.declaredCharacters !== count + (i === 0 ? 1 : 0)) firstPlusOne = false;
+  }
+  if (exact) return 'exact';
+  if (firstPlusOne) return 'firstPlusOne';
+  return 'other';
+}
+
 /** Summarise only inspected stories. Probed stories and unresolved ones are not folded into evidence counts. */
 export function summarizeStories(inventory) {
   if (!Array.isArray(inventory?.stories)) throw new Error('invalid story inventory');
@@ -39,7 +67,8 @@ export function summarizeStories(inventory) {
     tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
-    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0 };
+    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
+    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0 };
   /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
@@ -61,6 +90,8 @@ export function summarizeStories(inventory) {
     const widthKind = classifyWidths(story);
     const widthKey = { singleByte: 'widthSingleByte', twoByte: 'widthTwoByte', mixed: 'widthMixed', empty: 'widthEmpty', unknown: 'widthUnknown' }[widthKind];
     counts[widthKey]++;
+    const runCountRelation = classifyRunCounts(story);
+    counts[{ exact: 'runCountExact', firstPlusOne: 'runCountFirstPlusOne', other: 'runCountOther', unknown: 'runCountUnknown' }[runCountRelation]]++;
     // This is a byte-pattern inventory, not an interpretation of the tail.
     if (!Number.isSafeInteger(story.remainingBytes) || story.remainingBytes < 0 ||
         typeof story.remainingHexPrefix !== 'string') counts.tailUnknown++;
@@ -99,9 +130,9 @@ export function summarizeStories(inventory) {
         if (story.textEndsWithZero === true) counts.textEndsWithZeroDifferent++;
       }
     }
-    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || story.textEndsWithZero === true) {
+    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || runCountRelation === 'other' || runCountRelation === 'unknown' || story.textEndsWithZero === true) {
       exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
-        runFlagsAvailable: validRuns,
+        runFlagsAvailable: validRuns, runCountRelation,
         textBytes: validTextBytes ? story.textBytes : null, overHeuristicWindow,
         lastDescriptorWidth: story.lastDescriptorWidth ?? null, textEndsWithZero: story.textEndsWithZero ?? null,
         candidateReason: comparison === 'candidate-unresolved' ? (candidate?.reason ?? 'unknown') : null,
@@ -140,7 +171,8 @@ function main() {
     tailNone: 0, tailFourZeroBytes: 0, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0,
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
-    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0 };
+    runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
+    runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -184,6 +216,7 @@ function main() {
     'Text bytes over 4092 exceed the production structured-tail heuristic window; shorter stories may still fail decoding',
     'A zero last text byte can be part of a code unit; it does not by itself establish an error or encoding',
     'Run flag counts are per story and overlapping; bits other than flags2 bit 2 are not individually interpreted or proven safe',
+    'Run count relationships are observational per-key totals, not proof of declaration semantics, contiguous runs or visual styles',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;

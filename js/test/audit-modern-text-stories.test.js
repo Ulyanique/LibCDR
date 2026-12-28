@@ -5,19 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { classifyWidths, summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
+import { classifyWidths, classifyRunCounts, summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
 
 const script = fileURLToPath(new URL('../../tools/audit-modern-text-stories.mjs', import.meta.url));
 const sample = name => fileURLToPath(new URL(`../../samples/req06_text_sizes/req06_text_sizes_${name}.cdr`, import.meta.url));
 const story = (candidate, decodedText, extra = {}) => ({ status: 'inspected', runCount: 1, characterCount: 1,
-  runs: [{ flags1: 0, flags2: 4 }], usage: [{ describedCharacters: 1, twoByteCharacters: 0 }],
+  runs: [{ key: 0, declaredCharacters: 2, flags1: 0, flags2: 4 }], usage: [{ key: 0, describedCharacters: 1, twoByteCharacters: 0 }],
   unmatchedStyleIndices: [], remainingBytes: 0, remainingHexPrefix: '', remainingTruncated: false, textBytes: 1,
   descriptorText: candidate, decodedText, ...extra });
 
 test('corpus modern text summary separates hypotheses, missing heuristic and real comparisons', () => {
   const report = summarizeStories({ stories: [
     story({ status: 'candidate', text: 'A' }, 'A', { runCount: 2, characterCount: 2,
-      runs: [{ flags1: 0, flags2: 4 }, { flags1: 0x3fff, flags2: 0x14 }], usage: [{ describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4, remainingHexPrefix: '00000000' }),
+      runs: [{ key: 0, declaredCharacters: 3, flags1: 0, flags2: 4 }, { key: 2, declaredCharacters: 0, flags1: 0x3fff, flags2: 0x14 }], usage: [{ key: 0, describedCharacters: 2, twoByteCharacters: 1 }], unmatchedStyleIndices: [2], remainingBytes: 4, remainingHexPrefix: '00000000' }),
     story({ status: 'candidate', text: 'B' }, 'C'),
     story({ status: 'candidate', text: 'D' }, null),
     story({ status: 'unresolved', reason: 'unknown encoding' }, 'E'),
@@ -30,7 +30,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     widthSingleByte: 3, widthTwoByte: 0, widthMixed: 1, widthEmpty: 0, widthUnknown: 0, differentMixedWidth: 0,
     tailNone: 3, tailFourZeroBytes: 1, tailOther: 0, tailUnknown: 0,
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
-    runFlags1Nonzero: 1, runFlags2OtherBits: 1, runFlagsUnknown: 0 });
+    runFlags1Nonzero: 1, runFlags2OtherBits: 1, runFlagsUnknown: 0,
+    runCountExact: 0, runCountFirstPlusOne: 4, runCountOther: 0, runCountUnknown: 0 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -87,6 +88,26 @@ test('tail patterns are counted without assigning semantics, including missing a
   assert.deepEqual([result.counts.tailNone, result.counts.tailFourZeroBytes, result.counts.tailOther, result.counts.tailUnknown], [1, 1, 2, 1]);
   assert.equal(result.exceptions[2].remainingTruncated, true);
   assert.equal(result.exceptions[2].remainingHexPrefix.length, 64);
+});
+
+test('run declaration relationships are per-key totals with strict consistency checks', () => {
+  const base = { characterCount: 4, runCount: 2,
+    runs: [{ key: 0, declaredCharacters: 3 }, { key: 2, declaredCharacters: 2 }],
+    usage: [{ key: 0, describedCharacters: 2 }, { key: 2, describedCharacters: 2 }] };
+  assert.equal(classifyRunCounts(base), 'firstPlusOne');
+  assert.equal(classifyRunCounts({ ...base, runs: [{ key: 0, declaredCharacters: 2 }, base.runs[1]] }), 'exact');
+  assert.equal(classifyRunCounts({ ...base, runs: [base.runs[0], { key: 2, declaredCharacters: 3 }] }), 'other');
+  assert.equal(classifyRunCounts({ ...base, usage: [...base.usage, base.usage[0]] }), 'unknown');
+  assert.equal(classifyRunCounts({ ...base, characterCount: 3 }), 'unknown');
+  assert.equal(classifyRunCounts({ ...base, runs: [{ key: null, declaredCharacters: 3 }, base.runs[1]] }), 'unknown');
+  assert.equal(classifyRunCounts({ ...base, usage: [{ key: 4, describedCharacters: 4 }] }), 'unknown');
+  assert.equal(classifyRunCounts({ characterCount: 0, runCount: 0, runs: [], usage: [] }), 'exact');
+  const changed = story({ status: 'candidate', text: 'x' }, 'x', { ...base,
+    runs: [{ key: 0, declaredCharacters: 3, flags1: 0, flags2: 4 }, { key: 2, declaredCharacters: 3, flags1: 0, flags2: 4 }] });
+  const result = summarizeStories({ stories: [changed, { status: 'probed' }] });
+  assert.equal(result.counts.runCountOther, 1);
+  assert.equal(result.exceptions[0].runCountRelation, 'other');
+  assert.equal(result.exceptions[0].comparison, 'equal');
 });
 
 test('run flags are overlapping per-story observations, not validated semantics', () => {
@@ -166,6 +187,9 @@ test('corpus modern text CLI locates mixed-width disagreement in the controlled 
   assert.equal(report.summary.widthSingleByte, 1);
   assert.equal(report.summary.widthMixed, 1);
   assert.equal(report.summary.differentMixedWidth, 1);
+  assert.equal(report.summary.runCountFirstPlusOne, 2);
+  assert.equal(report.summary.runCountOther, 0);
+  assert.equal(report.summary.runCountUnknown, 0);
   const note = report.files[0].exceptions.find(item => item.comparison === 'different');
   assert.equal(note.chunkOffset, 3840);
   assert.equal(note.stream, 'content/data/page1.dat');

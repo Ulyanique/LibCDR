@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compare observed per-run declarations with descriptor-key totals in the
+  research audit, retaining unusual or unclassifiable cases without inferring semantics.
 - Count observed modern-text run flag patterns and clarify that successful
   research parsing does not validate the semantics of unhandled flag bits.
 - Inventory zero final text bytes separately from terminators and add synthetic
