@@ -615,6 +615,47 @@ test('edit: replacing a stream before editing an object does not discard the rep
   assert.deepEqual(firstObject(twice).fill, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
 });
 
+test('edit: exposed ZIP entry replacements are detected and survive document writes', () => {
+  for (const payload of [Uint8Array.of(1, 2, 3, 4), new Uint8Array(0)]) {
+    const doc = open('re02_rect');
+    const archive = doc.archive;
+    const path = 'previews/thumbnail.png';
+    const entry = archive.zip.entry(path);
+    assert.ok(entry);
+    assert.equal(archive.isModified, false);
+    entry.setData(payload);
+    assert.equal(archive.isModified, true);
+    assert.deepEqual(archive.read(path), payload);
+    assert.deepEqual(archive.streamByPath(path), payload);
+    const written = doc.write();
+    const reopened = CdrDocument.open(written, { verifyZipCrc: true });
+    assert.deepEqual(reopened.archive.read(path), payload);
+    const twice = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+    assert.deepEqual(twice.archive.read(path), payload);
+    entry.setData(Uint8Array.of(9, 8));
+    const changedAgain = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+    assert.deepEqual(changedAgain.archive.read(path), Uint8Array.of(9, 8));
+  }
+});
+
+test('edit: archive overrides take precedence over exposed ZIP entry replacements', () => {
+  const doc = open('re02_rect');
+  const archive = doc.archive;
+  const path = 'previews/thumbnail.png';
+  const entry = archive.zip.entry(path);
+  entry.setData(Uint8Array.of(1));
+  archive.replaceEntry(path, Uint8Array.of(2));
+  entry.setData(Uint8Array.of(3));
+  assert.deepEqual(archive.read(path), Uint8Array.of(2));
+  let reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  assert.deepEqual(reopened.archive.read(path), Uint8Array.of(2));
+  archive.mutableStream(path)[0] = 4;
+  entry.setData(Uint8Array.of(5));
+  assert.deepEqual(archive.read(path), Uint8Array.of(4));
+  reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  assert.deepEqual(reopened.archive.read(path), Uint8Array.of(4));
+});
+
 test('edit: stream and entry replacements follow last-write order across flush and write', () => {
   const doc = open('re02_rect');
   const path = firstObject(doc).refs.loda.stream;

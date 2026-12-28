@@ -373,10 +373,13 @@ stored colour. The low-level `patchLoda*` functions operate on the supplied
 buffer directly and do not validate payload ownership or activate styles.
 
 Archive access reflects pending changes: `read()` and `streamByPath()` prefer a
-mutable stream, then an entry replacement, then the original ZIP entry.
-`mutableStream()` copies the latest version, including a pending
-`replaceEntry()`; a later `replaceEntry()` supersedes the mutable stream.
-`flush()` and `write()` retain that order. These byte arrays can be mutable;
+mutable stream, then an entry replacement, then the ZIP entry (including an
+exposed `ZipEntry.setData()` replacement). `mutableStream()` copies the latest
+version, including a pending `replaceEntry()`; a later `replaceEntry()`
+supersedes the mutable stream. `ZipEntry.setData()` is detected by `write()`,
+but does not supersede an existing archive-level replacement or mutable stream,
+even when called later. `flush()` and `write()` retain that precedence. These
+byte arrays can be mutable;
 use `mutableStream()` or `replaceEntry()` to register changes for write-back.
 This ordering does not validate a manually replaced stream or guarantee that
 its existing object offsets still point to the intended data. Translation prepares and validates the target and its descendants before

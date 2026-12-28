@@ -473,9 +473,10 @@ export class CdrArchive {
     return out;
   }
 
-  /** True when the archive (or a stream) has pending edits. */
+  /** True when the archive, a stream, or an exposed ZIP entry has pending edits. */
   get isModified() {
-    return this._entryOverrides.size > 0 || this._streamOverrides.size > 0;
+    return this._entryOverrides.size > 0 || this._streamOverrides.size > 0 ||
+      Boolean(this.zip?.entries.some(entry => entry.isModified));
   }
 
   /**

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Detect changes made through exposed `ZipEntry.setData()` when deciding whether
+  a document needs writing, so ZIP-level replacements are not silently lost.
 - Refuse edits using foreign document objects, substituted parse-time payload
   references, or changed group membership during recursive translation.
 - Target the exact inline appearance property instead of the first matching
