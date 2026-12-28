@@ -321,6 +321,9 @@ unparsed produce a warning (or throw in strict RIFF parsing); these bytes may
 be opaque data or padding, not necessarily corruption or text. Bytes after the
 declared root and its possible alignment byte likewise produce a warning (or
 throw in strict mode); they remain in `RiffFile.bytes` but are not root children.
+Missing alignment after a complete odd-sized chunk at its containing boundary
+also produces a warning, or throws in strict RIFF parsing. This boundary check
+does not prove alignment is correct between chunks; pad bytes need not be zero.
 A successfully extracted string is still heuristic and may be wrong.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and

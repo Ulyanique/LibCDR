@@ -531,6 +531,15 @@ test('ui: data after RIFF root warns even without decoded objects', async () => 
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений/);
 });
 
+test('ui: missing RIFF alignment warns without guessing its content', async () => {
+  const bytes = serializeRiff(listNode('RIFF', [leafNode('txsm', Uint8Array.of(1))], 'CDRB'));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(4, view.getUint32(4, true) - 1, true);
+  drop(window, new File([bytes], 'missing-pad.cdr', { type: 'application/octet-stream' }));
+  await until(() => /учёт текстовых записей может быть неполным/i.test(byId(document, 'notice').textContent ?? ''), 'missing padding warning');
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений/);
+});
+
 test('ui: text sources outside objects are visible even when no objects were decoded', async () => {
   const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
     leafNode('txsm', Uint8Array.of(2))], 'CDRB'));

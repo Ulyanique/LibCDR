@@ -254,6 +254,7 @@ export class RiffFile {
     if (root.id !== 'RIFF') throw new BinaryError(`expected RIFF root, got '${root.id}'`);
     // A RIFF chunk may have one alignment byte outside its declared size.
     // Everything beyond that is outside the parsed root, not another child.
+    checkChunkPadding(root, bytes.length, warnings, strict);
     const rootEnd = 8 + root.size + (root.size % 2);
     if (rootEnd < bytes.length) {
       const message = `unparsed bytes after RIFF root at ${rootEnd} (${bytes.length - rootEnd} bytes)`;
@@ -357,6 +358,21 @@ export class RiffFile {
 }
 
 /**
+ * A complete odd-sized chunk needs an alignment byte outside its payload.
+ * Truncated payloads are already reported separately by parseChunk.
+ * @param {RiffChunk} chunk
+ * @param {number} hardEnd
+ * @param {string[]} warnings
+ * @param {boolean} strict
+ */
+function checkChunkPadding(chunk, hardEnd, warnings, strict) {
+  if (chunk.size % 2 === 0 || chunk.offset + 8 + chunk.size !== hardEnd) return;
+  const message = `missing alignment byte after '${chunk.id}' at ${chunk.offset} (end ${hardEnd})`;
+  if (strict) throw new BinaryError(message);
+  warnings.push(message);
+}
+
+/**
  * Parse a headerless RIFF body: a flat sequence of top-level chunks.
  *
  * X7 bodies have no `RIFF` wrapper — the stored stream is
@@ -384,6 +400,7 @@ function parseBody(bytes, sizes, warnings, strict) {
     }
     const child = parseChunk(bytes, cursor, bytes.length, warnings, strict, false, sizes);
     children.push(child);
+    checkChunkPadding(child, bytes.length, warnings, strict);
     let next = cursor + 8 + child.size;
     if (child.size % 2 === 1) next += 1;
     if (next <= cursor) break;
@@ -470,6 +487,7 @@ function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false, si
       }
       const child = parseChunk(bytes, cursor, payloadEnd, warnings, strict, false, sizes);
       children.push(child);
+      checkChunkPadding(child, payloadEnd, warnings, strict);
       let next = cursor + 8 + child.size;
       if (child.size % 2 === 1) next += 1;
       if (next <= cursor) break; // defensive: zero-progress guard

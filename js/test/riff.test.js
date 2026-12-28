@@ -116,6 +116,38 @@ test('riff: bytes after the declared root are reported but are not children', ()
   assert.match(RiffFile.parse(beyondPad).warnings.join('\n'), /after RIFF root at 14 \(1 bytes\)/);
 });
 
+test('riff: missing odd-sized chunk alignment is reported at the containing boundary', () => {
+  const base = buildRiff([['odd ', Uint8Array.of(0x42)]]);
+  base[base.length - 1] = 0xa5;
+  assert.deepEqual(RiffFile.parse(base, { strict: true }).warnings, [], 'a present padding byte need not be zero');
+
+  // The root has its own pad, but the inner odd-sized leaf has no pad inside it.
+  const missingChildPad = base.slice();
+  new DataView(missingChildPad.buffer).setUint32(4, base.length - 9, true);
+  const riff = RiffFile.parse(missingChildPad);
+  assert.deepEqual([...riff.payload(riff.root.children[0])], [0x42]);
+  assert.deepEqual(riff.warnings, ["missing alignment byte after 'odd ' at 12 (end 21)"]);
+  assert.throws(() => RiffFile.parse(missingChildPad, { strict: true }), /missing alignment byte after 'odd '/);
+
+  const inner = buildRiff([['odd ', Uint8Array.of(0x42)]]).subarray(12, 21);
+  const listPayload = new Uint8Array(4 + inner.length);
+  listPayload.set(Uint8Array.from('page', c => c.charCodeAt(0)));
+  listPayload.set(inner, 4);
+  const nested = RiffFile.parse(buildRiff([['LIST', listPayload]]));
+  assert.deepEqual(nested.warnings, ["missing alignment byte after 'odd ' at 24 (end 33)"]);
+
+  const missingRootPad = missingChildPad.subarray(0, missingChildPad.length - 1);
+  const rootWarnings = RiffFile.parse(missingRootPad).warnings;
+  assert.ok(rootWarnings.some(w => /missing alignment byte after 'RIFF' at 0/.test(w)));
+  assert.ok(rootWarnings.some(w => /missing alignment byte after 'odd '/.test(w)));
+
+  // A headerless indexed body has no outer RIFF pad to hide a missing leaf pad.
+  const body = Uint8Array.from([0x64, 0x61, 0x74, 0x61, 0, 0, 0, 0, 0x42]);
+  const indexed = RiffFile.parseIndexed(body, [1], { rootForm: 'data' });
+  assert.deepEqual(indexed.warnings, ["missing alignment byte after 'data' at 0 (end 9)"]);
+  assert.throws(() => RiffFile.parseIndexed(body, [1], { rootForm: 'data', strict: true }), /missing alignment byte/);
+});
+
 test('riff: short root and nested container tails are visible without interpreting them', () => {
   const base = buildRiff([['odd ', Uint8Array.of(1)]]);
   assert.deepEqual(RiffFile.parse(base, { strict: true }).warnings, [], 'normal odd-leaf padding is consumed');

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Report missing odd-sized RIFF chunk alignment at known boundaries; strict
+  parsing rejects it. This does not validate alignment between chunks.
 - Report bytes after the declared RIFF root and its possible alignment byte;
   strict parsing rejects them, while tolerant parsing retains the original bytes.
 - Report short unparsed RIFF container and indexed-body tails; strict RIFF

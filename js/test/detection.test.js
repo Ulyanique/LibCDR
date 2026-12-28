@@ -386,6 +386,18 @@ test('detection: bytes after the RIFF root qualify a zero text-source count', ()
   assert.deepEqual(doc.rootRiff.bytes.subarray(root.length), external);
 });
 
+test('detection: missing RIFF alignment remains visible alongside text-source counts', () => {
+  const bytes = serializeRiff(listNode('RIFF', [leafNode('txsm', Uint8Array.of(1))], 'CDRB'));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(4, view.getUint32(4, true) - 1, true);
+  const doc = CdrDocument.open(bytes);
+  const sources = doc.diagnostics().unassignedTextSources;
+  assert.equal(sources.available, true);
+  assert.equal(sources.outside, 1);
+  assert.ok(sources.riffWarnings > 0);
+  assert.ok(doc.rootRiff.warnings.some(w => /missing alignment byte after 'txsm'/.test(w)));
+});
+
 test('detection: out-of-range modern text stream indirection remains visible', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();
