@@ -33,7 +33,8 @@ test('corpus modern text summary separates hypotheses, missing heuristic and rea
     textOverHeuristicWindow: 0, textByteLengthUnknown: 0, textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 1, runFlags2OtherBits: 1, runFlagsUnknown: 0,
     runCountExact: 0, runCountFirstPlusOne: 4, runCountOther: 0, runCountUnknown: 0,
-    keyOrderAscending: 4, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 });
+    keyOrderAscending: 4, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0,
+    candidateLeadingBreak: 0, candidateTrailingBreak: 0, candidateCRLF: 0, candidateEmpty: 0, candidateTextUnknown: 1 });
   assert.equal(report.exceptions.length, 6);
   assert.equal(report.exceptions[0].comparison, 'equal');
   assert.equal(report.exceptions[0].remainingBytes, 4);
@@ -110,6 +111,20 @@ test('run declaration relationships are per-key totals with strict consistency c
   assert.equal(result.counts.runCountOther, 1);
   assert.equal(result.exceptions[0].runCountRelation, 'other');
   assert.equal(result.exceptions[0].comparison, 'equal');
+});
+
+test('candidate line break counts overlap and retain equal-text cases without normalization', () => {
+  const s = text => story({ status: 'candidate', text }, text);
+  const result = summarizeStories({ stories: [s('\rA'), s('A\n'), s('\r\n'), s(''),
+    story({ status: 'unresolved', reason: 'unknown encoding' }, 'x'), { status: 'probed' }] });
+  assert.equal(result.counts.candidateLeadingBreak, 2);
+  assert.equal(result.counts.candidateTrailingBreak, 2);
+  assert.equal(result.counts.candidateCRLF, 1);
+  assert.equal(result.counts.candidateEmpty, 1);
+  assert.equal(result.counts.candidateTextUnknown, 1);
+  assert.equal(result.exceptions.filter(e => e.candidateLeadingBreak).length, 2);
+  assert.ok(result.exceptions.filter(e => e.candidateLeadingBreak).every(e => e.comparison === 'equal'));
+  assert.equal(result.exceptions.filter(e => e.candidateEmpty).length, 1);
 });
 
 test('descriptor order classes reject inconsistent metadata and retain unusual orders', () => {

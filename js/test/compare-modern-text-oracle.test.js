@@ -25,6 +25,19 @@ test('compares independent multisets including duplicate texts and normalizes li
   assert.deepEqual(result.candidate.differences, [{ text: 'A\nB', inventory: 2, svg: 1 }]);
 });
 
+test('normalization retains leading breaks but can hide CRLF versus LF differences', () => {
+  const leading = { stories: [inspected('\rЯНВАРЬ ', '\rЯНВАРЬ ')] };
+  const preserved = compareModernText(leading, doc('<text><tspan>\n\n</tspan><tspan>\nЯНВАРЬ </tspan></text>'));
+  assert.equal(preserved.candidate.matched, 1);
+  const missing = compareModernText(leading, doc('<text><tspan>\nЯНВАРЬ </tspan></text>'));
+  assert.equal(missing.candidate.matched, 0);
+  assert.equal(missing.candidate.inventoryOnly, 1);
+  assert.equal(missing.candidate.svgOnly, 1);
+  const crlf = compareModernText({ stories: [inspected('A\r\nB', 'A\r\nB')] },
+    doc('<text><tspan>\nA\nB</tspan></text>'));
+  assert.equal(crlf.candidate.matched, 1, 'the comparator intentionally normalizes CRLF and LF');
+});
+
 test('speculative probe stories are excluded from oracle comparisons', () => {
   const story = { ...inspected('ok', 'ok'), status: 'probed', speculativeFields: [{ byteLength: 1 }] };
   const result = compareModernText({ stories: [story] }, doc('<text><tspan>ok</tspan></text>'));

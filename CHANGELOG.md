@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inventory candidate text line-break boundaries and clarify that oracle text
+  comparison normalizes CR, LF and CRLF and cannot detect their differences.
 - Add a hash-pinned, research-only req06 size probe to reproduce controlled
   oracle rounding experiments; generated documents are not Corel-validated edits.
 - Add a separate half-point oracle hypothesis to research comparisons while

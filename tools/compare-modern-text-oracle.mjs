@@ -61,7 +61,7 @@ export function compareModernText(inventory, svgDocument) {
     limitations: [
       'Document-wide stories are compared with supplied SVG pages; scope, completeness and object identity are not established',
       'Candidate and heuristic are independent multiset comparisons; duplicate texts cannot be attributed to individual stories',
-      'Only simple RVNG text/tspan structure is inspected; line endings are normalized, other whitespace is preserved',
+      'Only simple RVNG text/tspan structure is inspected; CRLF, CR and LF are normalized, so their differences are not detected; other whitespace is preserved',
       'A match with libcdr is not proof of Corel output, correct typography or layout' ] };
 }
 

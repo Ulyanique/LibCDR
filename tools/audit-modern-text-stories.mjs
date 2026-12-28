@@ -78,7 +78,8 @@ export function summarizeStories(inventory) {
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
     runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0,
-    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 };
+    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0,
+    candidateLeadingBreak: 0, candidateTrailingBreak: 0, candidateCRLF: 0, candidateEmpty: 0, candidateTextUnknown: 0 };
   /** @type {Array<Record<string, any>>} */
   const exceptions = [];
   for (const story of inventory.stories) {
@@ -129,8 +130,20 @@ export function summarizeStories(inventory) {
     else if (overHeuristicWindow) counts.textOverHeuristicWindow++;
     if (story.textEndsWithZero === true) counts.textEndsWithZero++;
     const candidate = story.descriptorText;
+    const validCandidate = candidate?.status === 'candidate' && typeof candidate.text === 'string';
+    const leadingBreak = validCandidate && /^[\r\n]/.test(candidate.text);
+    const trailingBreak = validCandidate && /[\r\n]$/.test(candidate.text);
+    const hasCRLF = validCandidate && candidate.text.includes('\r\n');
+    const emptyCandidate = validCandidate && !candidate.text.length;
+    if (!validCandidate) counts.candidateTextUnknown++;
+    else {
+      if (emptyCandidate) counts.candidateEmpty++;
+      if (leadingBreak) counts.candidateLeadingBreak++;
+      if (trailingBreak) counts.candidateTrailingBreak++;
+      if (hasCRLF) counts.candidateCRLF++;
+    }
     let comparison;
-    if (candidate?.status !== 'candidate' || typeof candidate.text !== 'string') {
+    if (!validCandidate) {
       counts.candidateUnresolved++; comparison = 'candidate-unresolved';
     } else {
       counts.candidates++;
@@ -142,8 +155,9 @@ export function summarizeStories(inventory) {
         if (story.textEndsWithZero === true) counts.textEndsWithZeroDifferent++;
       }
     }
-    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || runCountRelation === 'other' || runCountRelation === 'unknown' || keyOrder === 'repeated' || keyOrder === 'nonmonotonic' || keyOrder === 'unknown' || story.textEndsWithZero === true) {
+    if (comparison !== 'equal' || story.unmatchedStyleIndices?.length || story.remainingBytes > 0 || overHeuristicWindow || !validTextBytes || !validRuns || runCountRelation === 'other' || runCountRelation === 'unknown' || keyOrder === 'repeated' || keyOrder === 'nonmonotonic' || keyOrder === 'unknown' || story.textEndsWithZero === true || leadingBreak || trailingBreak || hasCRLF || emptyCandidate) {
       exceptions.push({ ...source, status: 'inspected-note', comparison, widthKind,
+        candidateLeadingBreak: leadingBreak, candidateTrailingBreak: trailingBreak, candidateCRLF: hasCRLF, candidateEmpty: emptyCandidate,
         runFlagsAvailable: validRuns, runCountRelation, keyOrder,
         keyTransitions: story.keyTransitions ?? null, keyDecreases: story.keyDecreases ?? null, keyReentries: story.keyReentries ?? null,
         textBytes: validTextBytes ? story.textBytes : null, overHeuristicWindow,
@@ -186,7 +200,8 @@ function main() {
     textEndsWithZero: 0, textEndsWithZeroDifferent: 0,
     runFlags1Nonzero: 0, runFlags2OtherBits: 0, runFlagsUnknown: 0,
     runCountExact: 0, runCountFirstPlusOne: 0, runCountOther: 0, runCountUnknown: 0,
-    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0 };
+    keyOrderAscending: 0, keyOrderNonmonotonic: 0, keyOrderRepeated: 0, keyOrderEmpty: 0, keyOrderUnknown: 0,
+    candidateLeadingBreak: 0, candidateTrailingBreak: 0, candidateCRLF: 0, candidateEmpty: 0, candidateTextUnknown: 0 };
   const results = [];
   for (const path of files) {
     const file = relative(root, path) || basename(path);
@@ -232,6 +247,7 @@ function main() {
     'Run flag counts are per story and overlapping; bits other than flags2 bit 2 are not individually interpreted or proven safe',
     'Run count relationships are observational per-key totals, not proof of declaration semantics, contiguous runs or visual styles',
     'Descriptor-key order describes numeric transitions, not Unicode offsets, style inheritance or visual layout',
+    'Candidate line-break counts are overlapping raw-string observations, not proof of visual line layout or correctness',
     'Matching strings do not prove Corel output, object ownership, typography or layout',
     'Input and output limits plus timeouts are not a security sandbox' ] }, null, 2));
   if (summary.errors || summary.timeouts) process.exitCode = 1;
