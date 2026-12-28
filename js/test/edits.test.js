@@ -422,6 +422,67 @@ test('edit: absent provenance, RIFF warnings and pending root edits refuse unver
   }
 });
 
+test('edit: pending stream-id mapping changes refuse every object editor without additional changes', () => {
+  /** @type {[string, (doc: CdrDocument, object: any) => any][]} */
+  const operations = [
+    ['re02_rect', (doc, object) => doc.translateObjectMm(object, 1, 0)],
+    ['re02_rect', (doc, object) => doc.rotateObjectDeg(object, 10)],
+    ['re02_rect', (doc, object) => doc.scaleObject(object, 2, 2)],
+    ['re03_rect_fill_c100', (doc, object) => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 })],
+    ['re02_rect', (doc, object) => doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 })],
+    ['re02_rect', (doc, object) => doc.setObjectOutlineWidth(object, 1.13)],
+  ];
+  for (const mode of ['replace', 'mutable', 'zip']) for (const [fixture, operation] of operations) {
+    const doc = open(fixture);
+    const object = firstObject(doc);
+    const stream = object.refs.loda.stream;
+    const mapping = 'content/dataFileList.dat';
+    const changed = [...doc.archive.dataFileList];
+    [changed[0], changed[2]] = [changed[2], changed[0]];
+    const replacement = new TextEncoder().encode(changed.join('\n'));
+    if (mode === 'replace') doc.archive.replaceEntry(mapping, replacement);
+    if (mode === 'mutable') {
+      // A registered mutable mapping is conservatively rejected even when its
+      // bytes happen to be identical; callers can write and reopen first.
+      doc.archive.mutableStream(mapping);
+    }
+    if (mode === 'zip') doc.archive.zip.entry(mapping).setData(replacement);
+    const before = Uint8Array.from(doc.archive.streamByPath(stream));
+    const beforeMapping = Uint8Array.from(doc.archive.read(mapping));
+    const model = JSON.stringify(object.toJSON());
+    assert.equal(doc.archive.isModified, true);
+    assert.throws(() => operation(doc, object), /cannot verify payload ownership.*stream mapping/, mode);
+    assert.deepEqual(doc.archive.streamByPath(stream), before);
+    assert.deepEqual(doc.archive.read(mapping), beforeMapping);
+    assert.equal(JSON.stringify(object.toJSON()), model);
+    assert.equal(doc.archive.isModified, true);
+  }
+});
+
+test('edit: writing and reopening an unchanged mapping restores object editing', () => {
+  const doc = open('re03_rect_fill_c100');
+  const path = 'content/dataFileList.dat';
+  doc.archive.replaceEntry(path, Uint8Array.from(doc.archive.read(path)));
+  const object = firstObject(doc);
+  assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /stream mapping/);
+  const reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  reopened.setObjectFill(firstObject(reopened), { c: 0, m: 255, y: 0, k: 0 });
+  const saved = CdrDocument.open(reopened.write(), { verifyZipCrc: true });
+  assert.deepEqual(firstObject(saved).fill, { space: 'cmyk', c: 0, m: 255, y: 0, k: 0 });
+});
+
+test('edit: pending stream mapping also prevents partial recursive group translation', () => {
+  const doc = open('re13_group');
+  const group = firstObject(doc);
+  const path = group.refs.trfd.stream;
+  const before = Uint8Array.from(doc.archive.streamByPath(path));
+  const models = [group, ...group.children].map(object => JSON.stringify(object.toJSON()));
+  doc.archive.replaceEntry('content/dataFileList.dat', 'page1.dat\nmasterPage.dat\ndata1.dat\n');
+  assert.throws(() => doc.translateObjectMm(group, 1, 0), /cannot verify payload ownership.*stream mapping/);
+  assert.deepEqual(doc.archive.streamByPath(path), before);
+  assert.deepEqual([group, ...group.children].map(object => JSON.stringify(object.toJSON())), models);
+});
+
 test('edit: invalid appearance payload references do not read or change unrelated bytes', () => {
   for (const invalid of [{ offset: -1 }, { offset: Number.MAX_SAFE_INTEGER }, { size: -1 }]) {
     const doc = open('re03_rect_fill_c100');

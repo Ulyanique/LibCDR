@@ -395,8 +395,11 @@ objects from another instance. It does not prove that a caller has not directly
 mutated stream bytes or other mutable model fields. The library also verifies
 that each target matches its original RIFF descriptor and checks for overlaps
 with other visible 16-byte descriptor candidates. It refuses edits on a match,
-on RIFF warnings, or if the root stream has pending edits. This conservative
-check can reject non-descriptors and cannot detect references hidden in opaque
+on RIFF warnings, or if the root stream or `content/dataFileList.dat` stream-ID
+mapping has pending edits, even if those bytes are unchanged. Write and reopen
+before using object edits after modifying either index. Direct archive writes
+remain low-level and do not validate a manually replaced mapping or repair
+references. This conservative check can reject non-descriptors and cannot detect references hidden in opaque
 or unparsed data, untracked direct byte mutations, or other container streams;
 it is not proof of exclusive ownership. Reopen after a root edit before editing
 objects. Rotation and scale do not transform descendants, and if a

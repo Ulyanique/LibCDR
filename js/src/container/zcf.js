@@ -443,10 +443,10 @@ export class CdrArchive {
     }
   }
 
-  /** Whether the RIFF index used by the object model has pending byte edits. @internal */
-  _hasPendingRootEdit() {
-    const path = this.rootPath;
-    return Boolean(path && (this._entryOverrides.has(path) || this._streamOverrides.has(path) || this.zip?.entry(path)?.isModified));
+  /** Whether the RIFF index or stream-id mapping has pending byte edits. @internal */
+  _hasPendingReferenceIndexEdit() {
+    const paths = [this.rootPath, DATA_FILE_LIST];
+    return paths.some(path => Boolean(path && (this._entryOverrides.has(path) || this._streamOverrides.has(path) || this.zip?.entry(path)?.isModified)));
   }
 
   /** Convert a stream id into an archive path, or `null`. */

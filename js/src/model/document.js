@@ -1251,8 +1251,8 @@ export class CdrDocument {
    */
   _assertExclusivePayloads(refs) {
     if (!refs.length) return;
-    if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingRootEdit()) {
-      throw new EditError('cannot verify payload ownership: RIFF index is unavailable, has warnings, or has pending edits');
+    if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingReferenceIndexEdit()) {
+      throw new EditError('cannot verify payload ownership: RIFF index or stream mapping is unavailable, has warnings, or has pending edits');
     }
     const targetStreams = new Set(refs.map(ref => ref.stream));
     /** @type {Map<string, {start: number, end: number, chunkOffset: number, name: string}[]>} */
