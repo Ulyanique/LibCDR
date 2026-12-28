@@ -318,8 +318,10 @@ not prove completeness. Unassigned records can be metadata and may overlap
 covers only records visible in the parsed root RIFF, not all possible container
 streams or structures. RIFF containers or indexed bodies with 1–7 bytes left
 unparsed produce a warning (or throw in strict RIFF parsing); these bytes may
-be opaque data or padding, not necessarily corruption or text. A successfully
-extracted string is still heuristic and may be wrong.
+be opaque data or padding, not necessarily corruption or text. Bytes after the
+declared root and its possible alignment byte likewise produce a warning (or
+throw in strict mode); they remain in `RiffFile.bytes` but are not root children.
+A successfully extracted string is still heuristic and may be wrong.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain

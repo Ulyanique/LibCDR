@@ -252,6 +252,14 @@ export class RiffFile {
     const strict = options.strict ?? false;
     const root = parseChunk(bytes, 0, bytes.length, warnings, strict, true);
     if (root.id !== 'RIFF') throw new BinaryError(`expected RIFF root, got '${root.id}'`);
+    // A RIFF chunk may have one alignment byte outside its declared size.
+    // Everything beyond that is outside the parsed root, not another child.
+    const rootEnd = 8 + root.size + (root.size % 2);
+    if (rootEnd < bytes.length) {
+      const message = `unparsed bytes after RIFF root at ${rootEnd} (${bytes.length - rootEnd} bytes)`;
+      if (strict) throw new BinaryError(message);
+      warnings.push(message);
+    }
     return new RiffFile(bytes, root, { source: options.source, warnings });
   }
 

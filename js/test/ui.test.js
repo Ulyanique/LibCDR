@@ -520,6 +520,17 @@ test('ui: short RIFF tail warns even when no text sources are visible', async ()
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений/);
 });
 
+test('ui: data after RIFF root warns even without decoded objects', async () => {
+  const root = serializeRiff(listNode('RIFF', [], 'CDRB'));
+  const external = serializeRiff(listNode('RIFF', [leafNode('txsm', Uint8Array.of(1))], 'CDRB')).subarray(12);
+  const bytes = new Uint8Array(root.length + external.length);
+  bytes.set(root);
+  bytes.set(external, root.length);
+  drop(window, new File([bytes], 'outside-root.cdr', { type: 'application/octet-stream' }));
+  await until(() => /учёт текстовых записей может быть неполным/i.test(byId(document, 'notice').textContent ?? ''), 'trailing data warning');
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений/);
+});
+
 test('ui: text sources outside objects are visible even when no objects were decoded', async () => {
   const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
     leafNode('txsm', Uint8Array.of(2))], 'CDRB'));

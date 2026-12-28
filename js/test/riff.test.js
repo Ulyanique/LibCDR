@@ -90,6 +90,32 @@ test('riff: truncated containers are rejected in strict mode, kept in tolerant m
   assert.ok(tolerant.warnings.length > 0);
 });
 
+test('riff: bytes after the declared root are reported but are not children', () => {
+  const base = buildRiff([['odd ', Uint8Array.of(1)]]);
+  const extra = buildRiff([['txsm', Uint8Array.of(42)]]).subarray(12);
+  const bytes = new Uint8Array(base.length + extra.length);
+  bytes.set(base);
+  bytes.set(extra, base.length);
+  const riff = RiffFile.parse(bytes);
+  assert.equal(riff.root.children.length, 1);
+  assert.deepEqual(riff.bytes.subarray(base.length), extra);
+  assert.deepEqual(riff.warnings, [`unparsed bytes after RIFF root at ${base.length} (${extra.length} bytes)`]);
+  assert.throws(() => RiffFile.parse(bytes, { strict: true }), /unparsed bytes after RIFF root/);
+
+  // The single byte following an odd-sized root is alignment, not a new chunk.
+  const oddRoot = new Uint8Array(14);
+  oddRoot.set(Uint8Array.from('RIFF', c => c.charCodeAt(0)));
+  new DataView(oddRoot.buffer).setUint32(4, 5, true);
+  oddRoot.set(Uint8Array.from('CDRT', c => c.charCodeAt(0)), 8);
+  oddRoot[12] = 0xaa;
+  oddRoot[13] = 0xbb;
+  const odd = RiffFile.parse(oddRoot);
+  assert.equal(odd.warnings.length, 1);
+  assert.match(odd.warnings[0], /short unparsed tail/);
+  const beyondPad = new Uint8Array([...oddRoot, 0x33]);
+  assert.match(RiffFile.parse(beyondPad).warnings.join('\n'), /after RIFF root at 14 \(1 bytes\)/);
+});
+
 test('riff: short root and nested container tails are visible without interpreting them', () => {
   const base = buildRiff([['odd ', Uint8Array.of(1)]]);
   assert.deepEqual(RiffFile.parse(base, { strict: true }).warnings, [], 'normal odd-leaf padding is consumed');

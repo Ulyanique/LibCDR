@@ -373,6 +373,19 @@ test('detection: a short unparsed RIFF tail qualifies even an empty text invento
   assert.ok(doc.rootRiff.warnings.some(w => /short unparsed tail/.test(w)));
 });
 
+test('detection: bytes after the RIFF root qualify a zero text-source count', () => {
+  const root = serializeRiff(listNode('RIFF', [], 'CDRB'));
+  const external = serializeRiff(listNode('RIFF', [leafNode('txsm', Uint8Array.of(1))], 'CDRB')).subarray(12);
+  const bytes = new Uint8Array(root.length + external.length);
+  bytes.set(root);
+  bytes.set(external, root.length);
+  const doc = CdrDocument.open(bytes);
+  assert.equal(doc.diagnostics().unassignedTextSources.outside, 0, 'outside the RIFF root is not a parsed RIFF leaf');
+  assert.ok(doc.diagnostics().unassignedTextSources.riffWarnings > 0);
+  assert.ok(doc.rootRiff.warnings.some(w => /unparsed bytes after RIFF root/.test(w)));
+  assert.deepEqual(doc.rootRiff.bytes.subarray(root.length), external);
+});
+
 test('detection: out-of-range modern text stream indirection remains visible', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();
