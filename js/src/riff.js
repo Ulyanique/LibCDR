@@ -381,8 +381,10 @@ function parseBody(bytes, sizes, warnings, strict) {
     if (next <= cursor) break;
     cursor = next;
   }
-  if (cursor < bytes.length && bytes.length - cursor >= 8 && strict) {
-    throw new BinaryError(`unparsed bytes at ${cursor} (${bytes.length - cursor} bytes)`);
+  if (cursor < bytes.length && bytes.length - cursor < 8) {
+    const message = `short unparsed tail at ${cursor} in headerless body (${bytes.length - cursor} bytes)`;
+    if (strict) throw new BinaryError(message);
+    warnings.push(message);
   }
   return new RiffChunk({
     id: 'RIFF',
@@ -464,6 +466,14 @@ function parseChunk(bytes, offset, hardEnd, warnings, strict, isRoot = false, si
       if (child.size % 2 === 1) next += 1;
       if (next <= cursor) break; // defensive: zero-progress guard
       cursor = next;
+    }
+    // Fewer than eight bytes cannot hold another chunk header. Preserve the
+    // bytes in the source and report them rather than treating the walk as
+    // complete; they may be padding, opaque data or a partial header.
+    if (cursor < payloadEnd && payloadEnd - cursor < 8) {
+      const message = `short unparsed tail at ${cursor} inside '${id} ${formType.trim()}' (${payloadEnd - cursor} bytes)`;
+      if (strict) throw new BinaryError(message);
+      warnings.push(message);
     }
     const available = Math.max(0, payloadEnd - (offset + 8) - 4);
     /** @type {RiffChunk} */

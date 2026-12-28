@@ -509,6 +509,17 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений 1/);
 });
 
+test('ui: short RIFF tail warns even when no text sources are visible', async () => {
+  const root = serializeRiff(listNode('RIFF', [], 'CDRB'));
+  const bytes = new Uint8Array(root.length + 3);
+  bytes.set(root);
+  bytes.set([0x74, 0x78, 0x73], root.length);
+  new DataView(bytes.buffer).setUint32(4, bytes.length - 8, true);
+  drop(window, new File([bytes], 'short-tail.cdr', { type: 'application/octet-stream' }));
+  await until(() => /учёт текстовых записей может быть неполным/i.test(byId(document, 'notice').textContent ?? ''), 'incomplete text inventory warning');
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: дерево RIFF\s*предупреждений/);
+});
+
 test('ui: text sources outside objects are visible even when no objects were decoded', async () => {
   const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', Uint8Array.of(1))], 'page'),
     leafNode('txsm', Uint8Array.of(2))], 'CDRB'));

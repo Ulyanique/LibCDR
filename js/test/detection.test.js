@@ -358,6 +358,21 @@ test('detection: RIFF warnings qualify the unassigned-text inventory without dis
   assert.equal(result.examples.length, 1);
 });
 
+test('detection: a short unparsed RIFF tail qualifies even an empty text inventory', () => {
+  const base = serializeRiff(listNode('RIFF', [], 'CDRB'));
+  const bytes = new Uint8Array(base.length + 3);
+  bytes.set(base);
+  bytes.set([0x74, 0x78, 0x73], base.length); // May be data or a partial header; do not infer a txsm.
+  new DataView(bytes.buffer).setUint32(4, bytes.length - 8, true);
+  const doc = CdrDocument.open(bytes);
+  const result = doc.diagnostics().unassignedTextSources;
+  assert.equal(result.available, true);
+  assert.equal(result.outside, 0);
+  assert.equal(result.riffWarnings, doc.rootRiff.warnings.length);
+  assert.ok(result.riffWarnings >= 1);
+  assert.ok(doc.rootRiff.warnings.some(w => /short unparsed tail/.test(w)));
+});
+
 test('detection: out-of-range modern text stream indirection remains visible', () => {
   const archive = CdrArchive.open(new Uint8Array(readFileSync(path.join(samples, 're02_rect.cdr'))));
   const riff = archive.riff();

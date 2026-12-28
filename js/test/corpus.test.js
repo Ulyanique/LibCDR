@@ -108,7 +108,7 @@ test('corpus: parsed RIFF warnings are limited to the known X7 opaque blocks', (
       unexpected.push(`${name}: ${warning}`);
     }
   }
-  assert.deepEqual(unexpected, []);
+  assert.deepEqual(unexpected, ["Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr: short unparsed tail at 23700 inside 'LIST stlt' (4 bytes)"]);
 });
 
 test('corpus: version table covers every sample generation', () => {

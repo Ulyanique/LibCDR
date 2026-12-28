@@ -90,6 +90,45 @@ test('riff: truncated containers are rejected in strict mode, kept in tolerant m
   assert.ok(tolerant.warnings.length > 0);
 });
 
+test('riff: short root and nested container tails are visible without interpreting them', () => {
+  const base = buildRiff([['odd ', Uint8Array.of(1)]]);
+  assert.deepEqual(RiffFile.parse(base, { strict: true }).warnings, [], 'normal odd-leaf padding is consumed');
+  for (let n = 1; n <= 7; n++) {
+    const root = new Uint8Array(base.length + n);
+    root.set(base);
+    root.fill(0xa5, base.length);
+    new DataView(root.buffer).setUint32(4, root.length - 8, true);
+    const parsed = RiffFile.parse(root);
+    assert.equal(parsed.root.children.length, 1);
+    assert.match(parsed.warnings.join('\n'), new RegExp(`short unparsed tail at ${base.length} inside 'RIFF CDRT' \\(${n} bytes\\)`));
+    assert.deepEqual(parsed.bytes.subarray(base.length), root.subarray(base.length));
+    assert.throws(() => RiffFile.parse(root, { strict: true }), /short unparsed tail/);
+
+    const listPayload = new Uint8Array(4 + n);
+    listPayload.set(Uint8Array.from('page', c => c.charCodeAt(0)));
+    listPayload.fill(0xa5, 4);
+    const nested = buildRiff([['LIST', listPayload]]);
+    const nestedRiff = RiffFile.parse(nested);
+    assert.equal(nestedRiff.warnings.length, 1);
+    assert.match(nestedRiff.warnings[0], new RegExp(`short unparsed tail at 24 inside 'LIST page' \\(${n} bytes\\)`));
+    assert.throws(() => RiffFile.parse(nested, { strict: true }), /short unparsed tail/);
+  }
+});
+
+test('riff: indexed headerless body reports short tails and keeps complete chunks', () => {
+  for (let n = 1; n <= 7; n++) {
+    const bytes = new Uint8Array(10 + n);
+    bytes.set(Uint8Array.from('data', c => c.charCodeAt(0)));
+    bytes[8] = 0x42; // size-table entry 0 is one byte, followed by its pad.
+    bytes.fill(0xa5, 10);
+    const riff = RiffFile.parseIndexed(bytes, [1], { rootForm: 'data' });
+    assert.equal(riff.root.children.length, 1);
+    assert.deepEqual([...riff.payload(riff.root.children[0])], [0x42]);
+    assert.match(riff.warnings.join('\n'), new RegExp(`short unparsed tail at 10 in headerless body \\(${n} bytes\\)`));
+    assert.throws(() => RiffFile.parseIndexed(bytes, [1], { strict: true, rootForm: 'data' }), /short unparsed tail/);
+  }
+});
+
 test('riff: LIST children are nested and `tree()` renders the hierarchy', () => {
   const inner = buildRiff([['vrsn', Uint8Array.from([0, 0, 0, 0])]]).subarray(12);
   const listPayload = new Uint8Array(4 + inner.length);
@@ -154,7 +193,7 @@ test('riff: X7 chunk sizes come from the trailing CPng size table', () => {
     last = Math.max(last, chunk.offset + 8 + chunk.size);
   }
   assert.equal(last, riff.bytes.length, 'the last chunk ends at the end of the body');
-  assert.deepEqual(riff.warnings, []);
+  assert.deepEqual(riff.warnings, ["short unparsed tail at 23700 inside 'LIST stlt' (4 bytes)"]);
 });
 
 test('riff: X7 tree exposes the document styles and the drawing page', () => {

@@ -100,7 +100,8 @@ test('container: X7 keeps its own layout, MIME and sidecars', () => {
   assert.equal(archive.coreVersion(), 1500);
   assert.equal(archive.version().product, 'X7');
   assert.equal(archive.riff().formType, 'CDRF');
-  assert.deepEqual(archive.riff().warnings, [], 'the container rebuilds cleanly');
+  assert.deepEqual(archive.riff().warnings, ["short unparsed tail at 23700 inside 'LIST stlt' (4 bytes)"],
+    'the rebuilt body retains its short, uninterpreted style-table tail');
 
   const stored = archive.read('content/riffData.cdr');
   assert.equal(
