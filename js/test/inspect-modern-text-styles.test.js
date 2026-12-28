@@ -62,6 +62,27 @@ test('descriptor key transitions distinguish ascending, reordered and re-entered
     const r = inspectModernTxsm(make(keys), 1700);
     assert.deepEqual([r.keyOrder, r.keyTransitions, r.keyDecreases, r.keyReentries], expected);
   }
+  const r = inspectModernTxsm(make([0, 0, 2, 0]), 1700);
+  assert.deepEqual(r.keySegments, [{ key: 0, startUnit: 0, unitCount: 2 },
+    { key: 2, startUnit: 2, unitCount: 1 }, { key: 0, startUnit: 3, unitCount: 1 }]);
+  assert.equal(r.segmentCount, 3);
+  assert.equal(r.keySegmentsTruncated, false);
+  const many = inspectModernTxsm(make(Array.from({ length: 80 }, (_, i) => (i % 2) * 2)), 1700);
+  assert.equal(many.segmentCount, 80);
+  assert.equal(many.keySegments.length, 32);
+  assert.deepEqual(many.keySegments[31], { key: 2, startUnit: 31, unitCount: 1 });
+  assert.equal(many.keySegmentsTruncated, true);
+});
+
+test('key segment offsets count descriptor units and can split a surrogate pair', () => {
+  const source = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  assert.ok(source.subarray(source.length - oldTail.length).equals(oldTail));
+  const payload = Buffer.concat([source.subarray(0, source.length - oldTail.length), u32(2),
+    u32(1), u32(0), u32((2 << 16) | 1), u32(0), u32(4), Buffer.from([0x3d, 0xd8, 0, 0xde]), Buffer.alloc(1)]);
+  const r = inspectModernTxsm(payload, 1700);
+  assert.equal(r.descriptorText.text, '😀');
+  assert.deepEqual(r.keySegments, [{ key: 0, startUnit: 0, unitCount: 1 }, { key: 2, startUnit: 1, unitCount: 1 }]);
 });
 
 test('descriptor text candidate handles mixed widths conservatively', () => {
@@ -212,6 +233,14 @@ test('real req06 backup exposes mixed-width decoding loss without changing the m
   assert.ok(story && story.status === 'inspected');
   assert.equal(story.runCount, 4);
   assert.equal(story.descriptorText.text, 'Arial 12\rArial 24 Bold\rArial 48 Italic\rПривет, мир!');
+  assert.equal(story.keySegmentsTruncated, false);
+  assert.deepEqual(story.keySegments.map(s => [s.key, s.startUnit, s.unitCount]),
+    [[4, 0, 9], [2, 9, 13], [4, 22, 1], [0, 23, 15], [4, 38, 1], [6, 39, 12]]);
+  assert.deepEqual(story.keySegments.map(s => story.descriptorText.text.slice(s.startUnit, s.startUnit + s.unitCount)),
+    ['Arial 12\r', 'Arial 24 Bold', '\r', 'Arial 48 Italic', '\r', 'Привет, мир!']);
+  assert.deepEqual(story.runs.map(r => [r.key, r.override?.sizeRaw]),
+    [[0, null], [2, '84667'], [4, '42333'], [6, '63500']]);
+  assert.equal(story.baseStyle.sizeRaw, '169333');
   assert.notEqual(story.decodedText, story.descriptorText.text);
   assert.ok([...doc.objects()].some(o => o.text?.content === story.decodedText));
   assert.ok(svgBefore.includes(story.decodedText));

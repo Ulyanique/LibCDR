@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Expose a bounded prefix of descriptor-key segments in the research inventory;
+  descriptor-unit offsets are not Unicode glyphs or resolved styles.
 - Inventory descriptor-key ordering and re-entry without retaining full sequences;
   report nonmonotonic and repeated keys in the research audit.
 - Compare observed per-run declarations with descriptor-key totals in the
