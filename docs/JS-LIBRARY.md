@@ -368,14 +368,15 @@ mutable stream, then an entry replacement, then the original ZIP entry.
 `flush()` and `write()` retain that order. These byte arrays can be mutable;
 use `mutableStream()` or `replaceEntry()` to register changes for write-back.
 This ordering does not validate a manually replaced stream or guarantee that
-its existing object offsets still point to the intended data. Translation
-prepares and validates the target and its descendants before committing; it
-rejects overlapping target payloads and invalid or overflowing coordinates.
-It copies each touched stream, increasing peak memory. This check cannot prove
-that unrelated objects or opaque records do not share the same bytes. Rotation
-and scaling are not transactional: failure after a patch may leave earlier
-changes in memory. After a failed rotation or scale, reopen a known-good saved
-copy rather than assuming the document is unchanged.
+its existing object offsets still point to the intended data. Translation prepares and validates the target and its descendants before
+committing; rotation and scale prepare the target matrix and optional bbox
+before committing. These operations reject overlapping target payloads and
+invalid or overflowing coordinates, and copy touched streams, increasing peak
+memory. The checks cannot prove that unrelated objects or opaque records do not
+share the same bytes. Rotation and scale do not transform descendants, and if a
+bbox exists but the outline is unavailable, they reject rather than silently
+leave it stale. `updateBbox: false` explicitly leaves the bbox unchanged and can
+therefore produce an inconsistent document; no bounds are checked for that bbox.
 
 What is **not** implemented (yet): adding/removing objects, changing text
 (`txsm` is variable-length), changing page setup, repacking streams. Those need

@@ -1347,34 +1347,21 @@ export class CdrDocument {
    *        `center` in page units (defaults to the bbox centre).
    */
   rotateObjectDeg(object, degrees, options = {}) {
-    const ref = object.refs.trfd;
-    if (!ref) throw new EditError('object has no retained trfd payload');
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const { matrix } = decodeTrfd(view);
-    if (!matrix) throw new EditError('trfd has no matrix');
-
-    const center = options.center ?? this._bboxCenterUnits(object);
-    const radians = (degrees * Math.PI) / 180;
-    const cos = Math.cos(radians);
-    const sin = Math.sin(radians);
-    // R_c · M with R_c = translate(c) · R(θ) · translate(-c).
-    const next = {
-      xx: cos * matrix.xx + -sin * matrix.yx,
-      xy: cos * matrix.xy + -sin * matrix.yy,
-      tx: center.x + cos * (matrix.tx - center.x) - sin * (matrix.ty - center.y),
-      yx: sin * matrix.xx + cos * matrix.yx,
-      yy: sin * matrix.xy + cos * matrix.yy,
-      ty: center.y + sin * (matrix.tx - center.x) + cos * (matrix.ty - center.y),
-    };
-    patchTrfdMatrix(view, next);
-    object.transform = { matrix: next, ...transformProperties(next) };
-
-    if (options.updateBbox !== false && object.refs.bbox) {
-      const aabb = object.aabbWithMatrix(next);
-      if (aabb) this._writeBbox(object, aabb);
-    }
-    return object;
+    if (!Number.isFinite(degrees)) throw new EditError('rotation must be finite');
+    return this._stageMatrixTransform(object, options, (matrix, center) => {
+      const radians = (degrees * Math.PI) / 180;
+      const cos = Math.cos(radians);
+      const sin = Math.sin(radians);
+      // R_c · M with R_c = translate(c) · R(θ) · translate(-c).
+      return {
+        xx: cos * matrix.xx + -sin * matrix.yx,
+        xy: cos * matrix.xy + -sin * matrix.yy,
+        tx: center.x + cos * (matrix.tx - center.x) - sin * (matrix.ty - center.y),
+        yx: sin * matrix.xx + cos * matrix.yx,
+        yy: sin * matrix.xy + cos * matrix.yy,
+        ty: center.y + sin * (matrix.tx - center.x) + cos * (matrix.ty - center.y),
+      };
+    });
   }
 
   /**
@@ -1386,27 +1373,89 @@ export class CdrDocument {
    * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} [options]
    */
   scaleObject(object, sx, sy, options = {}) {
-    const ref = object.refs.trfd;
-    if (!ref) throw new EditError('object has no retained trfd payload');
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const { matrix } = decodeTrfd(view);
-    if (!matrix) throw new EditError('trfd has no matrix');
-    const center = options.center ?? this._bboxCenterUnits(object);
-    const next = {
+    if (!Number.isFinite(sx) || !Number.isFinite(sy)) throw new EditError('scale factors must be finite');
+    return this._stageMatrixTransform(object, options, (matrix, center) => ({
       xx: sx * matrix.xx,
       xy: sx * matrix.xy,
       tx: center.x + sx * (matrix.tx - center.x),
       yx: sy * matrix.yx,
       yy: sy * matrix.yy,
       ty: center.y + sy * (matrix.ty - center.y),
+    }));
+  }
+
+  /**
+   * Prepare a matrix and optional box on copies, then commit both together.
+   * @private
+   * @param {CdrObject} object
+   * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} options
+   * @param {(matrix: import('../payload/trfd.js').AffineMatrix, center: {x: number, y: number}) => import('../payload/trfd.js').AffineMatrix} compute
+   * @returns {CdrObject}
+   */
+  _stageMatrixTransform(object, options, compute) {
+    const ref = object.refs.trfd;
+    if (!ref) throw new EditError('object has no retained trfd payload');
+    const center = options.center ?? this._bboxCenterUnits(object);
+    if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) throw new EditError('transform center must be finite');
+    /** @type {Map<string, Uint8Array>} */
+    const copies = new Map();
+    /** @type {{stream: string, start: number, end: number}[]} */
+    const ranges = [];
+    /** @param {{stream: string, offset: number, size: number}} source */
+    const viewFor = (source) => {
+      if (typeof source.stream !== 'string' || !Number.isSafeInteger(source.offset) || !Number.isSafeInteger(source.size) || source.offset < 0 || source.size < 0) {
+        throw new EditError('invalid payload reference for transform');
+      }
+      let stream = copies.get(source.stream);
+      if (!stream) {
+        const original = this.archive.streamByPath(source.stream);
+        if (!original) throw new EditError(`stream not found: '${source.stream}'`);
+        stream = Uint8Array.from(original);
+        copies.set(source.stream, stream);
+      }
+      if (source.offset > stream.length || source.size > stream.length - source.offset) {
+        throw new EditError(`payload out of bounds in '${source.stream}'`);
+      }
+      const start = source.offset;
+      const end = start + source.size;
+      if (source.size && ranges.some(range => range.stream === source.stream && start < range.end && range.start < end)) {
+        throw new EditError(`overlapping payloads in '${source.stream}' during transform`);
+      }
+      if (source.size) ranges.push({ stream: source.stream, start, end });
+      return stream.subarray(start, end);
     };
+    const view = viewFor(ref);
+    const { matrix } = decodeTrfd(view);
+    if (!matrix) throw new EditError('trfd has no matrix');
+    const next = compute(matrix, center);
+    if (!Object.values(next).every(Number.isFinite)) throw new EditError('transformed matrix is not finite');
     patchTrfdMatrix(view, next);
-    object.transform = { matrix: next, ...transformProperties(next) };
+    const verified = decodeTrfd(view).matrix;
+    if (!verified || Object.keys(next).some(key => verified[key] !== next[key])) {
+      throw new EditError('trfd transform could not be verified');
+    }
+    /** @type {{x: number, y: number, width: number, height: number}|null} */
+    let nextBox = null;
     if (options.updateBbox !== false && object.refs.bbox) {
       const aabb = object.aabbWithMatrix(next);
-      if (aabb) this._writeBbox(object, aabb);
+      if (!aabb) throw new EditError('cannot update bbox without a decoded outline; use updateBbox: false to leave it unchanged');
+      const quad = { x1: Math.round(aabb.x1), y1: Math.round(aabb.y1), x2: Math.round(aabb.x2), y2: Math.round(aabb.y2) };
+      if (Object.values(quad).some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
+        throw new EditError('transformed bbox exceeds signed 32-bit coordinates');
+      }
+      const boxView = viewFor(object.refs.bbox);
+      if (boxView.length < 16) throw new EditError('bbox requires 16 bytes');
+      boxView.set(encodeBbox(quad), 0);
+      nextBox = {
+        x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
+        y: Math.min(quad.y1, quad.y2) / UNITS_PER_MM,
+        width: Math.abs(quad.x2 - quad.x1) / UNITS_PER_MM,
+        height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
+      };
     }
+    this.archive._commitStreamCopies(copies);
+    object.transform = { matrix: next, ...transformProperties(next) };
+    if (nextBox) object.bbox = nextBox;
     return object;
   }
 
@@ -1425,32 +1474,6 @@ export class CdrDocument {
     }
     const matrix = object.transform?.matrix;
     return { x: matrix?.tx ?? 0, y: matrix?.ty ?? 0 };
-  }
-
-  /**
-   * Write an axis-aligned box (page units) into the object's retained `bbox`.
-   *
-   * @param {CdrObject} object
-   * @param {{x1: number, y1: number, x2: number, y2: number}} aabb
-   */
-  _writeBbox(object, aabb) {
-    const ref = object.refs.bbox;
-    if (!ref) return;
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const quad = {
-      x1: Math.round(aabb.x1),
-      y1: Math.round(aabb.y1),
-      x2: Math.round(aabb.x2),
-      y2: Math.round(aabb.y2),
-    };
-    view.set(encodeBbox(quad), 0);
-    object.bbox = {
-      x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
-      y: Math.min(quad.y1, quad.y2) / UNITS_PER_MM,
-      width: Math.abs(quad.x2 - quad.x1) / UNITS_PER_MM,
-      height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
-    };
   }
 
   /**

@@ -86,6 +86,88 @@ test('edit: scale ×2 reproduces re23_scale_2x', () => {
   assert.equal(ours.transform.ty, reference.transform.ty);
 });
 
+test('edit: failed rotate and scale leave both the model and pending streams unchanged', () => {
+  for (const operation of ['rotate', 'scale']) for (const pending of [false, true]) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const path = object.refs.trfd.stream;
+    const held = pending ? doc.archive.mutableStream(path) : null;
+    if (held) held[0] ^= 1;
+    const beforeBytes = Uint8Array.from(doc.archive.streamByPath(path));
+    const beforeModel = JSON.stringify({ transform: object.transform, bbox: object.bbox });
+    const dirty = doc.archive.isModified;
+    object.refs.bbox.size = 1;
+    assert.throws(() => operation === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /bbox requires 16 bytes/);
+    assert.equal(doc.archive.isModified, dirty);
+    assert.deepEqual(doc.archive.streamByPath(path), beforeBytes);
+    assert.equal(JSON.stringify({ transform: object.transform, bbox: object.bbox }), beforeModel);
+    if (held) assert.equal(doc.archive.mutableStream(path), held);
+  }
+});
+
+test('edit: transforms reject invalid matrices, bounds and overlapping payloads before commit', () => {
+  const cases = [
+    (doc, object) => doc.rotateObjectDeg(object, NaN),
+    (doc, object) => doc.rotateObjectDeg(object, 45, { center: { x: Infinity, y: 0 } }),
+    (doc, object) => doc.scaleObject(object, Infinity, 1),
+    (doc, object) => doc.scaleObject(object, 1e200, 1),
+  ];
+  for (const operation of cases) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const path = object.refs.trfd.stream;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    const model = JSON.stringify({ transform: object.transform, bbox: object.bbox });
+    assert.throws(() => operation(doc, object), EditError);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+    assert.equal(JSON.stringify({ transform: object.transform, bbox: object.bbox }), model);
+  }
+  for (const kind of ['rotate', 'scale']) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const path = object.refs.trfd.stream;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    object.refs.bbox = { ...object.refs.trfd, size: 16 };
+    assert.throws(() => kind === 'rotate' ? doc.rotateObjectDeg(object, 45) : doc.scaleObject(object, 2, 2), /overlapping payloads/);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+  }
+});
+
+test('edit: unknown outlines require explicit opt-out of bbox updates', () => {
+  for (const kind of ['rotate', 'scale']) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const path = object.refs.trfd.stream;
+    const before = Uint8Array.from(doc.archive.streamByPath(path));
+    object.geometry = null;
+    const apply = (options = {}) => kind === 'rotate'
+      ? doc.rotateObjectDeg(object, 45, options) : doc.scaleObject(object, 2, 2, options);
+    assert.throws(() => apply(), /cannot update bbox without a decoded outline/);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(path), before);
+    const box = { ...object.bbox };
+    apply({ updateBbox: false });
+    assert.deepEqual(object.bbox, box);
+  }
+});
+
+test('edit: updateBbox false retains the original box while transforming the matrix', () => {
+  for (const kind of ['rotate', 'scale']) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const originalBox = { ...object.bbox };
+    object.refs.bbox.size = 1; // explicitly excluded from this operation
+    if (kind === 'rotate') doc.rotateObjectDeg(object, 45, { updateBbox: false });
+    else doc.scaleObject(object, 2, 2, { updateBbox: false });
+    assert.deepEqual(object.bbox, originalBox);
+    const saved = firstObject(CdrDocument.open(doc.write(), { verifyZipCrc: true }));
+    assert.deepEqual(saved.bbox, originalBox);
+    assert.ok(kind === 'rotate' ? Math.abs(saved.transform.rotationDeg - 45) < 1e-6 : Math.abs(saved.transform.scaleX - 2) < 1e-6);
+  }
+});
+
 test('edit: synthesized rectangle updates and persists its transformed box', () => {
   const doc = open('re02_rect');
   const object = firstObject(doc);

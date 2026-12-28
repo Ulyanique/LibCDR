@@ -1357,11 +1357,13 @@ export declare class CdrDocument {
 
   /** Prepares and validates the target and descendants before committing; rejects overlapping target payloads. */
   translateObjectMm(object: CdrObject, dxMm: number, dyMm: number): CdrObject;
+  /** Validates and prepares the target before committing; updateBbox: false deliberately leaves the box unchanged. */
   rotateObjectDeg(
     object: CdrObject,
     degrees: number,
     options?: EditOptions & { center?: { x: number; y: number } },
   ): CdrObject;
+  /** Validates and prepares the target before committing; updateBbox: false deliberately leaves the box unchanged. */
   scaleObject(
     object: CdrObject,
     sx: number,
