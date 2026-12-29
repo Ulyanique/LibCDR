@@ -158,6 +158,25 @@ test('svg: text is counter-flipped and carries font-size in points', () => {
   assert.match(text[1], /Hello/);
 });
 
+test('svg: size runs preserve escaped text and CRLF split across runs; edits suppress stale runs', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'A&\r\nB<>\n\nC';
+  object._textSizeRuns = { text, baseSize: text.fontSizePt, runs: [
+    { text: 'A&\r', fontSizePt: 12 }, { text: '\nB<>\n\nC', fontSizePt: 24 },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /<tspan font-size="4\.2333">A&amp;<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan font-size="8\.4667">B&lt;&gt;<\/tspan><\/tspan><tspan x="0" dy="1\.2em"><\/tspan><tspan x="0" dy="1\.2em"><tspan font-size="8\.4667">C<\/tspan><\/tspan>/);
+  assertBalanced(svg);
+  text.content = 'changed';
+  assert.doesNotMatch(doc.toSVG(), /<tspan font-size="4\.2333">A&amp;/);
+  text.content = 'A&\r\nB<>\n\nC';
+  text.fontSizePt = 33;
+  assert.doesNotMatch(doc.toSVG(), /<tspan font-size="4\.2333">A&amp;/);
+});
+
 test('svg: text carries a metric-compatible font stack and real line breaks', () => {
   // The corpus names Arial only; a machine without it must land on a face that
   // keeps the line lengths rather than on the browser's serif default.

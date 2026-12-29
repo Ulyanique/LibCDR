@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Render decoded font-size changes within supported modern text stories in SVG;
+  continue to report incomplete typography and paragraph layout.
 - Decode supported modern single-frame text from character-width descriptors,
   fixing mixed ASCII/UTF-16 text that heuristic decoding could corrupt.
 - Stage ZIP overrides until serialization succeeds; verify caller-supplied raw

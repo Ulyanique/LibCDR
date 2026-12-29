@@ -386,13 +386,19 @@ function renderText(object, options, out) {
   // A CDR text block stores newlines as-is; SVG needs a tspan per line, and
   // 1.2em is the leading a text engine would use without an explicit one.
   const lines = String(text.content ?? '').split(/\r\n|\r|\n/);
-  const body = lines
+  let body = lines
     .map((line, index) =>
       index === 0
         ? escapeXml(line)
         : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
     )
     .join('');
+  const sizeRuns = object._textSizeRuns;
+  if (sizeRuns && sizeRuns.text === text && sizeRuns.baseSize === text.fontSizePt &&
+      sizeRuns.runs.every(run => typeof run.text === 'string' && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0) &&
+      sizeRuns.runs.map(run => run.text).join('') === text.content) {
+    body = renderTextSizeRuns(text.content, sizeRuns.runs);
+  }
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
   // A text object may have a real outline just like a path. Do not use the
@@ -407,6 +413,36 @@ function renderText(object, options, out) {
     `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
+}
+
+/** Render only size changes; typography and line layout remain approximate.
+ * @param {string} text
+ * @param {{text: string, fontSizePt: number}[]} runs
+ * @returns {string}
+ */
+function renderTextSizeRuns(text, runs) {
+  const lines = [];
+  let lineStart = 0, runIndex = 0, runStart = 0;
+  const appendLine = end => {
+    const spans = [];
+    while (runIndex < runs.length && runStart + runs[runIndex].text.length <= lineStart) {
+      runStart += runs[runIndex++].text.length;
+    }
+    while (runIndex < runs.length && runStart < end) {
+      const run = runs[runIndex], runEnd = runStart + run.text.length;
+      const part = text.slice(Math.max(lineStart, runStart), Math.min(end, runEnd));
+      if (part) spans.push(`<tspan font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}">${escapeXml(part)}</tspan>`);
+      if (runEnd > end) break;
+      runStart = runEnd; runIndex++;
+    }
+    lines.push(spans.join(''));
+  };
+  for (const match of text.matchAll(/\r\n|\r|\n/g)) {
+    appendLine(match.index);
+    lineStart = match.index + match[0].length;
+  }
+  appendLine(text.length);
+  return lines.map((line, i) => i ? `<tspan x="0" dy="1.2em">${line}</tspan>` : line).join('');
 }
 
 /**

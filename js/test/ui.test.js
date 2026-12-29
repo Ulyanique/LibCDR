@@ -527,14 +527,14 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   await until(() => /Оформление текста определено предположительно/.test(byId(document, 'notice').textContent ?? ''), 'the typography warning');
   assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
-  assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
-  assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текст: неполное оформление\s*5/);
+  assert.match(byId(document, 'notice').textContent ?? '', /SVG частично воспроизводит размеры фрагментов/);
   assert.match(byId(document, 'notice').textContent ?? '', /Часть текстов читается по дескрипторам, остальные — эвристически/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текстовые ссылки\s*не проверены/);
   assert.match(byId(document, 'notice').textContent ?? '', /Ссылочные свойства текста не проверяются и не экспортируются в SVG.*не означает, что ссылки присутствуют/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые ссылки.*наличие ссылок неизвестно/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: возможны ошибки декодирования\s*5/);
-  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: один стиль на объект\s*5/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: неполное оформление\s*5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
   assert.match(byId(document, 'notice').textContent ?? '', /Абзацных текстовых рамок: 1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Абзацные рамки без вёрстки\s*1/);

@@ -779,6 +779,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   strings: TxsmString[];
   text: string | null;
   character: TxsmCharacterStyle | null;
+  /** Character-size segments, when all sizes and descriptor keys were resolved. */
+  sizeRuns: { text: string; fontSizePt: number }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {
@@ -1265,8 +1267,8 @@ export interface DocumentDiagnostics {
   geometryFallbacks: { shifted: number; stretched: number; synthesized: number };
   /** Content-page text objects with inferred/default sizes; missingSize renders as 12 pt in SVG. */
   textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
-  /** Decoded content-page text counts: SVG uses one style per object and does not reflow paragraph frames.
-   * uniformStyleObjects is not a count of confirmed mixed-style text. */
+  /** Decoded content-page text counts: SVG only partially reproduces formatting and does not reflow paragraph frames.
+   * The legacy-named uniformStyleObjects counts all text objects, not confirmed formatting errors. */
   textLayout: { paragraphFrames: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
   textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };

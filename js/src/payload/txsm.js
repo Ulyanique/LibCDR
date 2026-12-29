@@ -53,14 +53,15 @@ import { readModernStory } from './modern-story.js';
  *
  * @param {Uint8Array} bytes
  * @param {number|null} [coreVersion] CoreVersion for structured modern decoding
- * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null}}
+ * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null}}
  */
 export function decodeTxsm(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
-  const trailing = readModernStory(bytes, coreVersion) ?? extractTrailingStory(bytes);
+  const modern = readModernStory(bytes, coreVersion);
+  const trailing = modern ? { offset: modern.offset, length: modern.length, text: modern.text, encoding: modern.encoding } : extractTrailingStory(bytes);
   const scanned = extractStrings(bytes).filter((string) => string.text !== trailing?.text);
   const strings = trailing ? [trailing, ...scanned] : scanned;
-  return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes) };
+  return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes), sizeRuns: modern?.sizeRuns ?? null };
 }
 
 /**

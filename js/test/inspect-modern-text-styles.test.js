@@ -19,7 +19,7 @@ function synthetic(version = 1700) {
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
   const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333' } } };
-  const override = { character: { latin: { font: 'Other', weight: '1024' } } };
+  const override = { character: { latin: { font: 'Other', weight: '1024', size: '84667' } } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
     Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
@@ -123,6 +123,20 @@ test('production reads bounded descriptor text when the modern version is known'
   assert.ok(at > 0);
   unknownFlag.writeUInt16LE(1, at + 8);
   assert.equal(readModernStory(unknownFlag, 1700), null);
+});
+
+test('size segments follow descriptor keys and reject unresolved or surrogate-splitting keys', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  const prefix = original.subarray(0, original.length - oldTail.length);
+  const story = (descs, raw) => Buffer.concat([prefix, u32(descs.length),
+    ...descs.map(desc => Buffer.concat([u32(desc), u32(0)])), u32(raw.length), raw, Buffer.alloc(1)]);
+  const parsed = decodeTxsm(story([0, 2 << 16, 0], Buffer.from('ABC')), 1700);
+  assert.deepEqual(parsed.sizeRuns.map(x => x.text), ['A', 'B', 'C']);
+  assert.ok(Math.abs(parsed.sizeRuns[0].fontSizePt - 12) < 0.01);
+  assert.ok(Math.abs(parsed.sizeRuns[1].fontSizePt - 24) < 0.01);
+  assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).sizeRuns, null);
+  assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).sizeRuns, null);
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
@@ -295,11 +309,20 @@ test('real req06 backup uses descriptor text in the model and SVG', () => {
     [[0, null], [2, '84667'], [4, '42333'], [6, '63500']]);
   assert.equal(story.baseStyle.sizeRaw, '169333');
   assert.notEqual(story.decodedText, story.descriptorText.text);
-  assert.ok([...doc.objects()].some(o => o.text?.content === story.descriptorText.text));
-  assert.ok(svgBefore.includes('Привет, мир!'));
+  const object = [...doc.objects()].find(o => o.text?.content === story.descriptorText.text);
+  assert.ok(object);
+  assert.match(svgBefore, /<tspan font-size="4\.2333">Arial 12<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="8\.4667">Arial 24 Bold<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="16\.9333">Arial 48 Italic<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="6\.35">Привет, мир!<\/tspan>/);
   assert.ok(!svgBefore.includes(story.decodedText));
   assert.equal(doc.toSVG({ pageIndex: 1 }), svgBefore);
   assert.equal(doc.diagnostics().textDecoding.textObjects, 2);
+  object.text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333">Arial 12/);
+  object.text.content = story.descriptorText.text;
+  object.text.fontSizePt = 15;
+  assert.doesNotMatch(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333">Arial 12/, 'edited object size suppresses stale parsed spans');
 });
 
 test('stream cache evicts least recently used and does not retain empty or oversized streams', () => {

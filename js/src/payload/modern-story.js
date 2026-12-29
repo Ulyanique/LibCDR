@@ -4,10 +4,12 @@
  * @module payload/modern-story
  */
 
+import { unitsToPt } from './common.js';
+
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed'}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -35,13 +37,22 @@ export function readModernStory(bytes, version) {
       const length = u32() * (version < 1700 ? 2 : 1);
       if (length > 1024 * 1024) throw new Error('style limit');
       const start = pos; skip(length);
-      if (!length) return;
+      if (!length) return null;
       const text = new TextDecoder(version < 1700 ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes.subarray(start, pos)).replace(/\0+$/u, '');
       const style = JSON.parse(text);
       if (!style || typeof style !== 'object' || Array.isArray(style)) throw new Error('invalid style');
+      return style;
     };
-    readStyle();
+    const sizeOf = style => {
+      const value = style?.character?.latin?.size;
+      if ((typeof value !== 'string' && typeof value !== 'number') || !/^\d+$/.test(String(value))) return null;
+      const size = unitsToPt(Number(value));
+      return Number.isFinite(size) && size > 0 && size <= 10000 ? size : null;
+    };
+    const baseSize = sizeOf(readStyle());
     const runs = u32();
+    /** @type {(number|null)[]} */
+    const runSizes = [];
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
       u16(); const flags1 = u16(), flags2 = u16();
@@ -49,7 +60,9 @@ export function readModernStory(bytes, version) {
       // bits 0/1 and other unknown bits may introduce additional fields.
       if (flags2 & ~0xbef4) return null;
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
-      if (flags1 || (flags2 & 4)) readStyle();
+      const override = flags1 || (flags2 & 4) ? readStyle() : null;
+      const overrideSize = override?.character?.latin?.size;
+      runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
     }
     const count = u32();
     if (count > 100000 || count > Math.floor((bytes.length - pos) / 8)) return null;
@@ -72,7 +85,28 @@ export function readModernStory(bytes, version) {
     if (p !== textStart + length) return null;
     const text = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true }).decode(utf16);
     if (!text || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(text)) return null;
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii' };
+    // Descriptor keys index run records; preserve non-monotonic and repeated
+    // runs. Reject unknown sizes and boundaries that split a surrogate pair.
+    /** @type {{text: string, fontSizePt: number}[]|null} */
+    let sizeRuns = [];
+    let start = 0, previous = -1;
+    for (let i = 0; i < count; i++) {
+      const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
+      const size = runSizes[key / 2];
+      if (size == null) { sizeRuns = null; break; }
+      if (size !== previous) {
+        if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
+            text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { sizeRuns = null; break; }
+        if (i) sizeRuns.push({ text: text.slice(start, i), fontSizePt: previous });
+        start = i; previous = size;
+        if (sizeRuns.length >= 4096) { sizeRuns = null; break; }
+      }
+    }
+    if (sizeRuns) {
+      sizeRuns.push({ text: text.slice(start), fontSizePt: previous });
+      if (sizeRuns.length < 2) sizeRuns = null;
+    }
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns };
   } catch {
     return null;
   }

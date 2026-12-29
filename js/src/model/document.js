@@ -196,6 +196,8 @@ export class CdrObject {
     this.transparency = init.transparency ?? null;
     /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, runs: {text: string, fontSizePt: number}[]}|null} */
+    this._textSizeRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2594,6 +2596,8 @@ export class CdrDocument {
     // or directly under `LIST obj` (verified on `re19`), so the object's own
     // chunk set is used — nested child objects of a group are excluded.
     let textContent = null;
+    /** @type {{text: string, fontSizePt: number}[]|null} */
+    let textSizeRuns = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2616,6 +2620,7 @@ export class CdrDocument {
           characterStyle = decoded.character ?? characterStyle;
           if (decoded.text) {
             textContent = decoded.text;
+            textSizeRuns = chunk.truncated ? null : decoded.sizeRuns;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2685,6 +2690,7 @@ export class CdrDocument {
         spnd,
         txtjField,
       };
+      if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.

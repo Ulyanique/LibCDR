@@ -336,10 +336,13 @@ latter), but cannot identify every typography error. `diagnostics().textLayout.p
 counts decoded paragraph-text objects (`loda` type 6) separately for content and
 master pages. SVG does not reflow or align them to the paragraph frame; this is
 a count of exposed limitations, not proof that every frame renders incorrectly.
-`textLayout.uniformStyleObjects` counts all decoded text objects for which SVG
-uses one object-wide style, separately on content and master pages. It is not a
-count of confirmed mixed-style objects. These counts do not detect all other
-text-layout limitations. For supported single-frame, single-paragraph modern
+`textLayout.uniformStyleObjects` is a legacy-named count of all decoded text
+objects, separately on content and master pages; it is not a count of confirmed
+formatting errors. For supported modern stories SVG applies resolved run font
+sizes, but font family, bold, italic and other properties still apply to the
+whole object. Size runs are not applied after changing the object's text or
+base font size. Paragraph reflow, exact line spacing and other layout remain
+unsupported. These counts do not detect all text-layout limitations. For supported single-frame, single-paragraph modern
 stories the model reads ASCII and UTF-16LE units from character descriptors.
 Other cases still fall back to heuristic extraction and can corrupt mixed-width
 text. `decodeTxsm(bytes, coreVersion)` enables this structured subset when a
