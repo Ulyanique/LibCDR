@@ -205,7 +205,15 @@ recompute an AABB after an edit); `object.aabbWithMatrix(m)` maps them.
 | `setObjectOutlineWidth(object, pt)` | `loda` inline JSON outline width |
 
 All edits mutate the in-memory copy-on-write stream; `doc.write()` re-emits the
-ZIP with only the touched entries re-encoded.
+ZIP with only the touched entries re-encoded. An unmodified write returns the
+original bytes. Before a modified write, the original ZIP is reserialized and
+compared byte-for-byte without allocating a second full archive; if the writer
+would normalize it, `EditError` is thrown and pending edits remain in memory.
+The warning is also exposed in `doc.diagnostics()` and the UI. For example,
+ZIP64 end records, data descriptors and bytes after the archive can trigger this
+refusal. The check is conservative: matching the original does not prove that
+opaque entry extra fields remain semantically valid after a deliberate edit.
+Low-level `writeArchive()` does not apply this safeguard and may be lossy.
 
 ### 4.5 Embedded rasters
 

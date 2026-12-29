@@ -219,6 +219,16 @@ test('ui: oversized CDR is rejected before reading its bytes', async () => {
   assert.equal(read, false);
 });
 
+test('ui: ZIP data that cannot be rewritten safely is visible in the warning notice', async () => {
+  const original = page('re02_rect.cdr');
+  const bytes = new Uint8Array(original.length + 4);
+  bytes.set(original);
+  bytes.set([0xde, 0xad, 0xbe, 0xef], original.length);
+  drop(window, new File([bytes], 'zip-trailing.cdr', { type: 'application/zip' }));
+  await until(() => /ZIP container cannot be rewritten byte-exactly/.test(byId(document, 'notice').textContent ?? ''), 'the ZIP rewrite warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
 test('ui: an oversized BMP preview reports the limit without hiding the CDR', async () => {
   const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
   const archive = CdrArchive.open(page(name));

@@ -57,6 +57,35 @@ function writeU32(bytes, offset, value) {
  * @returns {Uint8Array}
  */
 export function writeArchive(archive, options = {}) {
+  return concat(zipArchiveChunks(archive, options));
+}
+
+/**
+ * Check the unedited serialization without allocating a second full archive.
+ * This verifies bytes represented by the current writer, not the semantics of
+ * opaque extra fields after a particular entry is intentionally changed.
+ * @param {import('./reader.js').ZipArchive} archive
+ * @param {Uint8Array} original
+ * @returns {boolean}
+ */
+export function isZipRoundTripExact(archive, original) {
+  let offset = 0;
+  for (const chunk of zipArchiveChunks(archive)) {
+    if (chunk.length > original.length - offset) return false;
+    for (let index = 0; index < chunk.length; index++) {
+      if (chunk[index] !== original[offset + index]) return false;
+    }
+    offset += chunk.length;
+  }
+  return offset === original.length;
+}
+
+/**
+ * @param {import('./reader.js').ZipArchive} archive
+ * @param {ZipWriteOptions} [options]
+ * @returns {Uint8Array[]}
+ */
+function zipArchiveChunks(archive, options = {}) {
   const compression = options.compression ?? 'preserve';
   const encoder = new TextEncoder();
   const chunks = [];
@@ -183,7 +212,7 @@ export function writeArchive(archive, options = {}) {
   eocd.set(comment, 22);
   chunks.push(eocd);
 
-  return concat(chunks);
+  return chunks;
 }
 
 /**

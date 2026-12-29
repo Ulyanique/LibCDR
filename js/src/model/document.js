@@ -587,6 +587,15 @@ export class CdrDocument {
     this._embeddedFonts = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
+    if (archive.zip) {
+      try {
+        if (!archive._originalZipRoundTripExact()) {
+          this.warnings.push('ZIP container cannot be rewritten byte-exactly before edits; modified writes will be refused');
+        }
+      } catch {
+        this.warnings.push('ZIP container rewrite safety could not be verified');
+      }
+    }
     if (this._options.enrich !== false) {
       this._enrich();
     }

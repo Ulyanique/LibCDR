@@ -22,10 +22,10 @@
  * @module container/zcf
  */
 
-import { BinaryError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
+import { BinaryError, EditError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
 import { ZipArchive } from '../zip/reader.js';
 import { fourccAt } from '../binary/reader.js';
-import { writeArchive } from '../zip/writer.js';
+import { isZipRoundTripExact, writeArchive } from '../zip/writer.js';
 import { RiffFile } from '../riff.js';
 import { decodeX7Riff, buildX7Riff } from './x7.js';
 import { parseDataFileList, dataFilePath } from '../indirection.js';
@@ -491,6 +491,13 @@ export class CdrArchive {
     return this;
   }
 
+  /** Check the original, not the mutable entry objects. @internal */
+  _originalZipRoundTripExact() {
+    if (!this.zip) return false;
+    const original = ZipArchive.parse(this.bytes, { maxZipEntries: this.zip.entries.length });
+    return isZipRoundTripExact(original, this.bytes);
+  }
+
   /**
    * Serialize the archive.
    *
@@ -503,6 +510,13 @@ export class CdrArchive {
   toBytes(options = {}) {
     if (!this.isModified) return this.bytes;
     if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents cannot be rewritten');
+    // Test the original ZIP rather than the mutable entry objects: setData()
+    // changes their metadata. The current writer normalizes some structures
+    // (e.g. ZIP64, data descriptors, prefixes and trailing bytes); refuse to
+    // silently discard any that were present before the intentional edits.
+    if (!this._originalZipRoundTripExact()) {
+      throw new EditError('cannot rewrite ZIP without changing original container bytes outside the requested edits');
+    }
     this.flush();
     // Apply overrides to a shallow copy of the entry list.
     const entriesByName = new Map(this.zip.entries.map((e) => [e.name, e]));

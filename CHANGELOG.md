@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Warn when the original ZIP cannot be reproduced byte-for-byte and refuse
+  modified document writes rather than silently normalizing container data.
+  Direct low-level `writeArchive()` remains potentially lossy.
 - Refuse transformations when decoded matrices or required bounding boxes no
   longer match the object model after low-level stream changes.
 - Refuse appearance edits if inline appearance JSON no longer matches the
