@@ -389,7 +389,13 @@ use `mutableStream()` or `replaceEntry()` to register changes for write-back.
 This ordering does not validate a manually replaced stream or guarantee that
 its existing object offsets still point to the intended data. Translation prepares and validates the target and its descendants before
 committing; rotation and scale prepare the target matrix and optional bbox
-before committing. These operations reject overlapping target payloads and
+before committing. They compare decoded matrices and applicable bounding boxes
+with the model and reject mismatches caused by low-level edits; write and reopen
+before transforming such objects. Rotation and scaling also check the box when
+using it as the default center even if `updateBbox: false`; when an explicit
+center is provided and bbox updates are disabled, the bbox is deliberately not
+checked or updated. These comparisons do not validate binary geometry, other
+payloads, or model fields outside the checked values. These operations reject overlapping target payloads and
 invalid or overflowing coordinates, and copy touched streams, increasing peak
 memory. Before these edits and in-place appearance edits, the library checks that each
 object came from this document and each used payload reference still matches

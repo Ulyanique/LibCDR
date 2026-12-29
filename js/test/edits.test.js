@@ -22,8 +22,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, EditError, extractInlineJson, leafNode, patchLodaFill, patchLodaOutlineColor,
-  patchLodaOutlineWidth, serializeRiff, toRiffNode } from '../src/index.js';
+import { CdrDocument, EditError, extractInlineJson, leafNode, patchBboxTranslate, patchLodaFill, patchLodaOutlineColor,
+  patchLodaOutlineWidth, patchTrfdMatrix, serializeRiff, toRiffNode } from '../src/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -230,13 +230,69 @@ test('edit: updateBbox false retains the original box while transforming the mat
     const object = firstObject(doc);
     const originalBox = { ...object.bbox };
     object.refs.bbox.size = 1; // explicitly excluded from this operation
-    if (kind === 'rotate') doc.rotateObjectDeg(object, 45, { updateBbox: false });
-    else doc.scaleObject(object, 2, 2, { updateBbox: false });
+    if (kind === 'rotate') doc.rotateObjectDeg(object, 45, { updateBbox: false, center: { x: 0, y: 0 } });
+    else doc.scaleObject(object, 2, 2, { updateBbox: false, center: { x: 0, y: 0 } });
     assert.deepEqual(object.bbox, originalBox);
     const saved = firstObject(CdrDocument.open(doc.write(), { verifyZipCrc: true }));
     assert.deepEqual(saved.bbox, originalBox);
     assert.ok(kind === 'rotate' ? Math.abs(saved.transform.rotationDeg - 45) < 1e-6 : Math.abs(saved.transform.scaleX - 2) < 1e-6);
   }
+});
+
+test('edit: stale matrix or bbox prevents transformations without changing pending data', () => {
+  const operations = [
+    (doc, object) => doc.translateObjectMm(object, 1, 0),
+    (doc, object) => doc.rotateObjectDeg(object, 45),
+    (doc, object) => doc.scaleObject(object, 2, 2),
+    (doc, object) => doc.rotateObjectDeg(object, 45, { updateBbox: false }),
+  ];
+  for (const mode of ['replace', 'mutable', 'zip']) for (const part of ['trfd', 'bbox']) for (const apply of operations) {
+    const doc = open('re02_rect');
+    const object = firstObject(doc);
+    const ref = object.refs[part];
+    const stream = Uint8Array.from(doc.archive.streamByPath(ref.stream));
+    const payload = stream.subarray(ref.offset, ref.offset + ref.size);
+    if (part === 'bbox') patchBboxTranslate(payload, 100000, 0);
+    else patchTrfdMatrix(payload, { tx: object.transform.matrix.tx + 100000 });
+    if (mode === 'replace') doc.archive.replaceEntry(ref.stream, stream);
+    if (mode === 'mutable') doc.archive.mutableStream(ref.stream).set(stream);
+    if (mode === 'zip') doc.archive.zip.entry(ref.stream).setData(stream);
+    const pending = Uint8Array.from(doc.archive.streamByPath(ref.stream));
+    const model = JSON.stringify({ bbox: object.bbox, transform: object.transform });
+    assert.throws(() => apply(doc, object), /(?:transform matrix|bounding box) changed outside the object editor/, `${mode}/${part}`);
+    assert.deepEqual(doc.archive.streamByPath(ref.stream), pending);
+    assert.equal(JSON.stringify({ bbox: object.bbox, transform: object.transform }), model);
+    assert.equal(doc.archive.isModified, true);
+  }
+});
+
+test('edit: stale child bounds abort recursive translation atomically', () => {
+  const doc = open('re13_group');
+  const group = firstObject(doc);
+  const last = group.children[group.children.length - 1];
+  const ref = last.refs.bbox;
+  const stream = doc.archive.mutableStream(ref.stream);
+  patchBboxTranslate(stream.subarray(ref.offset, ref.offset + ref.size), 100000, 0);
+  const pending = Uint8Array.from(stream);
+  const models = JSON.stringify([group, ...group.children].map(object => ({ bbox: object.bbox, transform: object.transform })));
+  assert.throws(() => doc.translateObjectMm(group, 1, 0), /bounding box changed outside the object editor/);
+  assert.deepEqual(stream, pending);
+  assert.equal(JSON.stringify([group, ...group.children].map(object => ({ bbox: object.bbox, transform: object.transform }))), models);
+});
+
+test('edit: reopening a low-level bounds change allows intentional subsequent edits', () => {
+  const doc = open('re02_rect');
+  const object = firstObject(doc);
+  const ref = object.refs.bbox;
+  const stream = doc.archive.mutableStream(ref.stream);
+  patchBboxTranslate(stream.subarray(ref.offset, ref.offset + ref.size), 100000, 0);
+  assert.throws(() => doc.rotateObjectDeg(object, 45), /bounding box changed outside/);
+  const reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  const changed = firstObject(reopened);
+  reopened.rotateObjectDeg(changed, 45);
+  const saved = firstObject(CdrDocument.open(reopened.write(), { verifyZipCrc: true }));
+  assert.deepEqual(saved.bbox, changed.bbox);
+  assert.deepEqual(saved.transform, changed.transform);
 });
 
 test('edit: synthesized rectangle updates and persists its transformed box', () => {

@@ -1358,7 +1358,7 @@ export declare class CdrDocument {
     deflateRaw?: (data: Uint8Array) => Uint8Array;
   }): Uint8Array;
 
-  /** Requires original document objects, references and child order; rejects known shared payload ranges or an unverified RIFF index. */
+  /** Requires original objects, references and child order, with matrices and bounds matching the model; also checks known payload overlaps. */
   translateObjectMm(object: CdrObject, dxMm: number, dyMm: number): CdrObject;
   /** Validates and prepares the target before committing; updateBbox: false deliberately leaves the box unchanged. */
   rotateObjectDeg(

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Refuse transformations when decoded matrices or required bounding boxes no
+  longer match the object model after low-level stream changes.
 - Refuse appearance edits if inline appearance JSON no longer matches the
   object model, avoiding stale fields after low-level stream replacements.
 - Refuse object edits while the stream-ID mapping has pending changes: the

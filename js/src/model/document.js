@@ -1327,6 +1327,22 @@ export class CdrDocument {
     }
   }
 
+  /** @private @param {CdrObject} object @param {import('../payload/trfd.js').AffineMatrix} matrix */
+  _assertCurrentMatrix(object, matrix) {
+    const previous = object.transform?.matrix;
+    if (!previous || ['xx', 'xy', 'tx', 'yx', 'yy', 'ty'].some(key => previous[key] !== matrix[key])) {
+      throw new EditError('transform matrix changed outside the object editor; write and reopen the document');
+    }
+  }
+
+  /** @private @param {CdrObject} object @param {{x: number, y: number, width: number, height: number}} box */
+  _assertCurrentBox(object, box) {
+    const previous = object.bbox;
+    if (!previous || ['x', 'y', 'width', 'height'].some(key => previous[key] !== box[key])) {
+      throw new EditError('bounding box changed outside the object editor; write and reopen the document');
+    }
+  }
+
   /**
    * Translate an object (and, for groups, its children) by millimetres.
    *
@@ -1383,6 +1399,7 @@ export class CdrDocument {
         const view = viewFor(trfdRef);
         const { matrix } = decodeTrfd(view);
         if (!matrix) throw new EditError('trfd has no matrix to translate');
+        this._assertCurrentMatrix(target, matrix);
         const next = { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits };
         if (!Number.isFinite(next.tx) || !Number.isFinite(next.ty)) throw new EditError('translated matrix is not finite');
         patchTrfdMatrix(view, { tx: next.tx, ty: next.ty });
@@ -1395,7 +1412,9 @@ export class CdrDocument {
       const bboxRef = target.refs.bbox;
       if (bboxRef) {
         const view = viewFor(bboxRef);
-        const { quad } = decodeBbox(view);
+        const currentBox = decodeBbox(view);
+        this._assertCurrentBox(target, currentBox);
+        const { quad } = currentBox;
         const coordinates = [quad.x1 + dxUnits, quad.y1 + dyUnits, quad.x2 + dxUnits, quad.y2 + dyUnits];
         if (coordinates.some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
           throw new EditError('translated bbox exceeds signed 32-bit coordinates');
@@ -1489,7 +1508,8 @@ export class CdrDocument {
    * @returns {CdrObject}
    */
   _stageMatrixTransform(object, options, compute) {
-    this._assertEditableObject(object, options.updateBbox === false ? ['trfd'] : ['trfd', 'bbox']);
+    const needsBox = options.updateBbox !== false || options.center == null;
+    this._assertEditableObject(object, needsBox ? ['trfd', 'bbox'] : ['trfd']);
     const ref = object.refs.trfd;
     if (!ref) throw new EditError('object has no retained trfd payload');
     const center = options.center ?? this._bboxCenterUnits(object);
@@ -1527,6 +1547,12 @@ export class CdrDocument {
     const view = viewFor(ref);
     const { matrix } = decodeTrfd(view);
     if (!matrix) throw new EditError('trfd has no matrix');
+    this._assertCurrentMatrix(object, matrix);
+    let boxView = null;
+    if (needsBox && object.refs.bbox) {
+      boxView = options.updateBbox === false ? this._payloadView(object.refs.bbox) : viewFor(object.refs.bbox);
+      this._assertCurrentBox(object, decodeBbox(boxView));
+    }
     const next = compute(matrix, center);
     if (!Object.values(next).every(Number.isFinite)) throw new EditError('transformed matrix is not finite');
     patchTrfdMatrix(view, next);
@@ -1536,15 +1562,13 @@ export class CdrDocument {
     }
     /** @type {{x: number, y: number, width: number, height: number}|null} */
     let nextBox = null;
-    if (options.updateBbox !== false && object.refs.bbox) {
+    if (options.updateBbox !== false && boxView) {
       const aabb = object.aabbWithMatrix(next);
       if (!aabb) throw new EditError('cannot update bbox without a decoded outline; use updateBbox: false to leave it unchanged');
       const quad = { x1: Math.round(aabb.x1), y1: Math.round(aabb.y1), x2: Math.round(aabb.x2), y2: Math.round(aabb.y2) };
       if (Object.values(quad).some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
         throw new EditError('transformed bbox exceeds signed 32-bit coordinates');
       }
-      const boxView = viewFor(object.refs.bbox);
-      if (boxView.length < 16) throw new EditError('bbox requires 16 bytes');
       boxView.set(encodeBbox(quad), 0);
       nextBox = {
         x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
