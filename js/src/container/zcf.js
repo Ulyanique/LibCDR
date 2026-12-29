@@ -516,6 +516,7 @@ export class CdrArchive {
     if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents cannot be rewritten');
     if (this.zip.hasDuplicateNames()) throw new EditError('cannot rewrite ZIP with duplicate entry names; readers may select different entries');
     if (this.zip.encryptionFlagSummary().entries) throw new EditError('cannot rewrite ZIP with encryption-related flags; entry handling is unsupported');
+    if (this.zip.hasHeaderIssues()) throw new EditError('cannot rewrite ZIP with conflicting entry headers or sizes');
     // Test the original ZIP rather than the mutable entry objects: setData()
     // changes their metadata. The current writer normalizes some structures
     // (e.g. ZIP64, data descriptors, prefixes and trailing bytes); refuse to

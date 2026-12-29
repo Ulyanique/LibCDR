@@ -233,6 +233,16 @@ refused; an unchanged archive can still be returned as-is. A flagged required
 entry can prevent opening entirely, and `verifyZipCrc` cannot verify a flagged
 entry. These are flag observations, not proof that data is actually encrypted or
 an exhaustive detector; no decryption support is provided.
+`doc.diagnostics().zipHeaderIssues` and the corpus audit report detected raw
+name, flag and method mismatches, inconsistent stored sizes, and local versus
+central CRC and size mismatches. For ZIP64, descriptor and encryption-flagged
+entries local CRC/size comparisons are skipped and counted in
+`localSizeComparisonSkipped`. This is not a complete ZIP validation, and CRC
+content checking remains opt-in. Detected entries cannot be read or replaced;
+object edits and modified document writes are refused, while an unchanged
+archive is returned exactly. A conflicting required entry can prevent opening.
+The UI shows a warning when opening succeeds. Low-level `writeArchive()` is not
+protected by the document-level rewrite check.
 When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives
 a copy; its returned raw DEFLATE is decompressed with an output bound and
 compared to the original bytes. Invalid, oversized or different output is

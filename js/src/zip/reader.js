@@ -79,8 +79,12 @@ export class ZipEntry {
     this.replacement = null;
     /** @type {boolean} true when the entry was parsed with ZIP64 extra fields */
     this.zip64 = Boolean(init.zip64);
+    /** Local ZIP64 size markers may occur even if central sizes fit in 32 bits. @internal */
+    this.localZip64Sizes = Boolean(init.localZip64Sizes);
     /** @type {{signed: boolean, localCrc: number, localCompressedSize: number, localUncompressedSize: number}|null} verified 32-bit data descriptor */
     this.dataDescriptor = init.dataDescriptor ?? null;
+    /** @type {string[]} Parse-time header discrepancies; not a complete ZIP validation. */
+    this.headerIssues = init.headerIssues ?? [];
   }
 
   /** Encryption-related bits in either header; does not authenticate contents. */
@@ -88,9 +92,10 @@ export class ZipEntry {
     return Boolean((this.flags | this.localFlags) & ENCRYPTION_FLAGS);
   }
 
-  /** Reject unsupported encrypted or masked entries rather than returning ciphertext. @internal */
+  /** Reject unsupported or conflicting headers rather than returning misleading bytes. @internal */
   _requireReadable() {
     if (this.hasEncryptionFlag) throw new UnsupportedFormatError(`ZIP entry '${this.name}' has unsupported encryption-related flags`);
+    if (this.headerIssues.length) throw new BinaryError(`ZIP entry '${this.name}' has conflicting headers or sizes: ${this.headerIssues.join(', ')}`);
   }
 
   /** True for directory entries. */
@@ -337,6 +342,23 @@ export class ZipArchive {
       const localCrc = view.getUint32(localHeaderOffset + 14, true);
       const localCompressedSize = view.getUint32(localHeaderOffset + 18, true);
       const localUncompressedSize = view.getUint32(localHeaderOffset + 22, true);
+      const localZip64Sizes = localCompressedSize === 0xffffffff || localUncompressedSize === 0xffffffff;
+      const localName = bytes.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLength);
+      /** @type {string[]} */
+      const headerIssues = [];
+      if (localName.length !== nameBytes.length || localName.some((value, index) => value !== nameBytes[index])) headerIssues.push('name');
+      if (localFlags !== flags) headerIssues.push('flags');
+      if (view.getUint16(localHeaderOffset + 8, true) !== method) headerIssues.push('method');
+      const encryptionFlagged = Boolean((flags | localFlags) & ENCRYPTION_FLAGS);
+      if (!encryptionFlagged && method === METHOD_STORED && compressedSize !== uncompressedSize) headerIssues.push('stored-size');
+      // With a descriptor the local sizes may legitimately be zero; ZIP64
+      // local sizes need their own extra-field interpretation. Neither case is
+      // claimed as verified by this comparison.
+      if (!encryptionFlagged && !((flags | localFlags) & 8) && !zip64 && !localZip64Sizes) {
+        if (localCrc !== crc) headerIssues.push('crc');
+        if (localCompressedSize !== compressedSize) headerIssues.push('compressed-size');
+        if (localUncompressedSize !== uncompressedSize) headerIssues.push('uncompressed-size');
+      }
       if ((flags & 8) && (localFlags & 8) && !zip64 &&
           (localCrc === 0 || localCrc === crc) &&
           (localCompressedSize === 0 || localCompressedSize === compressedSize) &&
@@ -374,7 +396,9 @@ export class ZipArchive {
           dataOffset,
           rawData: bytes.subarray(dataOffset, dataEnd),
           zip64,
+          localZip64Sizes,
           dataDescriptor,
+          headerIssues,
         }),
       );
 
@@ -382,6 +406,31 @@ export class ZipArchive {
     }
 
     return new ZipArchive(bytes, entries, { comment, startOffset: cdOffset, eocdOffset: eocd });
+  }
+
+  /** True when a parsed entry has a detected local/central header conflict. */
+  hasHeaderIssues() {
+    return this.entries.some(entry => entry.headerIssues.length > 0);
+  }
+
+  /**
+   * Summarize a bounded set of detected discrepancies. Local CRC/size
+   * comparison is skipped for ZIP64, descriptor and encryption-flagged entries.
+   * @returns {{entries: number, localSizeComparisonSkipped: number, examples: {name: string, issues: string[], nameTruncated: boolean}[], truncated: boolean}}
+   */
+  headerIssueSummary() {
+    const result = { entries: 0, localSizeComparisonSkipped: 0,
+      examples: /** @type {{name: string, issues: string[], nameTruncated: boolean}[]} */ ([]), truncated: false };
+    for (const entry of this.entries) {
+      if (entry.zip64 || entry.localZip64Sizes || ((entry.flags | entry.localFlags) & (8 | ENCRYPTION_FLAGS))) result.localSizeComparisonSkipped++;
+      if (!entry.headerIssues.length) continue;
+      result.entries++;
+      if (result.examples.length < 20) result.examples.push({
+        name: entry.name.slice(0, 256), issues: [...entry.headerIssues], nameTruncated: entry.name.length > 256,
+      });
+      else result.truncated = true;
+    }
+    return result;
   }
 
   /**

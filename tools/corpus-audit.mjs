@@ -38,6 +38,7 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   unassignedTextSources: { page: 0, master: 0, outside: 0, unknown: 0, filesUnavailable: 0, filesWithRiffWarnings: 0 },
   zipDuplicateEntries: { filesWithDuplicates: 0, groups: 0, extraEntries: 0, filesUnavailable: 0 },
   zipEncryptionFlags: { filesWithFlags: 0, entries: 0, filesUnavailable: 0 },
+  zipHeaderIssues: { filesWithIssues: 0, entries: 0, localSizeComparisonSkipped: 0, filesUnavailable: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -54,7 +55,7 @@ for (const path of files) {
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
       geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding,
       pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, zipDuplicateEntries: d.zipDuplicateEntries,
-      zipEncryptionFlags: d.zipEncryptionFlags, master: d.master,
+      zipEncryptionFlags: d.zipEncryptionFlags, zipHeaderIssues: d.zipHeaderIssues, master: d.master,
       styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
     reports.push(report);
     summary.opened++;
@@ -83,6 +84,10 @@ for (const path of files) {
     if (!d.zipEncryptionFlags.available) summary.zipEncryptionFlags.filesUnavailable++;
     if (d.zipEncryptionFlags.entries) summary.zipEncryptionFlags.filesWithFlags++;
     summary.zipEncryptionFlags.entries += d.zipEncryptionFlags.entries;
+    if (!d.zipHeaderIssues.available) summary.zipHeaderIssues.filesUnavailable++;
+    if (d.zipHeaderIssues.entries) summary.zipHeaderIssues.filesWithIssues++;
+    summary.zipHeaderIssues.entries += d.zipHeaderIssues.entries;
+    summary.zipHeaderIssues.localSizeComparisonSkipped += d.zipHeaderIssues.localSizeComparisonSkipped;
     summary.pageSizeCandidates += d.pageSizeCandidates.candidates;
     summary.pageSizeConflicts += d.pageSizeCandidates.conflicts.length;
     summary.pageSizeUnresolved += d.pageSizeCandidates.unresolved;

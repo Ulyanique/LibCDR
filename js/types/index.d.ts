@@ -112,6 +112,8 @@ export declare class ZipEntry {
   diskStart: number;
   internalAttributes: number;
   externalAttributes: number;
+  /** Parse-time detected local/central header discrepancies; not a full ZIP validation. */
+  readonly headerIssues: string[];
   /** Verified 32-bit data descriptor; null when absent or unrecognized. */
   readonly dataDescriptor: { signed: boolean; localCrc: number; localCompressedSize: number; localUncompressedSize: number } | null;
   readonly isDirectory: boolean;
@@ -136,6 +138,10 @@ export declare class ZipArchive {
   readonly entries: ZipEntry[];
   readonly comment: Uint8Array;
   readonly names: string[];
+  /** Detected local/central header or stored-size discrepancies. */
+  hasHeaderIssues(): boolean;
+  /** Comparison skips local CRC/sizes for ZIP64, data descriptors and encryption-flagged entries. */
+  headerIssueSummary(): { entries: number; localSizeComparisonSkipped: number; examples: { name: string; issues: string[]; nameTruncated: boolean }[]; truncated: boolean };
   /** Entries carrying encryption-related flags, with up to 20 bounded examples. */
   encryptionFlagSummary(): { entries: number; examples: { name: string; flags: number; localFlags: number; nameTruncated: boolean }[]; truncated: boolean };
   /** True when decoded central-directory names are repeated. */
@@ -1276,6 +1282,9 @@ export interface DocumentDiagnostics {
   /** ZIP entries marked with unsupported encryption-related flags in either header; not an encryption detector. */
   zipEncryptionFlags: { available: boolean; entries: number;
     examples: { name: string; flags: number; localFlags: number; nameTruncated: boolean }[]; truncated: boolean };
+  /** Detected ZIP header discrepancies; some local CRC/size comparisons are skipped, and zero issues is not full validation. */
+  zipHeaderIssues: { available: boolean; entries: number; localSizeComparisonSkipped: number;
+    examples: { name: string; issues: string[]; nameTruncated: boolean }[]; truncated: boolean };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

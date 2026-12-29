@@ -592,6 +592,10 @@ export class CdrDocument {
       if (encryptionFlags.entries) {
         this.warnings.push(`ZIP contains ${encryptionFlags.entries} encryption-flagged entry/entries; decoding is unsupported and modified writes are refused`);
       }
+      const headerIssues = archive.zip.headerIssueSummary();
+      if (headerIssues.entries) {
+        this.warnings.push(`ZIP contains ${headerIssues.entries} entries with conflicting headers or sizes; their payloads and modified writes are unavailable`);
+      }
       const duplicateNames = archive.zip.duplicateNameSummary();
       if (duplicateNames.groups) {
         this.warnings.push(`ZIP contains ${duplicateNames.groups} duplicate entry name(s); this reader selects the last, and object edits and modified writes are refused`);
@@ -946,6 +950,7 @@ export class CdrDocument {
    *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
    *   zipDuplicateEntries: {available: boolean, groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean},
    *   zipEncryptionFlags: {available: boolean, entries: number, examples: {name: string, flags: number, localFlags: number, nameTruncated: boolean}[], truncated: boolean},
+   *   zipHeaderIssues: {available: boolean, entries: number, localSizeComparisonSkipped: number, examples: {name: string, issues: string[], nameTruncated: boolean}[], truncated: boolean},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},
    *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
@@ -999,6 +1004,9 @@ export class CdrDocument {
       zipEncryptionFlags: this.archive.zip
         ? { available: true, ...this.archive.zip.encryptionFlagSummary() }
         : { available: false, entries: 0, examples: [], truncated: false },
+      zipHeaderIssues: this.archive.zip
+        ? { available: true, ...this.archive.zip.headerIssueSummary() }
+        : { available: false, entries: 0, localSizeComparisonSkipped: 0, examples: [], truncated: false },
       pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
@@ -1281,6 +1289,9 @@ export class CdrDocument {
     }
     if (this.archive.zip?.encryptionFlagSummary().entries) {
       throw new EditError('cannot edit object in ZIP with encryption-related flags; entry handling is unsupported');
+    }
+    if (this.archive.zip?.hasHeaderIssues()) {
+      throw new EditError('cannot edit object in ZIP with conflicting entry headers or sizes');
     }
     if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingReferenceIndexEdit()) {
       throw new EditError('cannot verify payload ownership: RIFF index or stream mapping is unavailable, has warnings, or has pending edits');

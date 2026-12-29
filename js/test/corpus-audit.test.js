@@ -158,6 +158,8 @@ test('corpus audit: optional CRC verification reports failures', () => {
     const view = new DataView(bytes.buffer);
     const crc = zip.centralDirectoryOffset + 16;
     view.setUint32(crc, view.getUint32(crc, true) ^ 1, true);
+    const localCrc = zip.entries[0].localHeaderOffset + 14;
+    view.setUint32(localCrc, view.getUint32(localCrc, true) ^ 1, true);
     const damaged = path.join(dir, 'damaged.cdr');
     writeFileSync(damaged, bytes);
     const result = spawnSync(process.execPath, [script, damaged, '--verify-zip-crc'], { encoding: 'utf8' });
@@ -173,4 +175,19 @@ test('corpus audit: optional CRC verification reports failures', () => {
 test('corpus audit: missing input is an error instead of a clean report', () => {
   const result = spawnSync(process.execPath, [script, `${sample}-missing`], { encoding: 'utf8' });
   assert.notEqual(result.status, 0);
+});
+
+test('corpus audit: detected ZIP header conflicts are counted', () => {
+  const bytes = new Uint8Array(readFileSync(sample));
+  const zip = ZipArchive.parse(bytes);
+  const entry = zip.entry('previews/thumbnail.png');
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(entry.localHeaderOffset + 14, entry.crc ^ 1, true);
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-zip-headers-'));
+  try {
+    const file = path.join(dir, 'conflict.cdr');
+    writeFileSync(file, bytes);
+    const report = JSON.parse(execFileSync(process.execPath, [script, file], { encoding: 'utf8' }));
+    assert.deepEqual(report.summary.zipHeaderIssues, { filesWithIssues: 1, entries: 1, localSizeComparisonSkipped: 0, filesUnavailable: 0 });
+    assert.deepEqual(report.files[0].zipHeaderIssues.examples[0].issues, ['crc']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

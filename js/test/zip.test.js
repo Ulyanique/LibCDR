@@ -276,6 +276,8 @@ test('zip: optional CRC verification checks stored and deflated entries, includi
     pos += 46 + view.getUint16(pos + 28, true) + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
   }
   view.setUint32(pos + 16, view.getUint32(pos + 16, true) ^ 1, true);
+  const lastLocal = zip.entries[zip.entries.length - 1].localHeaderOffset;
+  view.setUint32(lastLocal + 14, view.getUint32(lastLocal + 14, true) ^ 1, true);
   assert.doesNotThrow(() => CdrDocument.open(damaged));
   assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true }), /CRC-32 mismatch/);
   assert.doesNotThrow(() => CdrDocument.open(bytes, { verifyZipCrc: true }));
@@ -705,3 +707,54 @@ for (const file of samples) {
     assert.equal(reopened.entry(target.name).text(), 'x'.repeat(1000));
   });
 }
+
+test('zip: conflicting local headers are reported and cannot be silently read or rewritten', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const source = ZipArchive.parse(original);
+  const target = source.entry('previews/thumbnail.png');
+  let central = source.centralDirectoryOffset;
+  const originalView = new DataView(original.buffer, original.byteOffset, original.byteLength);
+  for (const entry of source.entries) {
+    if (entry === target) break;
+    central += 46 + originalView.getUint16(central + 28, true) + originalView.getUint16(central + 30, true) + originalView.getUint16(central + 32, true);
+  }
+  const local = target.localHeaderOffset;
+  /** @type {[string, (view: DataView, bytes: Uint8Array) => void][]} */
+  const cases = [
+    ['name', (v, b) => { b[local + 30] ^= 1; }],
+    ['flags', v => v.setUint16(local + 6, target.flags ^ 2, true)],
+    ['method', v => v.setUint16(local + 8, target.method ^ 8, true)],
+    ['crc', v => v.setUint32(local + 14, target.crc ^ 1, true)],
+    ['compressed-size', v => v.setUint32(local + 18, target.compressedSize + 1, true)],
+    ['uncompressed-size', v => v.setUint32(local + 22, target.uncompressedSize + 1, true)],
+    ['stored-size', v => v.setUint32(central + 24, target.uncompressedSize + 1, true)],
+  ];
+  for (const [issue, corrupt] of cases) {
+    const bytes = Uint8Array.from(original);
+    corrupt(new DataView(bytes.buffer), bytes);
+    const doc = CdrDocument.open(bytes);
+    const entry = doc.archive.zip.entry(target.name);
+    assert.ok(entry.headerIssues.includes(issue), issue);
+    assert.throws(() => entry.data(), /conflicting headers or sizes/);
+    assert.throws(() => entry.setData(Uint8Array.of(1)), /conflicting headers or sizes/);
+    const report = doc.diagnostics();
+    assert.equal(report.zipHeaderIssues.entries, 1);
+    assert.ok(report.zipHeaderIssues.examples[0].issues.includes(issue));
+    assert.ok(report.warnings.some(w => w.includes('conflicting headers')));
+    assert.deepEqual(doc.write(), bytes);
+    const object = [...doc.objects()].find(item => item.refs.loda);
+    assert.throws(() => doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 }), /conflicting entry headers/);
+    doc.archive.replaceEntry('previews/page1.png', Uint8Array.of(1));
+    assert.throws(() => doc.write(), /conflicting entry headers/);
+  }
+});
+
+test('zip: local ZIP64 size markers are counted as an unverified comparison', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const target = ZipArchive.parse(bytes).entry('previews/thumbnail.png');
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(target.localHeaderOffset + 18, 0xffffffff, true);
+  const zip = ZipArchive.parse(bytes);
+  assert.equal(zip.headerIssueSummary().localSizeComparisonSkipped, 1);
+  assert.equal(zip.headerIssueSummary().entries, 0);
+  // A marker alone does not prove the ZIP64 extra field is valid.
+});
