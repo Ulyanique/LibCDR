@@ -30,6 +30,7 @@ import { BinaryError } from '../errors.js';
 import { u32 } from '../binary/reader.js';
 import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
 import { unitsToPt } from './common.js';
+import { readModernStory } from './modern-story.js';
 
 /**
  * @typedef {object} TxsmString
@@ -51,11 +52,12 @@ import { unitsToPt } from './common.js';
  * Decode a `txsm` payload.
  *
  * @param {Uint8Array} bytes
+ * @param {number|null} [coreVersion] CoreVersion for structured modern decoding
  * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null}}
  */
-export function decodeTxsm(bytes) {
+export function decodeTxsm(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
-  const trailing = extractTrailingStory(bytes);
+  const trailing = readModernStory(bytes, coreVersion) ?? extractTrailingStory(bytes);
   const scanned = extractStrings(bytes).filter((string) => string.text !== trailing?.text);
   const strings = trailing ? [trailing, ...scanned] : scanned;
   return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes) };

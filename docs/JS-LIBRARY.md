@@ -339,8 +339,12 @@ a count of exposed limitations, not proof that every frame renders incorrectly.
 `textLayout.uniformStyleObjects` counts all decoded text objects for which SVG
 uses one object-wide style, separately on content and master pages. It is not a
 count of confirmed mixed-style objects. These counts do not detect all other
-text-layout limitations. Text extraction currently relies on heuristics and can
-corrupt mixed-width text. `textDecoding.textObjects` counts text objects
+text-layout limitations. For supported single-frame, single-paragraph modern
+stories the model reads ASCII and UTF-16LE units from character descriptors.
+Other cases still fall back to heuristic extraction and can corrupt mixed-width
+text. `decodeTxsm(bytes, coreVersion)` enables this structured subset when a
+known CoreVersion is supplied; without it the old fallback is used.
+`textDecoding.textObjects` counts text objects
 potentially affected on content and master pages (including edited text); it is
 not a count of confirmed errors and excludes stories not decoded as objects.
 `diagnostics().textLinks` reports the document-wide capability limitation
@@ -378,7 +382,7 @@ throw in strict mode); they remain in `RiffFile.bytes` but are not root children
 Missing alignment after a complete odd-sized chunk at its containing boundary
 also produces a warning, or throws in strict RIFF parsing. This boundary check
 does not prove alignment is correct between chunks; pad bytes need not be zero.
-A successfully extracted string is still heuristic and may be wrong.
+A successfully extracted string may still be wrong, especially when the heuristic fallback is used.
 
 The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
 text placement may all be approximate or unsupported; it is not a round-trip format. A fountain

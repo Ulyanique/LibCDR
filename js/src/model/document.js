@@ -2612,7 +2612,7 @@ export class CdrDocument {
           continue;
         }
         try {
-          const decoded = decodeTxsm(payload);
+          const decoded = decodeTxsm(payload, this.version?.coreVersion ?? null);
           characterStyle = decoded.character ?? characterStyle;
           if (decoded.text) {
             textContent = decoded.text;

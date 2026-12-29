@@ -40,7 +40,9 @@ test('browser: the corpus renders in Chromium and matches Corel previews', { ski
   // scored separately: a two-colour checkerboard at preview scale aliases
   // on both sides, so its honest number (~92 %) would mask a regression in
   // the main corpus if the two were averaged together.
-  const requested = scored.filter((row) => /(^|\/)req\d/.test(row.file));
+  // Backup variants of the same requested designs have the Corel-generated
+  // prefix, and must be scored with their originals rather than as main corpus.
+  const requested = scored.filter((row) => /(^|\/)(?:Резервная_копия_)?req\d/i.test(row.file));
   const main = scored.filter((row) => !requested.includes(row));
   const mainMean = main.reduce((sum, row) => sum + row.mean, 0) / main.length;
   assert.ok(mainMean > 99, `main corpus mean match ${mainMean.toFixed(2)} % is below 99 %`);

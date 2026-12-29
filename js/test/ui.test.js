@@ -529,7 +529,7 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
-  assert.match(byId(document, 'notice').textContent ?? '', /символы разной ширины могут искажаться/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Часть текстов читается по дескрипторам, остальные — эвристически/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текстовые ссылки\s*не проверены/);
   assert.match(byId(document, 'notice').textContent ?? '', /Ссылочные свойства текста не проверяются и не экспортируются в SVG.*не означает, что ссылки присутствуют/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые ссылки.*наличие ссылок неизвестно/);

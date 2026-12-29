@@ -775,7 +775,7 @@ export interface TxsmCharacterStyle {
   bold: boolean;
   italic: boolean;
 }
-export declare function decodeTxsm(bytes: Uint8Array): {
+export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | null): {
   strings: TxsmString[];
   text: string | null;
   character: TxsmCharacterStyle | null;

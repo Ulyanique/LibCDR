@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
 import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument, probeOptionalString } from '../../tools/inspect-modern-text-styles.mjs';
 import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
+import { readModernStory } from '../src/payload/modern-story.js';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -93,6 +94,35 @@ test('descriptor text candidate handles mixed widths conservatively', () => {
   assert.equal(candidateText([2], Uint8Array.of(65)).reason, 'descriptor/text byte length mismatch');
   assert.equal(candidateText([2], Uint8Array.of(0, 0xd8)).reason, 'invalid UTF-16');
   assert.equal(candidateText([3], Uint8Array.of(65, 66, 67)).reason, 'invalid width');
+});
+
+test('production reads bounded descriptor text when the modern version is known', () => {
+  const original = synthetic();
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  const prefix = original.subarray(0, original.length - oldTail.length);
+  const story = (descs, raw, suffix = Buffer.alloc(1)) => Buffer.concat([prefix, u32(descs.length),
+    ...descs.map(desc => Buffer.concat([u32(desc), u32(0)])), u32(raw.length), raw, suffix]);
+  const mixed = story([0, 1, 0], Buffer.from([65, 0x1f, 4, 66]));
+  assert.equal(decodeTxsm(mixed, 1700).text, 'AПB');
+  assert.equal(decodeTxsm(mixed, 1700).strings[0].encoding, 'mixed');
+  assert.notEqual(decodeTxsm(mixed).text, 'AПB', 'unknown version uses the existing fallback');
+  const utf16 = story([1, 1, 1, 1], Buffer.from(' AB ', 'utf16le'));
+  assert.equal(decodeTxsm(utf16, 1700).text, ' AB ');
+  assert.equal(decodeTxsm(story([1, 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).text, '😀');
+  const long = story(Array(4093).fill(0), Buffer.alloc(4093, 65));
+  assert.equal(decodeTxsm(long, 1700).text, 'A'.repeat(4093));
+  assert.equal(readModernStory(mixed, 1500), null);
+  assert.equal(readModernStory(story([0], Buffer.from([0xe9])), 1700), null);
+  assert.equal(readModernStory(story([1], Buffer.from([0, 0xd8])), 1700), null);
+  assert.equal(readModernStory(story([1], Buffer.from([65])), 1700), null);
+  assert.equal(readModernStory(story([0], Buffer.from('A'), Buffer.from([0, 1])), 1700), null);
+  assert.equal(readModernStory(mixed.subarray(0, mixed.length - 1), 1700), null);
+  const unknownFlag = Buffer.from(mixed);
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0), u16(1), u16(1), u16(0)]);
+  const at = unknownFlag.indexOf(marker);
+  assert.ok(at > 0);
+  unknownFlag.writeUInt16LE(1, at + 8);
+  assert.equal(readModernStory(unknownFlag, 1700), null);
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
@@ -247,7 +277,7 @@ test('known-version req06 files show one paragraph and explicit story records', 
   }
 });
 
-test('real req06 backup exposes mixed-width decoding loss without changing the model', () => {
+test('real req06 backup uses descriptor text in the model and SVG', () => {
   const name = 'Резервная_копия_req06_text_sizes_v21.cdr';
   const doc = CdrDocument.open(readFileSync(`${dir}/${name}`), { verifyZipCrc: true });
   const svgBefore = doc.toSVG({ pageIndex: 1 });
@@ -265,8 +295,9 @@ test('real req06 backup exposes mixed-width decoding loss without changing the m
     [[0, null], [2, '84667'], [4, '42333'], [6, '63500']]);
   assert.equal(story.baseStyle.sizeRaw, '169333');
   assert.notEqual(story.decodedText, story.descriptorText.text);
-  assert.ok([...doc.objects()].some(o => o.text?.content === story.decodedText));
-  assert.ok(svgBefore.includes(story.decodedText));
+  assert.ok([...doc.objects()].some(o => o.text?.content === story.descriptorText.text));
+  assert.ok(svgBefore.includes('Привет, мир!'));
+  assert.ok(!svgBefore.includes(story.decodedText));
   assert.equal(doc.toSVG({ pageIndex: 1 }), svgBefore);
   assert.equal(doc.diagnostics().textDecoding.textObjects, 2);
 });

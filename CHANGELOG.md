@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Decode supported modern single-frame text from character-width descriptors,
+  fixing mixed ASCII/UTF-16 text that heuristic decoding could corrupt.
 - Stage ZIP overrides until serialization succeeds; verify caller-supplied raw
   DEFLATE against its input and preserve pending stream buffers on failure.
 - Warn when the original ZIP cannot be reproduced byte-for-byte and refuse
