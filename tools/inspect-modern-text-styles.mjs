@@ -13,7 +13,22 @@ const MAX_STYLE = 1024 * 1024;
 const MAX_CANDIDATE_CHARACTERS = 100000;
 const MAX_CACHED_STREAM_BYTES = 32 * 1024 * 1024;
 const MAX_PROBE_FIELD = 4096;
+const MAX_PROBE_STRING_CODEPOINTS = 128;
 const MAX_KEY_SEGMENTS = 32;
+
+/** Bounded UTF-8 interpretation of the opt-in field, not a semantic claim.
+ * @param {Uint8Array} bytes
+ */
+export function probeOptionalString(bytes) {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const points = Array.from(text);
+    return { status: 'candidate', encoding: 'utf-8', textPrefix: points.slice(0, MAX_PROBE_STRING_CODEPOINTS).join(''),
+      codePoints: points.length, truncated: points.length > MAX_PROBE_STRING_CODEPOINTS, containsNul: text.includes('\0') };
+  } catch {
+    return { status: 'unresolved', reason: 'invalid-utf8' };
+  }
+}
 
 /** Conservative research candidate: ASCII single-byte units and UTF-16LE two-byte units only.
  * Other single-byte encodings, inconsistent lengths and invalid UTF-16 remain unresolved.
@@ -138,7 +153,8 @@ export function inspectModernTxsm(bytes, coreVersion, options = {}) {
       if (byteLength > MAX_PROBE_FIELD) throw new Error('speculative run field exceeds size limit');
       const data = r.take(byteLength);
       const hexPrefix = Array.from(data.subarray(0, 32), byte => byte.toString(16).padStart(2, '0')).join('');
-      speculativeFields.push({ runIndex: i, flags1, flags2, fieldOffset, byteLength, hexPrefix, truncated: byteLength > 32 });
+      speculativeFields.push({ runIndex: i, flags1, flags2, fieldOffset, byteLength, hexPrefix, truncated: byteLength > 32,
+        stringCandidate: probeOptionalString(data) });
     }
     let encodingUnits = null;
     if (flags2 & 4) {
@@ -234,7 +250,8 @@ export function inspectModernDocument(doc, options = {}) {
   }
   return { coreVersion: version, stories, limitations: [
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
-    'Optional run bit 0 field is an unverified hypothesis; such stories are marked probed, not inspected',
+    'Optional run bit 0 field and UTF-8 interpretation are limited research candidates; such stories are marked probed, not inspected',
+    'UTF-8 candidate reports raw decoded bytes including NUL, not necessarily the behavior of Corel string APIs',
     'Other run flag bits are recorded but not individually interpreted; inspected does not prove their semantics or absence of extra fields',
     'Descriptor key segments are a bounded prefix in descriptor units, not Unicode code points, glyphs, resolved styles or visual layout',
     'Style records are observations, not resolved inheritance, object ownership or visual layout',

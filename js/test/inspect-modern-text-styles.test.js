@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
-import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument } from '../../tools/inspect-modern-text-styles.mjs';
+import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument, probeOptionalString } from '../../tools/inspect-modern-text-styles.mjs';
 import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
@@ -174,6 +174,7 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   assert.equal(parsed.speculativeFields.length, 1);
   assert.equal(parsed.speculativeFields[0].byteLength, 1);
   assert.equal(parsed.speculativeFields[0].hexPrefix, '30');
+  assert.deepEqual(parsed.speculativeFields[0].stringCandidate, { status: 'candidate', encoding: 'utf-8', textPrefix: '0', codePoints: 1, truncated: false, containsNul: false });
   assert.equal(parsed.speculativeFields[0].runIndex, 0);
   const longField = inspectModernTxsm(make(Buffer.concat([u32(33), Buffer.alloc(33, 0xaa)])), 1700, { probeRunBit0: true }).speculativeFields[0];
   assert.equal(longField.hexPrefix.length, 64);
@@ -193,6 +194,18 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   assert.equal(summary.exceptions[0].probeObservation.descriptorUnits, 2);
   assert.equal(summary.exceptions[0].probeObservation.candidateStatus, 'candidate');
   assert.equal(summary.exceptions[0].probeObservation.heuristicComparison, 'equal');
+});
+
+test('optional field UTF-8 candidate is bounded and does not hide invalid bytes or NUL', () => {
+  assert.deepEqual(probeOptionalString(Buffer.from('Я🙂\0', 'utf8')), {
+    status: 'candidate', encoding: 'utf-8', textPrefix: 'Я🙂\0', codePoints: 3, truncated: false, containsNul: true,
+  });
+  assert.deepEqual(probeOptionalString(Uint8Array.of(0xff)), { status: 'unresolved', reason: 'invalid-utf8' });
+  const long = probeOptionalString(Buffer.from('🙂'.repeat(129), 'utf8'));
+  assert.equal(long.status, 'candidate');
+  assert.equal(long.codePoints, 129);
+  assert.equal(long.textPrefix, '🙂'.repeat(128));
+  assert.equal(long.truncated, true);
 });
 
 test('modern txsm inventory rejects unknown versions and malformed layouts', () => {
