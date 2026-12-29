@@ -371,6 +371,84 @@ test('zip: duplicate-name summaries bound examples and preserve exact totals', (
   assert.equal(summary.examples[1].nameTruncated, false);
 });
 
+test('zip: encryption-related flags in either header prevent decoded access and rewriting', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const source = ZipArchive.parse(original);
+  const target = source.entry('previews/thumbnail.png');
+  let central = source.centralDirectoryOffset;
+  const originalView = new DataView(original.buffer, original.byteOffset, original.byteLength);
+  for (const entry of source.entries) {
+    if (entry === target) break;
+    central += 46 + originalView.getUint16(central + 28, true) + originalView.getUint16(central + 30, true) + originalView.getUint16(central + 32, true);
+  }
+  // The synthetic bytes are not encrypted: only header bits are set, so the
+  // tests exercise refusal without making claims about actual encrypted files.
+  for (const bit of [0x0001, 0x0040, 0x2000]) for (const header of ['local', 'central', 'both']) {
+    const bytes = Uint8Array.from(original);
+    const view = new DataView(bytes.buffer);
+    if (header !== 'central') view.setUint16(target.localHeaderOffset + 6, target.flags | bit, true);
+    if (header !== 'local') view.setUint16(central + 8, target.flags | bit, true);
+    const zip = ZipArchive.parse(bytes);
+    const entry = zip.entry(target.name);
+    assert.equal(entry.hasEncryptionFlag, true);
+    assert.equal(entry.flags, target.flags | (header === 'local' ? 0 : bit));
+    assert.equal(entry.localFlags, target.flags | (header === 'central' ? 0 : bit));
+    assert.throws(() => entry.data(), /unsupported encryption-related flags/);
+    assert.throws(() => entry.verifyCrc(), /unsupported encryption-related flags/);
+    assert.throws(() => entry.setData(Uint8Array.of(1)), /unsupported encryption-related flags/);
+    assert.equal(entry.isModified, false);
+    assert.throws(() => zip.verifyCrc(), /unsupported encryption-related flags/);
+    const doc = CdrDocument.open(bytes);
+    const report = doc.diagnostics();
+    assert.equal(report.zipEncryptionFlags.available, true);
+    assert.equal(report.zipEncryptionFlags.entries, 1);
+    assert.deepEqual(report.zipEncryptionFlags.examples[0], { name: target.name, flags: entry.flags, localFlags: entry.localFlags, nameTruncated: false });
+    assert.ok(report.warnings.some(warning => warning.includes('encryption-flagged')));
+    assert.deepEqual(doc.write(), bytes, 'an unmodified archive is retained exactly');
+    assert.throws(() => doc.archive.read(target.name), /unsupported encryption-related flags/);
+    assert.throws(() => doc.archive.streamByPath(target.name), /unsupported encryption-related flags/);
+    assert.throws(() => doc.archive.replaceEntry(target.name, Uint8Array.of(1)), /unsupported encryption-related flags/);
+    assert.throws(() => doc.archive.mutableStream(target.name), /unsupported encryption-related flags/);
+    const object = [...doc.objects()].find(item => item.refs.loda);
+    const before = Uint8Array.from(doc.archive.streamByPath(object.refs.loda.stream));
+    assert.throws(() => doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 }), /ZIP with encryption-related flags/);
+    assert.equal(doc.archive.isModified, false);
+    assert.deepEqual(doc.archive.streamByPath(object.refs.loda.stream), before);
+    doc.archive.replaceEntry('previews/page1.png', Uint8Array.of(4, 5));
+    assert.throws(() => doc.write(), /cannot rewrite ZIP with encryption-related flags/);
+    assert.deepEqual(doc.archive.read('previews/page1.png'), Uint8Array.of(4, 5));
+    entry.replacement = Uint8Array.of(9);
+    assert.throws(() => writeArchive(zip), /unsupported encryption-related flags/);
+  }
+});
+
+test('zip: an encryption-flagged required root fails opening explicitly', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const zip = ZipArchive.parse(original);
+  zip.entry('content/root.dat').flags |= 1; // synthetic flag only
+  const bytes = writeArchive(zip);
+  assert.throws(() => CdrDocument.open(bytes), /content\/root\.dat.*unsupported encryption-related flags/);
+  assert.throws(() => CdrDocument.open(bytes, { verifyZipCrc: true }), /unsupported encryption-related flags/);
+});
+
+test('zip: encryption-flag summaries bound examples and retain both header values', () => {
+  const zip = ZipArchive.parse(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const template = zip.entries[0];
+  for (let index = 0; index < 21; index++) {
+    const entry = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(template)), template));
+    entry.name = index === 0 ? 'x'.repeat(300) : `entry-${index}`;
+    entry.localFlags |= 1;
+    zip.entries.push(entry);
+  }
+  const summary = zip.encryptionFlagSummary();
+  assert.equal(summary.entries, 21);
+  assert.equal(summary.examples.length, 20);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.examples[0].name.length, 256);
+  assert.equal(summary.examples[0].nameTruncated, true);
+  assert.ok(summary.examples[0].localFlags & 1);
+});
+
 test('zip: valid ZIP64 end record remains readable', () => {
   const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
   const archive = ZipArchive.parse(original);

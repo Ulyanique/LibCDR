@@ -47,6 +47,25 @@ test('corpus audit: duplicate ZIP entry names are counted and listed', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('corpus audit: encryption-related ZIP flags are counted without decoding the flagged entry', () => {
+  const archive = CdrArchive.open(new Uint8Array(readFileSync(sample)));
+  // Synthetic flag only: the entry contents are not encrypted.
+  archive.zip.entry('previews/thumbnail.png').flags |= 1;
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-zip-flags-'));
+  try {
+    const file = path.join(dir, 'flagged.cdr');
+    writeFileSync(file, writeArchive(archive.zip));
+    const report = JSON.parse(execFileSync(process.execPath, [script, file], { encoding: 'utf8' }));
+    assert.deepEqual(report.summary.zipEncryptionFlags, { filesWithFlags: 1, entries: 1, filesUnavailable: 0 });
+    assert.equal(report.files[0].zipEncryptionFlags.entries, 1);
+    assert.equal(report.files[0].zipEncryptionFlags.examples[0].name, 'previews/thumbnail.png');
+    assert.ok(report.files[0].warnings.some(warning => /encryption-flagged/.test(warning)));
+    const crcCheck = spawnSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' });
+    assert.equal(crcCheck.status, 1);
+    assert.match(JSON.parse(crcCheck.stdout).files[0].error, /unsupported encryption-related flags/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('corpus audit: reports provisional text styles in req06 v15', () => {
   const sample15 = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v15.cdr', import.meta.url));
   const report = JSON.parse(execFileSync(process.execPath, [script, sample15], { encoding: 'utf8' }));

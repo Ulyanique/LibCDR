@@ -99,6 +99,10 @@ export declare class ZipEntry {
   versionMadeBy: number;
   versionNeeded: number;
   flags: number;
+  /** General-purpose bits from the local header (may differ from central flags). */
+  localFlags: number;
+  /** Either header has encryption/strong-encryption/header-masking bits; payload access is unsupported. */
+  readonly hasEncryptionFlag: boolean;
   method: number;
   time: number;
   date: number;
@@ -132,6 +136,8 @@ export declare class ZipArchive {
   readonly entries: ZipEntry[];
   readonly comment: Uint8Array;
   readonly names: string[];
+  /** Entries carrying encryption-related flags, with up to 20 bounded examples. */
+  encryptionFlagSummary(): { entries: number; examples: { name: string; flags: number; localFlags: number; nameTruncated: boolean }[]; truncated: boolean };
   /** True when decoded central-directory names are repeated. */
   hasDuplicateNames(): boolean;
   /** Counts duplicate names and extra entries; examples are capped at 20 and names at 256 characters. */
@@ -1267,6 +1273,9 @@ export interface DocumentDiagnostics {
   /** Duplicate decoded ZIP names; this reader uses the last entry. Examples and names are bounded. */
   zipDuplicateEntries: { available: boolean; groups: number; extraEntries: number;
     examples: { name: string; count: number; nameTruncated: boolean }[]; truncated: boolean };
+  /** ZIP entries marked with unsupported encryption-related flags in either header; not an encryption detector. */
+  zipEncryptionFlags: { available: boolean; entries: number;
+    examples: { name: string; flags: number; localFlags: number; nameTruncated: boolean }[]; truncated: boolean };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report ZIP encryption-related flags in diagnostics, corpus audit and viewer;
+  refuse decoding, replacement and modified writes for flagged archives.
 - Report duplicate decoded ZIP entry names in diagnostics, corpus audits and
   the viewer; refuse object edits and modified writes for ambiguous archives.
 - Preserve verified 32-bit ZIP data descriptors, with or without signatures,

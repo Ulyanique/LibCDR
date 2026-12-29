@@ -225,6 +225,14 @@ Object edits and modified document writes are refused for any duplicate name,
 even when the copies are identical or unrelated to the edit. Unmodified writes
 still return the original bytes. This detects exact decoded names, not aliases
 caused by case-folding, path normalization or other reader conventions.
+ZIP encryption-related flags (general-purpose bits 0, 6 and 13 in either local
+or central headers) are reported in `doc.diagnostics().zipEncryptionFlags`, the
+corpus audit and the UI when the document can be opened. Such entry payloads
+cannot be decoded or replaced, and object edits and modified archive writes are
+refused; an unchanged archive can still be returned as-is. A flagged required
+entry can prevent opening entirely, and `verifyZipCrc` cannot verify a flagged
+entry. These are flag observations, not proof that data is actually encrypted or
+an exhaustive detector; no decryption support is provided.
 When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives
 a copy; its returned raw DEFLATE is decompressed with an output bound and
 compared to the original bytes. Invalid, oversized or different output is

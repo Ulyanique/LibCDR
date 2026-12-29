@@ -240,6 +240,15 @@ test('ui: duplicate ZIP entry names are reported without hiding the document', a
   assert.equal(byId(document, 'viewer-page').hidden, false);
 });
 
+test('ui: encryption-related ZIP flags are reported without hiding other content', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  // Synthetic flag only; the sample payload itself is not encrypted.
+  archive.zip.entry('previews/thumbnail.png').flags |= 1;
+  drop(window, new File([writeArchive(archive.zip)], 'flagged-entry.cdr', { type: 'application/zip' }));
+  await until(() => /ZIP contains 1 encryption-flagged/.test(byId(document, 'notice').textContent ?? ''), 'the ZIP flags warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
 test('ui: an oversized BMP preview reports the limit without hiding the CDR', async () => {
   const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
   const archive = CdrArchive.open(page(name));

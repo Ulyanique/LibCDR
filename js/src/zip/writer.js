@@ -112,6 +112,7 @@ function zipArchiveChunks(archive, options = {}) {
     }
 
     if (entry.isModified) {
+      entry._requireReadable();
       payload = entry.replacement;
       crcValue = crc32(payload);
       uncompressedSize = payload.length;

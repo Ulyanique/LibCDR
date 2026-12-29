@@ -183,6 +183,7 @@ export class CdrArchive {
    * @returns {Uint8Array}
    */
   read(path) {
+    this.zip?.entry(path)?._requireReadable();
     const stream = this._streamOverrides.get(path);
     if (stream) return stream;
     const override = this._entryOverrides.get(path);
@@ -206,6 +207,7 @@ export class CdrArchive {
    * @param {Uint8Array|string} payload
    */
   replaceEntry(path, payload) {
+    this.zip?.entry(path)?._requireReadable();
     const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
     this._entryOverrides.set(path, bytes);
     this._streamOverrides.delete(path);
@@ -395,6 +397,7 @@ export class CdrArchive {
    * @returns {Uint8Array|undefined}
    */
   streamByPath(path) {
+    this.zip?.entry(path)?._requireReadable();
     if (this._streamOverrides.has(path)) return this._streamOverrides.get(path);
     if (this._entryOverrides.has(path)) return this._entryOverrides.get(path);
     if (!this.zip?.has(path)) return undefined;
@@ -412,6 +415,7 @@ export class CdrArchive {
         'raw RIFF (CDRB) documents keep their payloads inline; editing them is not supported',
       );
     }
+    this.zip.entry(path)?._requireReadable();
     const existing = this._streamOverrides.get(path);
     if (existing) return existing;
     if (!this.zip.has(path)) throw new BinaryError(`stream not found: '${path}'`);
@@ -511,6 +515,7 @@ export class CdrArchive {
     if (!this.isModified) return this.bytes;
     if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents cannot be rewritten');
     if (this.zip.hasDuplicateNames()) throw new EditError('cannot rewrite ZIP with duplicate entry names; readers may select different entries');
+    if (this.zip.encryptionFlagSummary().entries) throw new EditError('cannot rewrite ZIP with encryption-related flags; entry handling is unsupported');
     // Test the original ZIP rather than the mutable entry objects: setData()
     // changes their metadata. The current writer normalizes some structures
     // (e.g. ZIP64, data descriptors, prefixes and trailing bytes); refuse to

@@ -19,6 +19,9 @@ const SIG_EOCD = 0x06054b50;
 const SIG_ZIP64_EOCD = 0x06064b50;
 const SIG_ZIP64_LOCATOR = 0x07064b50;
 const SIG_DATA_DESCRIPTOR = 0x08074b50;
+// General-purpose bits for encryption, strong encryption, and masked local
+// header values. This reader cannot decode any of these representations.
+const ENCRYPTION_FLAGS = 0x2041;
 
 /** Compression methods understood by the reader. */
 export const METHOD_STORED = 0;
@@ -40,6 +43,8 @@ export class ZipEntry {
     this.versionNeeded = init.versionNeeded;
     /** @type {number} */
     this.flags = init.flags;
+    /** @type {number} General-purpose flags from the local header. */
+    this.localFlags = init.localFlags ?? init.flags;
     /** @type {number} */
     this.method = init.method;
     /** @type {number} */
@@ -78,6 +83,16 @@ export class ZipEntry {
     this.dataDescriptor = init.dataDescriptor ?? null;
   }
 
+  /** Encryption-related bits in either header; does not authenticate contents. */
+  get hasEncryptionFlag() {
+    return Boolean((this.flags | this.localFlags) & ENCRYPTION_FLAGS);
+  }
+
+  /** Reject unsupported encrypted or masked entries rather than returning ciphertext. @internal */
+  _requireReadable() {
+    if (this.hasEncryptionFlag) throw new UnsupportedFormatError(`ZIP entry '${this.name}' has unsupported encryption-related flags`);
+  }
+
   /** True for directory entries. */
   get isDirectory() {
     return this.name.endsWith('/');
@@ -93,6 +108,7 @@ export class ZipEntry {
    * @returns {Uint8Array}
    */
   data() {
+    this._requireReadable();
     if (this.replacement) return this.replacement;
     if (this.method === METHOD_STORED) return this.rawData;
     if (this.method === METHOD_DEFLATE) {
@@ -144,6 +160,7 @@ export class ZipEntry {
    * @param {Uint8Array|string} payload
    */
   setData(payload) {
+    this._requireReadable();
     this.replacement =
       typeof payload === 'string' ? new TextEncoder().encode(payload) : Uint8Array.from(payload);
     this.crc = crc32(this.replacement);
@@ -340,6 +357,7 @@ export class ZipArchive {
           versionMadeBy,
           versionNeeded,
           flags,
+          localFlags,
           method,
           time,
           date,
@@ -364,6 +382,24 @@ export class ZipArchive {
     }
 
     return new ZipArchive(bytes, entries, { comment, startOffset: cdOffset, eocdOffset: eocd });
+  }
+
+  /**
+   * Count entries whose local or central header has encryption-related bits.
+   * Examples are bounded and do not imply that the payload was decrypted.
+   * @returns {{entries: number, examples: {name: string, flags: number, localFlags: number, nameTruncated: boolean}[], truncated: boolean}}
+   */
+  encryptionFlagSummary() {
+    const result = { entries: 0, examples: /** @type {{name: string, flags: number, localFlags: number, nameTruncated: boolean}[]} */ ([]), truncated: false };
+    for (const entry of this.entries) {
+      if (!entry.hasEncryptionFlag) continue;
+      result.entries++;
+      if (result.examples.length < 20) result.examples.push({
+        name: entry.name.slice(0, 256), flags: entry.flags, localFlags: entry.localFlags, nameTruncated: entry.name.length > 256,
+      });
+      else result.truncated = true;
+    }
+    return result;
   }
 
   /** Whether multiple central-directory entries decode to the same name. */
