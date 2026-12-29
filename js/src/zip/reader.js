@@ -366,6 +366,36 @@ export class ZipArchive {
     return new ZipArchive(bytes, entries, { comment, startOffset: cdOffset, eocdOffset: eocd });
   }
 
+  /** Whether multiple central-directory entries decode to the same name. */
+  hasDuplicateNames() {
+    const seen = new Set();
+    for (const entry of this.entries) {
+      if (seen.has(entry.name)) return true;
+      seen.add(entry.name);
+    }
+    return false;
+  }
+
+  /**
+   * Inventory duplicate decoded names. Examples are bounded; callers can
+   * inspect `entries` for the full list and individual payloads.
+   * @returns {{groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean}}
+   */
+  duplicateNameSummary() {
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    for (const entry of this.entries) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+    const result = { groups: 0, extraEntries: 0, examples: /** @type {{name: string, count: number, nameTruncated: boolean}[]} */ ([]), truncated: false };
+    for (const [name, count] of counts) {
+      if (count < 2) continue;
+      result.groups++;
+      result.extraEntries += count - 1;
+      if (result.examples.length < 20) result.examples.push({ name: name.slice(0, 256), count, nameTruncated: name.length > 256 });
+      else result.truncated = true;
+    }
+    return result;
+  }
+
   /**
    * @param {string} name
    * @returns {boolean}

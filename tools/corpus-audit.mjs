@@ -36,6 +36,7 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   textSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
   masterTextSourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 },
   unassignedTextSources: { page: 0, master: 0, outside: 0, unknown: 0, filesUnavailable: 0, filesWithRiffWarnings: 0 },
+  zipDuplicateEntries: { filesWithDuplicates: 0, groups: 0, extraEntries: 0, filesUnavailable: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -51,7 +52,7 @@ for (const path of files) {
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
       geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding,
-      pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, master: d.master,
+      pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, zipDuplicateEntries: d.zipDuplicateEntries, master: d.master,
       styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
     reports.push(report);
     summary.opened++;
@@ -73,6 +74,10 @@ for (const path of files) {
     for (const key of ['page', 'master', 'outside', 'unknown']) summary.unassignedTextSources[key] += d.unassignedTextSources[key];
     if (!d.unassignedTextSources.available) summary.unassignedTextSources.filesUnavailable++;
     if (d.unassignedTextSources.riffWarnings) summary.unassignedTextSources.filesWithRiffWarnings++;
+    if (!d.zipDuplicateEntries.available) summary.zipDuplicateEntries.filesUnavailable++;
+    if (d.zipDuplicateEntries.groups) summary.zipDuplicateEntries.filesWithDuplicates++;
+    summary.zipDuplicateEntries.groups += d.zipDuplicateEntries.groups;
+    summary.zipDuplicateEntries.extraEntries += d.zipDuplicateEntries.extraEntries;
     summary.pageSizeCandidates += d.pageSizeCandidates.candidates;
     summary.pageSizeConflicts += d.pageSizeCandidates.conflicts.length;
     summary.pageSizeUnresolved += d.pageSizeCandidates.unresolved;

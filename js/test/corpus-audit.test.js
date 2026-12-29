@@ -29,6 +29,24 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.summary.masterTextMissingSize, report.files[0].master.textFallbacks.missingSize);
 });
 
+test('corpus audit: duplicate ZIP entry names are counted and listed', () => {
+  const archive = CdrArchive.open(new Uint8Array(readFileSync(sample)));
+  const entry = archive.zip.entry('previews/thumbnail.png');
+  const clone = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(entry)), entry));
+  clone.setData(Uint8Array.of(1, 2, 3));
+  archive.zip.entries.push(clone);
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-duplicate-'));
+  try {
+    const file = path.join(dir, 'duplicate.cdr');
+    writeFileSync(file, writeArchive(archive.zip));
+    const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
+    assert.deepEqual(report.summary.zipDuplicateEntries, { filesWithDuplicates: 1, groups: 1, extraEntries: 1, filesUnavailable: 0 });
+    assert.deepEqual(report.files[0].zipDuplicateEntries, { available: true, groups: 1, extraEntries: 1,
+      examples: [{ name: 'previews/thumbnail.png', count: 2, nameTruncated: false }], truncated: false });
+    assert.ok(report.files[0].warnings.some(warning => /duplicate entry name/.test(warning)));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('corpus audit: reports provisional text styles in req06 v15', () => {
   const sample15 = fileURLToPath(new URL('../../samples/req06_text_sizes/req06_text_sizes_v15.cdr', import.meta.url));
   const report = JSON.parse(execFileSync(process.execPath, [script, sample15], { encoding: 'utf8' }));
@@ -60,6 +78,8 @@ test('corpus audit: object text records are counted separately for content and m
     const report = JSON.parse(execFileSync(process.execPath, [script, file, '--verify-zip-crc'], { encoding: 'utf8' }));
     assert.equal(report.summary.textSourceIssues.invalid, 1);
     assert.equal(report.summary.masterTextSourceIssues.invalid, 1);
+    assert.deepEqual(report.summary.zipDuplicateEntries, { filesWithDuplicates: 0, groups: 0, extraEntries: 0, filesUnavailable: 1 });
+    assert.equal(report.files[0].zipDuplicateEntries.available, false);
     assert.equal(report.files[0].textDecoding.sourceIssues.invalid, 1);
     assert.equal(report.files[0].master.textDecoding.sourceIssues.invalid, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }

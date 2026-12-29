@@ -17,6 +17,7 @@ import { isZipRoundTripExact, writeArchive } from '../src/zip/writer.js';
 import { inflateRaw, inflateZlib, adler32 } from '../src/zip/inflate.js';
 import { crc32 } from '../src/zip/crc32.js';
 import { CdrDocument } from '../src/model/document.js';
+import { patchLodaOutlineColor } from '../src/payload/loda.js';
 import { openDocument } from '../../web/convert.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -279,6 +280,95 @@ test('zip: optional CRC verification checks stored and deflated entries, includi
   assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true }), /CRC-32 mismatch/);
   assert.doesNotThrow(() => CdrDocument.open(bytes, { verifyZipCrc: true }));
   assert.throws(() => CdrDocument.open(damaged, { verifyZipCrc: true, maxZipEntries: 0 }), /maxZipEntries/);
+});
+
+test('zip: duplicate stream names are diagnosed and object or archive edits are refused', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const source = CdrDocument.open(original);
+  const object = [...source.objects()].find(item => item.refs.loda);
+  const ref = object.refs.loda;
+  const zip = ZipArchive.parse(original);
+  const first = zip.entry(ref.stream);
+  const changed = Uint8Array.from(first.data());
+  patchLodaOutlineColor(changed.subarray(ref.offset, ref.offset + ref.size), [255, 0, 0, 0]);
+  const duplicate = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(first)), first));
+  duplicate.setData(changed);
+  zip.entries.push(duplicate);
+  const bytes = writeArchive(zip);
+  const parsed = ZipArchive.parse(bytes);
+  parsed.verifyCrc();
+  assert.equal(isZipRoundTripExact(parsed, bytes), true, 'duplicate names are distinct from byte-preservation checks');
+  assert.equal(parsed.hasDuplicateNames(), true);
+  assert.deepEqual(parsed.duplicateNameSummary(), { groups: 1, extraEntries: 1,
+    examples: [{ name: ref.stream, count: 2, nameTruncated: false }], truncated: false });
+  assert.equal(parsed.entries.filter(entry => entry.name === ref.stream).length, 2);
+  assert.deepEqual(parsed.read(ref.stream), changed, 'this reader explicitly selects the last decoded name');
+  const doc = CdrDocument.open(bytes, { verifyZipCrc: true });
+  const current = [...doc.objects()].find(item => item.refs.loda);
+  assert.deepEqual(current.stroke.color, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
+  assert.ok(doc.diagnostics().warnings.some(warning => /ZIP contains 1 duplicate entry/.test(warning)));
+  assert.deepEqual(doc.diagnostics().zipDuplicateEntries, { available: true, groups: 1, extraEntries: 1,
+    examples: [{ name: ref.stream, count: 2, nameTruncated: false }], truncated: false });
+  assert.deepEqual(doc.write(), bytes, 'unmodified original is still byte-exact');
+  const before = Uint8Array.from(doc.archive.read(ref.stream));
+  const model = JSON.stringify(current.toJSON());
+  for (const operation of [
+    () => doc.translateObjectMm(current, 1, 0),
+    () => doc.rotateObjectDeg(current, 45),
+    () => doc.scaleObject(current, 2, 2),
+    () => doc.setObjectOutlineWidth(current, 1.13),
+    () => doc.setObjectOutlineColor(current, { c: 0, m: 0, y: 0, k: 255 }),
+  ]) assert.throws(operation, /duplicate entry names/);
+  assert.equal(doc.archive.isModified, false);
+  assert.deepEqual(doc.archive.read(ref.stream), before);
+  assert.equal(JSON.stringify(current.toJSON()), model);
+  for (const mode of ['replacement', 'mutable', 'zip']) {
+    const fresh = CdrDocument.open(bytes, { verifyZipCrc: true });
+    const path = 'previews/thumbnail.png';
+    if (mode === 'replacement') fresh.archive.replaceEntry(path, Uint8Array.of(1));
+    if (mode === 'mutable') fresh.archive.mutableStream(path)[0] ^= 1;
+    if (mode === 'zip') fresh.archive.zip.entry(path).setData(Uint8Array.of(1));
+    const pending = Uint8Array.from(fresh.archive.read(path));
+    assert.throws(() => fresh.write(), /cannot rewrite ZIP with duplicate entry names/, mode);
+    assert.equal(fresh.archive.isModified, true);
+    assert.deepEqual(fresh.archive.read(path), pending);
+  }
+});
+
+test('zip: duplicate unrelated entries also block supported fill edits', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're03_rect_fill_c100.cdr')));
+  const zip = ZipArchive.parse(original);
+  const entry = zip.entry('previews/thumbnail.png');
+  const duplicate = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(entry)), entry));
+  duplicate.setData(Uint8Array.from(entry.data()));
+  zip.entries.push(duplicate);
+  const doc = CdrDocument.open(writeArchive(zip), { verifyZipCrc: true });
+  const object = [...doc.objects()].find(item => item.refs.loda);
+  assert.ok(object.fill);
+  const before = Uint8Array.from(doc.archive.streamByPath(object.refs.loda.stream));
+  assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /duplicate entry names/);
+  assert.equal(doc.archive.isModified, false);
+  assert.deepEqual(doc.archive.streamByPath(object.refs.loda.stream), before);
+});
+
+test('zip: duplicate-name summaries bound examples and preserve exact totals', () => {
+  const zip = ZipArchive.parse(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const entry = zip.entries[0];
+  for (let index = 0; index < 21; index++) {
+    const name = index === 0 ? 'a'.repeat(300) : `duplicate-${index}`;
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const clone = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(entry)), entry, { name }));
+      zip.entries.push(clone);
+    }
+  }
+  const summary = zip.duplicateNameSummary();
+  assert.equal(summary.groups, 21);
+  assert.equal(summary.extraEntries, 21);
+  assert.equal(summary.examples.length, 20);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.examples[0].name.length, 256);
+  assert.equal(summary.examples[0].nameTruncated, true);
+  assert.equal(summary.examples[1].nameTruncated, false);
 });
 
 test('zip: valid ZIP64 end record remains readable', () => {

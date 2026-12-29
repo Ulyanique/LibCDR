@@ -132,6 +132,10 @@ export declare class ZipArchive {
   readonly entries: ZipEntry[];
   readonly comment: Uint8Array;
   readonly names: string[];
+  /** True when decoded central-directory names are repeated. */
+  hasDuplicateNames(): boolean;
+  /** Counts duplicate names and extra entries; examples are capped at 20 and names at 256 characters. */
+  duplicateNameSummary(): { groups: number; extraEntries: number; examples: { name: string; count: number; nameTruncated: boolean }[]; truncated: boolean };
   has(name: string): boolean;
   entry(name: string): ZipEntry | undefined;
   read(name: string): Uint8Array;
@@ -1260,6 +1264,9 @@ export interface DocumentDiagnostics {
   unassignedTextSources: { available: boolean; riffWarnings: number; page: number; master: number; outside: number; unknown: number;
     examples: { chunkOffset: number; pageOffset: number | null; parentForm: string | null;
       scope: 'page' | 'master' | 'outside' | 'unknown' }[]; truncated: boolean };
+  /** Duplicate decoded ZIP names; this reader uses the last entry. Examples and names are bounded. */
+  zipDuplicateEntries: { available: boolean; groups: number; extraEntries: number;
+    examples: { name: string; count: number; nameTruncated: boolean }[]; truncated: boolean };
   /** Provisional page-level loda observations; neither candidates nor conflicts change page size or SVG. */
   pageSizeCandidates: { inspected: number; candidates: number; unresolved: number;
     conflicts: { page: number; modelMm: { width: number; height: number };

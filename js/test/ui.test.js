@@ -229,6 +229,17 @@ test('ui: ZIP data that cannot be rewritten safely is visible in the warning not
   assert.equal(byId(document, 'viewer-page').hidden, false);
 });
 
+test('ui: duplicate ZIP entry names are reported without hiding the document', async () => {
+  const archive = CdrArchive.open(page('re02_rect.cdr'));
+  const entry = archive.zip.entry('previews/thumbnail.png');
+  const clone = /** @type {import('../src/zip/reader.js').ZipEntry} */ (Object.assign(Object.create(Object.getPrototypeOf(entry)), entry));
+  clone.setData(Uint8Array.of(1, 2, 3));
+  archive.zip.entries.push(clone);
+  drop(window, new File([writeArchive(archive.zip)], 'duplicate-entry.cdr', { type: 'application/zip' }));
+  await until(() => /ZIP contains 1 duplicate entry name/.test(byId(document, 'notice').textContent ?? ''), 'the duplicate ZIP warning');
+  assert.equal(byId(document, 'viewer-page').hidden, false);
+});
+
 test('ui: an oversized BMP preview reports the limit without hiding the CDR', async () => {
   const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
   const archive = CdrArchive.open(page(name));

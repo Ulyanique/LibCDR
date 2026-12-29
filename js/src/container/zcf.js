@@ -510,6 +510,7 @@ export class CdrArchive {
   toBytes(options = {}) {
     if (!this.isModified) return this.bytes;
     if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents cannot be rewritten');
+    if (this.zip.hasDuplicateNames()) throw new EditError('cannot rewrite ZIP with duplicate entry names; readers may select different entries');
     // Test the original ZIP rather than the mutable entry objects: setData()
     // changes their metadata. The current writer normalizes some structures
     // (e.g. ZIP64, data descriptors, prefixes and trailing bytes); refuse to

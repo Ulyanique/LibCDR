@@ -218,6 +218,13 @@ edited; ZIP64 and inconsistent descriptors remain unsupported. The check is
 conservative: matching the original does not prove that
 opaque entry extra fields remain semantically valid after a deliberate edit.
 Low-level `writeArchive()` does not apply this safeguard and may be lossy.
+Duplicate decoded ZIP entry names are reported in `doc.diagnostics().zipDuplicateEntries`,
+the corpus audit and the UI. This reader selects the last entry for a name;
+other tools may behave differently, and Corel's selection has not been verified.
+Object edits and modified document writes are refused for any duplicate name,
+even when the copies are identical or unrelated to the edit. Unmodified writes
+still return the original bytes. This detects exact decoded names, not aliases
+caused by case-folding, path normalization or other reader conventions.
 When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives
 a copy; its returned raw DEFLATE is decompressed with an output bound and
 compared to the original bytes. Invalid, oversized or different output is

@@ -588,6 +588,10 @@ export class CdrDocument {
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
     if (archive.zip) {
+      const duplicateNames = archive.zip.duplicateNameSummary();
+      if (duplicateNames.groups) {
+        this.warnings.push(`ZIP contains ${duplicateNames.groups} duplicate entry name(s); this reader selects the last, and object edits and modified writes are refused`);
+      }
       try {
         if (!archive._originalZipRoundTripExact()) {
           this.warnings.push('ZIP container cannot be rewritten byte-exactly before edits; modified writes will be refused');
@@ -936,6 +940,7 @@ export class CdrDocument {
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
    *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
+   *   zipDuplicateEntries: {available: boolean, groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean},
    *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
    *     conflicts: {page: number, modelMm: {width: number, height: number},
    *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
@@ -983,6 +988,9 @@ export class CdrDocument {
       textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
       textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
       unassignedTextSources: this._unassignedTextSources(),
+      zipDuplicateEntries: this.archive.zip
+        ? { available: true, ...this.archive.zip.duplicateNameSummary() }
+        : { available: false, groups: 0, extraEntries: 0, examples: [], truncated: false },
       pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
@@ -1260,6 +1268,9 @@ export class CdrDocument {
    */
   _assertExclusivePayloads(refs) {
     if (!refs.length) return;
+    if (this.archive.zip?.hasDuplicateNames()) {
+      throw new EditError('cannot edit object in ZIP with duplicate entry names; readers may select different entries');
+    }
     if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingReferenceIndexEdit()) {
       throw new EditError('cannot verify payload ownership: RIFF index or stream mapping is unavailable, has warnings, or has pending edits');
     }
