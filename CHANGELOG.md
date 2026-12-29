@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Preserve verified 32-bit ZIP data descriptors, with or without signatures,
+  and regenerate them for edited entries; ambiguous and ZIP64 variants remain
+  unsupported.
+
 ### Fixed
 
 - Stage ZIP overrides until serialization succeeds; verify caller-supplied raw

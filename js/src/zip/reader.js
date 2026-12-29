@@ -18,6 +18,7 @@ const SIG_CENTRAL = 0x02014b50;
 const SIG_EOCD = 0x06054b50;
 const SIG_ZIP64_EOCD = 0x06064b50;
 const SIG_ZIP64_LOCATOR = 0x07064b50;
+const SIG_DATA_DESCRIPTOR = 0x08074b50;
 
 /** Compression methods understood by the reader. */
 export const METHOD_STORED = 0;
@@ -73,6 +74,8 @@ export class ZipEntry {
     this.replacement = null;
     /** @type {boolean} true when the entry was parsed with ZIP64 extra fields */
     this.zip64 = Boolean(init.zip64);
+    /** @type {{signed: boolean, localCrc: number, localCompressedSize: number, localUncompressedSize: number}|null} verified 32-bit data descriptor */
+    this.dataDescriptor = init.dataDescriptor ?? null;
   }
 
   /** True for directory entries. */
@@ -308,6 +311,29 @@ export class ZipArchive {
       const dataEnd = dataOffset + compressedSize;
       if (dataEnd > bytes.length) throw new BinaryError('ZIP: entry payload out of bounds');
 
+      // Only recognize unambiguous standard 32-bit descriptors whose fields
+      // match the central directory. Unknown/ZIP64 forms remain readable but
+      // are not claimed by the writer's byte-exact rewrite check.
+      /** @type {{signed: boolean, localCrc: number, localCompressedSize: number, localUncompressedSize: number}|null} */
+      let dataDescriptor = null;
+      const localFlags = view.getUint16(localHeaderOffset + 6, true);
+      const localCrc = view.getUint32(localHeaderOffset + 14, true);
+      const localCompressedSize = view.getUint32(localHeaderOffset + 18, true);
+      const localUncompressedSize = view.getUint32(localHeaderOffset + 22, true);
+      if ((flags & 8) && (localFlags & 8) && !zip64 &&
+          (localCrc === 0 || localCrc === crc) &&
+          (localCompressedSize === 0 || localCompressedSize === compressedSize) &&
+          (localUncompressedSize === 0 || localUncompressedSize === uncompressedSize)) {
+        /** @param {number} start */
+        const matches = (start) => start + 12 <= cdOffset &&
+          view.getUint32(start, true) === crc &&
+          view.getUint32(start + 4, true) === compressedSize &&
+          view.getUint32(start + 8, true) === uncompressedSize;
+        const unsigned = matches(dataEnd);
+        const signed = dataEnd + 16 <= cdOffset && view.getUint32(dataEnd, true) === SIG_DATA_DESCRIPTOR && matches(dataEnd + 4);
+        if (signed !== unsigned) dataDescriptor = { signed, localCrc, localCompressedSize, localUncompressedSize };
+      }
+
       entries.push(
         new ZipEntry({
           name: decodeName(nameBytes),
@@ -330,6 +356,7 @@ export class ZipArchive {
           dataOffset,
           rawData: bytes.subarray(dataOffset, dataEnd),
           zip64,
+          dataDescriptor,
         }),
       );
 

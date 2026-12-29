@@ -20,6 +20,7 @@ const SIG_LOCAL = 0x04034b50;
 const SIG_CENTRAL = 0x02014b50;
 const SIG_EOCD = 0x06054b50;
 const FLAG_DATA_DESCRIPTOR = 0x0008;
+const SIG_DATA_DESCRIPTOR = 0x08074b50;
 const FLAG_UTF8 = 0x0800;
 
 /**
@@ -103,7 +104,8 @@ function zipArchiveChunks(archive, options = {}) {
     let compressed;
     let uncompressedSize = entry.uncompressedSize;
     let compressedSize = entry.compressedSize;
-    let flags = entry.flags & ~FLAG_DATA_DESCRIPTOR;
+    const descriptor = (entry.flags & FLAG_DATA_DESCRIPTOR) ? entry.dataDescriptor : null;
+    let flags = descriptor ? entry.flags : entry.flags & ~FLAG_DATA_DESCRIPTOR;
     if (nameBytes.length === entry.name.length && !isAscii(entry.name)) {
       // Non-ASCII names keep the UTF-8 flag even when byte length matches.
       flags |= FLAG_UTF8;
@@ -160,9 +162,9 @@ function zipArchiveChunks(archive, options = {}) {
     writeU16(header, 8, method);
     writeU16(header, 10, entry.time);
     writeU16(header, 12, entry.date);
-    writeU32(header, 14, crcValue);
-    writeU32(header, 18, compressedSize);
-    writeU32(header, 22, uncompressedSize);
+    writeU32(header, 14, descriptor && descriptor.localCrc === 0 ? 0 : crcValue);
+    writeU32(header, 18, descriptor && descriptor.localCompressedSize === 0 ? 0 : compressedSize);
+    writeU32(header, 22, descriptor && descriptor.localUncompressedSize === 0 ? 0 : uncompressedSize);
     writeU16(header, 26, nameBytes.length);
     writeU16(header, 28, localExtra.length);
     header.set(nameBytes, 30);
@@ -171,6 +173,16 @@ function zipArchiveChunks(archive, options = {}) {
     const localOffset = offset;
     chunks.push(header, compressed);
     offset += header.length + compressed.length;
+    if (descriptor) {
+      const dataDescriptor = new Uint8Array(descriptor.signed ? 16 : 12);
+      const at = descriptor.signed ? 4 : 0;
+      if (descriptor.signed) writeU32(dataDescriptor, 0, SIG_DATA_DESCRIPTOR);
+      writeU32(dataDescriptor, at, crcValue);
+      writeU32(dataDescriptor, at + 4, compressedSize);
+      writeU32(dataDescriptor, at + 8, uncompressedSize);
+      chunks.push(dataDescriptor);
+      offset += dataDescriptor.length;
+    }
 
     written.push({
       entry,

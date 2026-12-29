@@ -209,9 +209,13 @@ ZIP with only the touched entries re-encoded. An unmodified write returns the
 original bytes. Before a modified write, the original ZIP is reserialized and
 compared byte-for-byte without allocating a second full archive; if the writer
 would normalize it, `EditError` is thrown and pending edits remain in memory.
-The warning is also exposed in `doc.diagnostics()` and the UI. For example,
-ZIP64 end records, data descriptors and bytes after the archive can trigger this
-refusal. The check is conservative: matching the original does not prove that
+The warning is also exposed in `doc.diagnostics()` and the UI. ZIP64 end
+records, unrecognized data descriptors and bytes after the archive can trigger
+this refusal. Unambiguous 32-bit descriptors with or without a signature are
+supported when their CRC and sizes match the central directory and the local
+header fields are zero or consistent. They are regenerated when the entry is
+edited; ZIP64 and inconsistent descriptors remain unsupported. The check is
+conservative: matching the original does not prove that
 opaque entry extra fields remain semantically valid after a deliberate edit.
 Low-level `writeArchive()` does not apply this safeguard and may be lossy.
 When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives

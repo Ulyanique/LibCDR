@@ -108,6 +108,8 @@ export declare class ZipEntry {
   diskStart: number;
   internalAttributes: number;
   externalAttributes: number;
+  /** Verified 32-bit data descriptor; null when absent or unrecognized. */
+  readonly dataDescriptor: { signed: boolean; localCrc: number; localCompressedSize: number; localUncompressedSize: number } | null;
   readonly isDirectory: boolean;
   readonly isModified: boolean;
   data(): Uint8Array;

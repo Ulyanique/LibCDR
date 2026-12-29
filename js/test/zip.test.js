@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { deflateRawSync, deflateSync } from 'node:zlib';
+import { deflateRawSync, deflateSync, inflateRawSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +32,45 @@ function assertBytesEqual(a, b, message) {
   for (let i = 0; i < a.length; i += 1) {
     if (a[i] !== b[i]) assert.fail(`${message}: byte ${i} differs (${a[i]} != ${b[i]})`);
   }
+}
+
+/**
+ * Add a standard descriptor to one real sample entry, fixing ZIP offsets.
+ * @param {Uint8Array} original
+ * @param {string} entryPath
+ * @param {boolean} signed
+ * @param {boolean} localValues
+ */
+function withDataDescriptor(original, entryPath, signed, localValues) {
+  const zip = ZipArchive.parse(original);
+  const entry = zip.entry(entryPath);
+  assert.ok(entry);
+  const at = entry.dataOffset + entry.compressedSize;
+  const length = signed ? 16 : 12;
+  const bytes = new Uint8Array(original.length + length);
+  bytes.set(original.subarray(0, at));
+  bytes.set(original.subarray(at), at + length);
+  const view = new DataView(bytes.buffer);
+  let descriptor = at;
+  if (signed) { view.setUint32(descriptor, 0x08074b50, true); descriptor += 4; }
+  view.setUint32(descriptor, entry.crc, true);
+  view.setUint32(descriptor + 4, entry.compressedSize, true);
+  view.setUint32(descriptor + 8, entry.uncompressedSize, true);
+  view.setUint16(entry.localHeaderOffset + 6, entry.flags | 8, true);
+  if (!localValues) {
+    view.setUint32(entry.localHeaderOffset + 14, 0, true);
+    view.setUint32(entry.localHeaderOffset + 18, 0, true);
+    view.setUint32(entry.localHeaderOffset + 22, 0, true);
+  }
+  let central = zip.centralDirectoryOffset + length;
+  for (const candidate of zip.entries) {
+    if (candidate === entry) view.setUint16(central + 8, candidate.flags | 8, true);
+    const local = view.getUint32(central + 42, true);
+    if (local >= at) view.setUint32(central + 42, local + length, true);
+    central += 46 + view.getUint16(central + 28, true) + view.getUint16(central + 30, true) + view.getUint16(central + 32, true);
+  }
+  view.setUint32(zip.eocdOffset + length + 16, zip.centralDirectoryOffset + length, true);
+  return bytes;
 }
 
 test('crc32 matches known values', () => {
@@ -284,6 +323,82 @@ test('zip: valid ZIP64 end record remains readable', () => {
   assert.equal(ZipArchive.parse(entryBytes).entries[0].uncompressedSize, archive.entries[0].uncompressedSize);
 });
 
+test('zip: verified signed and unsigned 32-bit descriptors survive object edits', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const entryPath = 'content/data/page1.dat';
+  /** @type {('store'|'deflate')[]} */
+  const compressions = ['store', 'deflate'];
+  for (const signed of [false, true]) for (const localValues of [false, true]) for (const compression of compressions) {
+    const source = withDataDescriptor(original, entryPath, signed, localValues);
+    const parsed = ZipArchive.parse(source);
+    parsed.verifyCrc();
+    assert.equal(parsed.entry(entryPath).dataDescriptor?.signed, signed);
+    assert.equal(isZipRoundTripExact(parsed, source), true);
+    assert.deepEqual(writeArchive(parsed), source);
+    const doc = CdrDocument.open(source, { verifyZipCrc: true });
+    assert.equal(doc.diagnostics().warnings.some(warning => warning.includes('ZIP container cannot be rewritten')), false);
+    const object = [...doc.objects()].find(item => item.refs.loda);
+    assert.equal(object.refs.loda.stream, entryPath);
+    doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 });
+    const output = doc.write({ compression, deflateRaw: data => new Uint8Array(deflateRawSync(data)) });
+    const written = ZipArchive.parse(output);
+    written.verifyCrc();
+    const entry = written.entry(entryPath);
+    assert.equal(entry.dataDescriptor?.signed, signed);
+    assert.equal(entry.method, compression === 'deflate' ? 8 : 0);
+    const header = new DataView(output.buffer, output.byteOffset + entry.localHeaderOffset, 30);
+    assert.equal(header.getUint32(14, true), localValues ? entry.crc : 0);
+    assert.equal(header.getUint32(18, true), localValues ? entry.compressedSize : 0);
+    assert.equal(header.getUint32(22, true), localValues ? entry.uncompressedSize : 0);
+    if (compression === 'deflate') assert.deepEqual(new Uint8Array(inflateRawSync(entry.rawData)), written.read(entryPath));
+    const reopened = CdrDocument.open(output, { verifyZipCrc: true });
+    const saved = [...reopened.objects()].find(item => item.refs.loda);
+    assert.deepEqual(saved.stroke.color, { space: 'cmyk', c: 255, m: 0, y: 0, k: 0 });
+  }
+});
+
+test('zip: untouched descriptors stay byte-exact when another entry changes', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const entryPath = 'content/data/page1.dat';
+  for (const signed of [false, true]) {
+    const source = withDataDescriptor(original, entryPath, signed, false);
+    const before = ZipArchive.parse(source).entry(entryPath);
+    const length = signed ? 16 : 12;
+    const descriptorBytes = source.subarray(before.dataOffset + before.compressedSize, before.dataOffset + before.compressedSize + length);
+    const doc = CdrDocument.open(source);
+    doc.archive.replaceEntry('previews/thumbnail.png', Uint8Array.of(7, 8, 9));
+    const output = doc.write();
+    const zip = ZipArchive.parse(output);
+    zip.verifyCrc();
+    const after = zip.entry(entryPath);
+    assert.equal(after.dataDescriptor?.signed, signed);
+    assert.deepEqual(output.subarray(after.dataOffset + after.compressedSize, after.dataOffset + after.compressedSize + length), descriptorBytes);
+    assert.deepEqual(after.rawData, before.rawData);
+  }
+});
+
+test('zip: mismatched data descriptors remain readable but cannot be rewritten silently', () => {
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  const entryPath = 'content/data/page1.dat';
+  for (const failure of ['descriptor-crc', 'local-size']) {
+    const bytes = withDataDescriptor(original, entryPath, true, false);
+    const entry = ZipArchive.parse(bytes).entry(entryPath);
+    const view = new DataView(bytes.buffer);
+    if (failure === 'descriptor-crc') view.setUint32(entry.dataOffset + entry.compressedSize + 4, entry.crc ^ 1, true);
+    if (failure === 'local-size') view.setUint32(entry.localHeaderOffset + 18, entry.compressedSize + 1, true);
+    const zip = ZipArchive.parse(bytes);
+    zip.verifyCrc();
+    assert.equal(zip.entry(entryPath).dataDescriptor, null);
+    assert.equal(isZipRoundTripExact(zip, bytes), false);
+    const doc = CdrDocument.open(bytes, { verifyZipCrc: true });
+    assert.ok(doc.diagnostics().warnings.some(warning => warning.includes('ZIP container cannot be rewritten')));
+    assert.deepEqual(doc.write(), bytes);
+    const object = [...doc.objects()].find(item => item.refs.loda);
+    doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 });
+    assert.throws(() => doc.write(), /cannot rewrite ZIP without changing original container bytes/);
+  }
+});
+
 test('zip: document writer refuses to discard ZIP64 or trailing container data', () => {
   const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
   const zip = ZipArchive.parse(original);
@@ -311,32 +426,8 @@ test('zip: document writer refuses to discard ZIP64 or trailing container data',
   view.setUint16(end + 86, 0xffff, true);
   view.setUint32(end + 88, 0xffffffff, true);
   view.setUint32(end + 92, 0xffffffff, true);
-  // Real data descriptor after the first entry, with following local offsets
-  // and the central-directory location adjusted for the inserted bytes.
-  const first = zip.entries[0];
-  const at = first.dataOffset + first.compressedSize;
-  const descriptor = new Uint8Array(original.length + 16);
-  descriptor.set(original.subarray(0, at));
-  descriptor.set(original.subarray(at), at + 16);
-  const descView = new DataView(descriptor.buffer);
-  descView.setUint32(at, 0x08074b50, true);
-  descView.setUint32(at + 4, first.crc, true);
-  descView.setUint32(at + 8, first.compressedSize, true);
-  descView.setUint32(at + 12, first.uncompressedSize, true);
-  descView.setUint16(first.localHeaderOffset + 6, first.flags | 8, true);
-  descView.setUint32(first.localHeaderOffset + 14, 0, true);
-  descView.setUint32(first.localHeaderOffset + 18, 0, true);
-  descView.setUint32(first.localHeaderOffset + 22, 0, true);
-  let central = zip.centralDirectoryOffset + 16;
-  for (let i = 0; i < zip.entries.length; i++) {
-    if (i === 0) descView.setUint16(central + 8, first.flags | 8, true);
-    const local = descView.getUint32(central + 42, true);
-    if (local >= at) descView.setUint32(central + 42, local + 16, true);
-    central += 46 + descView.getUint16(central + 28, true) + descView.getUint16(central + 30, true) + descView.getUint16(central + 32, true);
-  }
-  descView.setUint32(end + 16 + 16, zip.centralDirectoryOffset + 16, true);
   /** @type {[string, Uint8Array][]} */
-  const variants = [['trailing', trailing], ['ZIP64', zip64], ['data descriptor', descriptor]];
+  const variants = [['trailing', trailing], ['ZIP64', zip64]];
   for (const [label, bytes] of variants) {
     assert.equal(isZipRoundTripExact(ZipArchive.parse(bytes), bytes), false, label);
     for (const mode of ['object', 'replacement', 'zip']) {
