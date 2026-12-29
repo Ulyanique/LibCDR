@@ -214,6 +214,14 @@ ZIP64 end records, data descriptors and bytes after the archive can trigger this
 refusal. The check is conservative: matching the original does not prove that
 opaque entry extra fields remain semantically valid after a deliberate edit.
 Low-level `writeArchive()` does not apply this safeguard and may be lossy.
+When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives
+a copy; its returned raw DEFLATE is decompressed with an output bound and
+compared to the original bytes. Invalid, oversized or different output is
+rejected. Verification costs additional CPU and temporary memory; it does not
+sandbox a caller-supplied function or prove that its output has no trailing
+unused bytes. Archive overrides are staged before serialization, so a normal
+failure leaves pending streams and their existing buffer identities intact;
+a callback that itself mutates the archive remains the caller's responsibility.
 
 ### 4.5 Embedded rasters
 

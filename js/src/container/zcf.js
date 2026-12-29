@@ -517,18 +517,34 @@ export class CdrArchive {
     if (!this._originalZipRoundTripExact()) {
       throw new EditError('cannot rewrite ZIP without changing original container bytes outside the requested edits');
     }
-    this.flush();
-    // Apply overrides to a shallow copy of the entry list.
-    const entriesByName = new Map(this.zip.entries.map((e) => [e.name, e]));
-    for (const [path, bytes] of this._entryOverrides) {
-      const entry = entriesByName.get(path);
-      if (!entry) throw new BinaryError(`cannot write unknown entry '${path}'`);
-      entry.setData(bytes);
+    // Prepare replacement entries without mutating the exposed ZIP entries or
+    // flushing pending stream buffers. A failed compressor or invalid entry
+    // must leave callers' existing buffers and pending state untouched.
+    const overrides = new Map([...this._entryOverrides, ...this._streamOverrides]);
+    const stagedEntries = [...this.zip.entries];
+    const indexes = new Map(stagedEntries.map((entry, index) => [entry.name, index]));
+    for (const [path, bytes] of overrides) {
+      const index = indexes.get(path);
+      if (index === undefined) throw new BinaryError(`cannot write unknown entry '${path}'`);
+      const original = stagedEntries[index];
+      const staged = /** @type {import('../zip/reader.js').ZipEntry} */ (
+        Object.assign(Object.create(Object.getPrototypeOf(original)), original)
+      );
+      staged.replacement = bytes;
+      stagedEntries[index] = staged;
     }
-    return writeArchive(this.zip, {
+    const stagedZip = new ZipArchive(this.zip.bytes, stagedEntries, {
+      comment: this.zip.comment,
+      startOffset: this.zip.centralDirectoryOffset,
+      eocdOffset: this.zip.eocdOffset,
+    });
+    const result = writeArchive(stagedZip, {
       compression: options.compression ?? 'preserve',
       deflateRaw: options.deflateRaw,
     });
+    this.flush();
+    for (const [path, bytes] of this._entryOverrides) this.zip.entry(path).setData(bytes);
+    return result;
   }
 
   /** Container summary for `info`. */

@@ -1353,7 +1353,7 @@ export declare class CdrDocument {
   }) | null;
   toJSON(): Record<string, unknown>;
   toSVG(options?: SvgOptions): string;
-  /** Modified writes reject ZIPs the writer cannot reproduce byte-for-byte before edits; unmodified writes return original bytes. */
+  /** Modified writes reject non-reproducible ZIPs and validate custom DEFLATE output; unmodified writes return original bytes. */
   write(options?: {
     compression?: 'preserve' | 'store' | 'deflate';
     deflateRaw?: (data: Uint8Array) => Uint8Array;

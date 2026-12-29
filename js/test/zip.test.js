@@ -74,6 +74,105 @@ test('inflate limits output while decoding rather than after allocating it', () 
   assert.throws(() => inflateRaw(new Uint8Array(deflateRawSync(Buffer.from('a'))), { maxSize: 0 }), /exceeds maxSize/);
 });
 
+test('zip: rejected compressors preserve pending streams and allow a correct retry', () => {
+  /** @type {[string, (data: Uint8Array) => Uint8Array][]} */
+  const compressors = [
+    ['invalid bytes', () => Uint8Array.of(1, 2, 3)],
+    ['wrong content', () => new Uint8Array(deflateRawSync(Buffer.from('wrong content')))],
+    ['mutated input', data => { data.fill(0); return new Uint8Array(deflateRawSync(data)); }],
+    ['wrong return type', /** @type {any} */ (() => [1, 2, 3])],
+    ['throws', () => { throw new Error('compressor failed'); }],
+  ];
+  const original = new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr')));
+  for (const [label, compressor] of compressors) {
+    const doc = CdrDocument.open(original);
+    const archive = doc.archive;
+    const path = 'content/data/page1.dat';
+    const held = archive.mutableStream(path);
+    held[held.length - 1] ^= 1;
+    const pending = Uint8Array.from(held);
+    const entry = archive.zip.entry(path);
+    assert.equal(entry.isModified, false);
+    assert.throws(() => doc.write({ compression: 'deflate', deflateRaw: compressor }), /deflateRaw|compressor failed/, label);
+    assert.equal(archive.isModified, true);
+    assert.equal(entry.isModified, false, `${label}: ZIP metadata was not changed`);
+    assert.equal(archive.mutableStream(path), held, `${label}: held buffer remains current`);
+    assert.deepEqual(archive.read(path), pending);
+    held[held.length - 1] ^= 1;
+    const expected = Uint8Array.from(held);
+    const written = doc.write({ compression: 'deflate', deflateRaw: data => new Uint8Array(deflateRawSync(data)) });
+    const reopened = ZipArchive.parse(written);
+    reopened.verifyCrc();
+    assert.deepEqual(reopened.read(path), expected, `${label}: subsequent changes survive retry`);
+  }
+});
+
+test('zip: late compression failure does not partially flush multiple pending entries', () => {
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const archive = doc.archive;
+  const paths = ['content/data/page1.dat', 'previews/thumbnail.png'];
+  const held = paths.map(path => archive.mutableStream(path));
+  held.forEach(bytes => { bytes[bytes.length - 1] ^= 1; });
+  const before = held.map(bytes => Uint8Array.from(bytes));
+  const entries = paths.map(path => archive.zip.entry(path));
+  let calls = 0;
+  assert.throws(() => doc.write({ compression: 'deflate', deflateRaw: data => {
+    calls++;
+    if (calls === 2) throw new Error('second compression failed');
+    return new Uint8Array(deflateRawSync(data));
+  } }), /second compression failed/);
+  assert.equal(calls, 2);
+  paths.forEach((path, index) => {
+    assert.equal(archive.mutableStream(path), held[index]);
+    assert.deepEqual(archive.read(path), before[index]);
+    assert.equal(entries[index].isModified, false);
+  });
+  const written = ZipArchive.parse(doc.write());
+  written.verifyCrc();
+  paths.forEach((path, index) => assert.deepEqual(written.read(path), before[index]));
+});
+
+test('zip: compressor can safely reuse the same output buffer across entries', () => {
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const paths = ['previews/thumbnail.png', 'previews/page1.png'];
+  const expected = [new TextEncoder().encode('first payload '.repeat(40)), new TextEncoder().encode('second payload '.repeat(40))];
+  paths.forEach((entryPath, index) => doc.archive.replaceEntry(entryPath, expected[index]));
+  const scratch = new Uint8Array(4096);
+  const result = doc.write({ compression: 'deflate', deflateRaw: data => {
+    const compressed = deflateRawSync(data);
+    scratch.fill(0);
+    scratch.set(compressed);
+    return scratch.subarray(0, compressed.length);
+  } });
+  const zip = ZipArchive.parse(result);
+  zip.verifyCrc();
+  paths.forEach((entryPath, index) => assert.deepEqual(zip.read(entryPath), expected[index]));
+});
+
+test('zip: empty entry can be written with verified raw DEFLATE', () => {
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const entryPath = 'previews/thumbnail.png';
+  doc.archive.replaceEntry(entryPath, new Uint8Array(0));
+  const written = doc.write({ compression: 'deflate', deflateRaw: data => new Uint8Array(deflateRawSync(data)) });
+  const zip = ZipArchive.parse(written);
+  zip.verifyCrc();
+  assert.deepEqual(zip.read(entryPath), new Uint8Array(0));
+  assert.equal(zip.entry(entryPath).method, 8);
+});
+
+test('zip: an unknown replacement path does not flush other pending streams', () => {
+  const doc = CdrDocument.open(new Uint8Array(readFileSync(path.join(samplesDir, 're02_rect.cdr'))));
+  const entryPath = 'content/data/page1.dat';
+  const held = doc.archive.mutableStream(entryPath);
+  held[0] ^= 1;
+  doc.archive.replaceEntry('not-in-the-archive', Uint8Array.of(1));
+  const before = Uint8Array.from(held);
+  assert.throws(() => doc.write(), /cannot write unknown entry/);
+  assert.equal(doc.archive.mutableStream(entryPath), held);
+  assert.deepEqual(doc.archive.read(entryPath), before);
+  assert.equal(doc.archive.zip.entry(entryPath).isModified, false);
+});
+
 test('zip: forged entry sizes do not drive an upfront allocation or unlimited output', () => {
   const archive = ZipArchive.parse(new Uint8Array(readFileSync(path.join(samplesDir, 'test.cdr'))));
   const entry = archive.entries.find((e) => e.method === 8 && e.uncompressedSize > 1);

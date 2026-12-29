@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stage ZIP overrides until serialization succeeds; verify caller-supplied raw
+  DEFLATE against its input and preserve pending stream buffers on failure.
 - Warn when the original ZIP cannot be reproduced byte-for-byte and refuse
   modified document writes rather than silently normalizing container data.
   Direct low-level `writeArchive()` remains potentially lossy.

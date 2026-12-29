@@ -14,6 +14,7 @@
 
 import { BinaryError, NotImplementedError } from '../errors.js';
 import { crc32 } from './crc32.js';
+import { inflateRaw } from './inflate.js';
 
 const SIG_LOCAL = 0x04034b50;
 const SIG_CENTRAL = 0x02014b50;
@@ -118,7 +119,21 @@ function zipArchiveChunks(archive, options = {}) {
             "compression: 'deflate' requires a deflateRaw(data) implementation",
           );
         }
-        compressed = options.deflateRaw(payload);
+        // A caller-supplied compressor is not assumed to be correct or pure.
+        // Give it a copy, retain a copy of its output, and verify the raw
+        // DEFLATE stream against the unchanged input before writing anything.
+        const encoded = options.deflateRaw(Uint8Array.from(payload));
+        if (!(encoded instanceof Uint8Array)) throw new BinaryError('deflateRaw must return a Uint8Array');
+        compressed = Uint8Array.from(encoded);
+        let decoded;
+        try {
+          decoded = inflateRaw(compressed, { sizeHint: Math.min(payload.length, 1 << 16), maxSize: payload.length });
+        } catch (error) {
+          throw new BinaryError('deflateRaw returned invalid or oversized DEFLATE data', { cause: error });
+        }
+        if (decoded.length !== payload.length || decoded.some((value, index) => value !== payload[index])) {
+          throw new BinaryError('deflateRaw output does not match its input');
+        }
         method = 8;
       } else {
         compressed = payload;
