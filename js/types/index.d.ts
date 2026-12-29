@@ -1270,6 +1270,9 @@ export interface DocumentDiagnostics {
   textLayout: { paragraphFrames: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
   textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
+  /** Document-wide text-link capability: links are not checked or exported to SVG.
+   * This is not evidence of links or their absence, including for undecoded or master text. */
+  textLinks: { checked: false; svgExports: false };
   /** Visible RIFF txsm leaves not examined by a lowered object; may overlap unknownChunks.
    * Classification follows the model, not proven ownership. Examples are capped at 20.
    * riffWarnings counts root-RIFF parser warnings; even zero does not prove complete coverage. */

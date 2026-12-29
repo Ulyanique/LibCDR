@@ -39,6 +39,7 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   zipDuplicateEntries: { filesWithDuplicates: 0, groups: 0, extraEntries: 0, filesUnavailable: 0 },
   zipEncryptionFlags: { filesWithFlags: 0, entries: 0, filesUnavailable: 0 },
   zipHeaderIssues: { filesWithIssues: 0, entries: 0, localSizeComparisonSkipped: 0, filesUnavailable: 0 },
+  textLinks: { filesNotChecked: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
 const chunks = new Map();
@@ -53,7 +54,7 @@ for (const path of files) {
     const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
       spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
-      geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding,
+      geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding, textLinks: d.textLinks,
       pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, zipDuplicateEntries: d.zipDuplicateEntries,
       zipEncryptionFlags: d.zipEncryptionFlags, zipHeaderIssues: d.zipHeaderIssues, master: d.master,
       styles: d.styles, unknownChunks: d.unknownChunks, warnings: doc.warnings };
@@ -73,6 +74,7 @@ for (const path of files) {
     summary.textParagraphFrames += d.textLayout.paragraphFrames;
     summary.textUniformStyleObjects += d.textLayout.uniformStyleObjects;
     summary.textDecodingObjects += d.textDecoding.textObjects;
+    if (!d.textLinks.checked) summary.textLinks.filesNotChecked++;
     for (const key of Object.keys(summary.textSourceIssues)) summary.textSourceIssues[key] += d.textDecoding.sourceIssues[key];
     for (const key of ['page', 'master', 'outside', 'unknown']) summary.unassignedTextSources[key] += d.unassignedTextSources[key];
     if (!d.unassignedTextSources.available) summary.unassignedTextSources.filesUnavailable++;

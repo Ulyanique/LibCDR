@@ -225,6 +225,9 @@ test('detection: paragraph frame layout is counted separately for master and nes
   assert.equal(report.master.textLayout.uniformStyleObjects, 1);
   assert.equal(report.textDecoding.textObjects, 5);
   assert.equal(report.master.textDecoding.textObjects, 1);
+  assert.deepEqual(report.textLinks, { checked: false, svgExports: false });
+  assert.deepEqual(open('re01_empty.cdr').diagnostics().textLinks, { checked: false, svgExports: false },
+    'not checked does not imply the presence or absence of links');
 });
 
 test('detection: master uncertainties are reported without merging them into page diagnostics', () => {

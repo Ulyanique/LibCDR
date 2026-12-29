@@ -530,6 +530,9 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'facts').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'notice').textContent ?? '', /разные стили отдельных фрагментов пока не воспроизводятся/);
   assert.match(byId(document, 'notice').textContent ?? '', /символы разной ширины могут искажаться/);
+  assert.match(byId(document, 'facts').textContent ?? '', /Текстовые ссылки\s*не проверены/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Ссылочные свойства текста не проверяются и не экспортируются в SVG.*не означает, что ссылки присутствуют/);
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые ссылки.*наличие ссылок неизвестно/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: возможны ошибки декодирования\s*5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текст: один стиль на объект\s*5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Абзацный текст: без вёрстки\s*1/);
@@ -607,8 +610,29 @@ test('ui: unrecognised object text records are visible on content and master pag
   await until(() => /Текстовые записи требуют проверки: 1/.test(byId(document, 'notice').textContent ?? ''), 'text source warning');
   assert.match(byId(document, 'facts').textContent ?? '', /Текстовые записи: требуют проверки\s*1/);
   assert.match(byId(document, 'notice').textContent ?? '', /Мастер-страница: текстовых записей требуют проверки — 1/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Ссылочные свойства текста не проверяются/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые записи: требуют проверки.*ошибки разбора 1/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Мастер-страница: текстовые записи требуют проверки.*ошибки разбора 1/);
+});
+
+test('ui: text links remain unchecked when text is only on the master page', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const layer = doc.pages.flatMap(page => page.layers).find(layer => layer.objects.some(object => object.text));
+    const index = layer?.objects.findIndex(object => object.text) ?? -1;
+    if (layer && index >= 0 && doc.masterPage?.layers.length) {
+      const [text] = layer.objects.splice(index, 1);
+      doc.masterPage.layers[0].objects.push(text);
+    }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re07_text_arial12.cdr')], 'master-only-text.cdr', { type: 'application/zip' }));
+    await until(() => /Ссылочные свойства текста не проверяются/.test(byId(document, 'notice').textContent ?? ''), 'master-only link limitation');
+    assert.match(byId(document, 'facts').textContent ?? '', /Текстовые ссылки\s*не проверены/);
+    assert.match(byId(document, 'notice').textContent ?? '', /не означает, что ссылки присутствуют/);
+  } finally { CdrDocument.open = original; }
 });
 
 test('ui: master paragraph layout limitation is reported separately', async () => {
@@ -844,4 +868,6 @@ test('ui: a file that draws nothing says so instead of showing a blank sheet', a
   assert.equal(byId(document, 'objects').hidden, true, 'there is no object list to show');
   // The facts still describe the file, so it is clear it opened at all.
   assert.match(byId(document, 'facts').textContent ?? '', /Объекты\s*0/);
+  assert.doesNotMatch(byId(document, 'facts').textContent ?? '', /Текстовые ссылки/, 'the capability warning does not imply that text exists');
+  assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые ссылки.*наличие ссылок неизвестно/);
 });

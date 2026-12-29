@@ -81,6 +81,8 @@ test('web: describe() exposes missing paragraph frame layout', () => {
   assert.equal(describe(doc).diagnostics.master.textLayout.paragraphFrames, 0);
   assert.equal(describe(doc).diagnostics.textDecoding.textObjects, 5);
   assert.equal(describe(doc).diagnostics.master.textDecoding.textObjects, 0);
+  assert.deepEqual(describe(doc).diagnostics.textLinks, { checked: false, svgExports: false });
+  assert.doesNotMatch(pageSvg(doc, 1), /<a(?:\s|>)/i);
 });
 
 test('web: describe() exposes RIFF warnings alongside unassigned text inventory', () => {

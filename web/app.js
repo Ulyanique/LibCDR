@@ -485,6 +485,12 @@ async function loadCdr(file) {
     ui.facts.append(fact('Абзацный текст: без вёрстки', String(paragraphFrames), 'warn'));
   }
   const master = info.diagnostics?.master;
+  const masterSourceIssues = master ? describeTextSourceIssues(master.textDecoding.sourceIssues) : null;
+  const hasTextEvidence = Boolean(info.diagnostics?.textDecoding.textObjects || master?.textDecoding.textObjects ||
+    textSourceIssues?.count || masterSourceIssues?.count || unassignedSummary?.count);
+  if (hasTextEvidence && info.diagnostics?.textLinks.checked === false) {
+    ui.facts.append(fact('Текстовые ссылки', 'не проверены', 'warn'));
+  }
   if (master && (master.drawable || master.unsupported || master.chunks)) {
     ui.facts.append(fact('Мастер-страница',
       `содержимое ${master.drawable} · без геометрии ${master.unsupported} · неразобранные чанки ${master.chunks}`, 'warn'));
@@ -662,6 +668,9 @@ async function loadCdr(file) {
   if (uniformStyleObjects) {
     notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG использует один стиль на объект; разные стили отдельных фрагментов пока не воспроизводятся. Это не означает, что каждый объект содержит разные стили.`);
   }
+  if (hasTextEvidence && info.diagnostics?.textLinks.checked === false) {
+    notes.push('Ссылочные свойства текста не проверяются и не экспортируются в SVG. Это ограничение не означает, что ссылки присутствуют.');
+  }
   const decodingObjects = info.diagnostics?.textDecoding.textObjects ?? 0;
   if (decodingObjects) {
     notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Исходный текст распознаётся эвристически; символы разной ширины могут искажаться. Счётчик не означает, что все объекты содержат ошибки.`);
@@ -774,6 +783,9 @@ function diagnosticsBlock(doc) {
   }
   if (report.textDecoding.textObjects) {
     row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
+  }
+  if (!report.textLinks.checked) {
+    row('Текстовые ссылки', 'не проверены и не экспортируются в SVG; наличие ссылок неизвестно');
   }
   if (!report.unassignedTextSources.available) {
     row('Текстовые записи вне объектов', 'не проверены: дерево RIFF недоступно');

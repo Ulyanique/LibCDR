@@ -343,6 +343,15 @@ text-layout limitations. Text extraction currently relies on heuristics and can
 corrupt mixed-width text. `textDecoding.textObjects` counts text objects
 potentially affected on content and master pages (including edited text); it is
 not a count of confirmed errors and excludes stories not decoded as objects.
+`diagnostics().textLinks` reports the document-wide capability limitation
+`{checked: false, svgExports: false}`: text links are not identified and SVG
+does not export them, including for master and undecoded text. This is not a
+count or evidence that a file contains links, nor proof that links are absent.
+The original archive is unaffected by this diagnostic; the status says nothing
+about whether a modified archive preserves every unknown property. The UI shows
+the limitation when text or text records are observed, and the corpus audit
+counts opened files for which links were not checked. The opt-in research tool
+can report a `hotLink` candidate but does not make it an active SVG link.
 `textDecoding.sourceIssues` separately counts object-scoped `txsm` records whose
 payload is unavailable, decoding threw (`invalid`), no text was extracted
 (`empty`), a later record was skipped after finding text (`skipped`), or the

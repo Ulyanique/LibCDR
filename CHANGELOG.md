@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report that text links are not checked or exported to SVG in diagnostics,
+  corpus audit and the viewer, without claiming links are present or absent.
 - Report ZIP encryption-related flags in diagnostics, corpus audit and viewer;
   refuse decoding, replacement and modified writes for flagged archives.
 - Report duplicate decoded ZIP entry names in diagnostics, corpus audits and

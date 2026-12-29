@@ -19,6 +19,8 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.summary.objects, 1);
   assert.equal(report.files[0].file, 're02_rect.cdr');
   assert.equal(report.files[0].zipIntegrity, 'not-checked');
+  assert.deepEqual(report.files[0].textLinks, { checked: false, svgExports: false });
+  assert.deepEqual(report.summary.textLinks, { filesNotChecked: 1 });
   assert.equal(report.summary.masterDrawable, report.files[0].master.drawable);
   assert.equal(report.summary.masterUnsupported, report.files[0].master.unsupported);
   assert.equal(report.summary.masterGuides, report.files[0].master.guides);

@@ -946,6 +946,7 @@ export class CdrDocument {
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
    *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *   textLinks: {checked: false, svgExports: false},
    *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
    *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
    *   zipDuplicateEntries: {available: boolean, groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean},
@@ -997,6 +998,8 @@ export class CdrDocument {
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
       textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
       textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
+      // This is a document-wide capability limitation, not detection of links.
+      textLinks: { checked: /** @type {const} */ (false), svgExports: /** @type {const} */ (false) },
       unassignedTextSources: this._unassignedTextSources(),
       zipDuplicateEntries: this.archive.zip
         ? { available: true, ...this.archive.zip.duplicateNameSummary() }
