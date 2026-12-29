@@ -174,6 +174,7 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   assert.equal(parsed.speculativeFields.length, 1);
   assert.equal(parsed.speculativeFields[0].byteLength, 1);
   assert.equal(parsed.speculativeFields[0].hexPrefix, '30');
+  assert.equal(parsed.speculativeFields[0].propertyCandidate, 'hotLink');
   assert.deepEqual(parsed.speculativeFields[0].stringCandidate, { status: 'candidate', encoding: 'utf-8', textPrefix: '0', codePoints: 1, truncated: false, containsNul: false });
   assert.equal(parsed.speculativeFields[0].runIndex, 0);
   const longField = inspectModernTxsm(make(Buffer.concat([u32(33), Buffer.alloc(33, 0xaa)])), 1700, { probeRunBit0: true }).speculativeFields[0];
@@ -191,6 +192,7 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   const summary = summarizeStories(inventory);
   assert.equal(summary.counts.probed, 1);
   assert.equal(summary.counts.candidates, 0);
+  assert.equal(summary.exceptions[0].speculativeFields[0].propertyCandidate, 'hotLink');
   assert.equal(summary.exceptions[0].probeObservation.descriptorUnits, 2);
   assert.equal(summary.exceptions[0].probeObservation.candidateStatus, 'candidate');
   assert.equal(summary.exceptions[0].probeObservation.heuristicComparison, 'equal');

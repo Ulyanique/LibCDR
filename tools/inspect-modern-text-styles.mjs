@@ -154,7 +154,7 @@ export function inspectModernTxsm(bytes, coreVersion, options = {}) {
       const data = r.take(byteLength);
       const hexPrefix = Array.from(data.subarray(0, 32), byte => byte.toString(16).padStart(2, '0')).join('');
       speculativeFields.push({ runIndex: i, flags1, flags2, fieldOffset, byteLength, hexPrefix, truncated: byteLength > 32,
-        stringCandidate: probeOptionalString(data) });
+        propertyCandidate: 'hotLink', stringCandidate: probeOptionalString(data) });
     }
     let encodingUnits = null;
     if (flags2 & 4) {
@@ -250,7 +250,8 @@ export function inspectModernDocument(doc, options = {}) {
   }
   return { coreVersion: version, stories, limitations: [
     'Single frame, single paragraph, no text-on-path; unsupported stories are unresolved',
-    'Optional run bit 0 field and UTF-8 interpretation are limited research candidates; such stories are marked probed, not inspected',
+    'Optional run bit 0 field, hotLink property association and UTF-8 interpretation are limited research candidates; such stories are marked probed, not inspected',
+    'A hotLink candidate is not a validated destination and is never activated as an SVG hyperlink',
     'UTF-8 candidate reports raw decoded bytes including NUL, not necessarily the behavior of Corel string APIs',
     'Other run flag bits are recorded but not individually interpreted; inspected does not prove their semantics or absence of extra fields',
     'Descriptor key segments are a bounded prefix in descriptor units, not Unicode code points, glyphs, resolved styles or visual layout',
