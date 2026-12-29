@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Refuse appearance edits if inline appearance JSON no longer matches the
+  object model, avoiding stale fields after low-level stream replacements.
 - Refuse object edits while the stream-ID mapping has pending changes: the
   parsed RIFF descriptors would otherwise refer to different streams on reopen.
 - Detect changes made through exposed `ZipEntry.setData()` when deciding whether

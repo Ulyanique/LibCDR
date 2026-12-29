@@ -1593,6 +1593,7 @@ export class CdrDocument {
     this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
+    this._assertCurrentInlineAppearance(object, payload);
     patchLodaFill(payload, [channels?.c, channels?.m, channels?.y, channels?.k], options);
     const decoded = decodeLoda(payload);
     if (!decoded.fill) throw new EditError('cannot set an inactive or unsupported solid fill by changing its colour alone');
@@ -1616,6 +1617,7 @@ export class CdrDocument {
     this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
+    this._assertCurrentInlineAppearance(object, payload);
     if (!Number.isFinite(widthPt) || widthPt < 0) throw new EditError('outline width must be a finite nonnegative number');
     const raw = Math.round(ptToUnits(widthPt));
     patchLodaOutlineWidth(payload, raw);
@@ -1651,6 +1653,7 @@ export class CdrDocument {
     this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
+    this._assertCurrentInlineAppearance(object, payload);
     patchLodaOutlineColor(payload, [channels?.c, channels?.m, channels?.y, channels?.k]);
     const decoded = decodeLoda(payload);
     if (!decoded.outline?.color) throw new EditError('cannot set colour of an inactive or unsupported outline');
@@ -1666,6 +1669,25 @@ export class CdrDocument {
       behindFill: decoded.outline.behindFill,
     };
     return object;
+  }
+
+  /**
+   * An archive-level replacement can change an unrelated appearance field
+   * without updating the object model. Do not patch one field and leave the
+   * others stale. This is a semantic JSON comparison, not byte-level payload
+   * provenance or a check for unrelated binary geometry changes.
+   * @private
+   * @param {CdrObject} object
+   * @param {Uint8Array} payload
+   */
+  _assertCurrentInlineAppearance(object, payload) {
+    const inline = extractInlineJson(payload);
+    let previous;
+    try { previous = JSON.stringify(object.loda?.inlineJson ?? null); }
+    catch { throw new EditError('object inline appearance model cannot be verified'); }
+    if (!inline || JSON.stringify(inline.json) !== previous) {
+      throw new EditError('inline appearance changed outside the object editor; write and reopen the document');
+    }
   }
 
   /**

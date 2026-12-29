@@ -651,6 +651,50 @@ test('edit: writes keep the archive readable and unmodified entries intact', () 
   );
 });
 
+test('edit: externally changed inline appearance cannot leave another model field stale', () => {
+  /** @type {[string, (bytes: Uint8Array) => void, (doc: CdrDocument, object: any) => any][]} */
+  const cases = [
+    ['re03_rect_fill_c100', bytes => patchLodaOutlineWidth(bytes, 1),
+      (doc, object) => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 })],
+    ['re02_rect', bytes => { patchLodaFill(bytes, [255, 0, 0, 0]); },
+      (doc, object) => doc.setObjectOutlineColor(object, { c: 255, m: 0, y: 0, k: 0 })],
+    ['re02_rect', bytes => { patchLodaFill(bytes, [255, 0, 0, 0]); },
+      (doc, object) => doc.setObjectOutlineWidth(object, 1.13)],
+  ];
+  for (const mode of ['replace', 'mutable', 'zip']) for (const [fixture, modify, apply] of cases) {
+    const doc = open(fixture);
+    const object = firstObject(doc);
+    const ref = object.refs.loda;
+    const stream = Uint8Array.from(doc.archive.streamByPath(ref.stream));
+    modify(stream.subarray(ref.offset, ref.offset + ref.size));
+    if (mode === 'replace') doc.archive.replaceEntry(ref.stream, stream);
+    if (mode === 'mutable') doc.archive.mutableStream(ref.stream).set(stream);
+    if (mode === 'zip') doc.archive.zip.entry(ref.stream).setData(stream);
+    const before = Uint8Array.from(doc.archive.streamByPath(ref.stream));
+    const model = JSON.stringify(object.toJSON());
+    assert.throws(() => apply(doc, object), /inline appearance changed outside the object editor/, mode);
+    assert.deepEqual(doc.archive.streamByPath(ref.stream), before);
+    assert.equal(JSON.stringify(object.toJSON()), model);
+    assert.equal(doc.archive.isModified, true);
+  }
+});
+
+test('edit: a low-level appearance change can be saved and then edited after reopen', () => {
+  const doc = open('re03_rect_fill_c100');
+  const object = firstObject(doc);
+  const ref = object.refs.loda;
+  const stream = doc.archive.mutableStream(ref.stream);
+  patchLodaOutlineWidth(stream.subarray(ref.offset, ref.offset + ref.size), 1);
+  assert.throws(() => doc.setObjectFill(object, { c: 0, m: 255, y: 0, k: 0 }), /inline appearance changed outside/);
+  const reopened = CdrDocument.open(doc.write(), { verifyZipCrc: true });
+  const changed = firstObject(reopened);
+  assert.ok(changed.stroke);
+  reopened.setObjectFill(changed, { c: 0, m: 255, y: 0, k: 0 });
+  const saved = firstObject(CdrDocument.open(reopened.write(), { verifyZipCrc: true }));
+  assert.deepEqual(saved.fill, changed.fill);
+  assert.deepEqual(saved.stroke, changed.stroke);
+});
+
 test('edit: replacing a stream before editing an object does not discard the replacement', () => {
   const doc = open('re03_rect_fill_c100');
   const object = firstObject(doc);

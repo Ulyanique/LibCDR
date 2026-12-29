@@ -1373,7 +1373,7 @@ export declare class CdrDocument {
     sy: number,
     options?: EditOptions & { center?: { x: number; y: number } },
   ): CdrObject;
-  /** Appearance setters require an object and payload reference from this document. */
+  /** Appearance setters require this document's object/reference and inline JSON matching the decoded model. */
   setObjectFill(
     object: CdrObject,
     channels: { c: number; m: number; y: number; k: number },

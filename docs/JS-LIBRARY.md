@@ -369,8 +369,13 @@ is retained for compatibility but does not override the stored model. Outline
 width must be finite and nonnegative. High-level colour setters refuse an
 inactive or unsupported solid fill/outline instead of claiming to activate it;
 they decode the prepared payload before committing and report the quantized
-stored colour. The low-level `patchLoda*` functions operate on the supplied
-buffer directly and do not validate payload ownership or activate styles.
+stored colour. Before editing, they also compare the current inline appearance
+JSON with the object's decoded JSON and refuse if it changed outside the object
+editor; write and reopen after such low-level changes. This is a semantic JSON
+comparison, not byte-level provenance: it does not detect changes to binary
+geometry or protect against deliberate mutation of both the model and stream.
+The low-level `patchLoda*` functions operate on the supplied buffer directly
+and do not validate payload ownership or activate styles.
 
 Archive access reflects pending changes: `read()` and `streamByPath()` prefer a
 mutable stream, then an entry replacement, then the ZIP entry (including an
