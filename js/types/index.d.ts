@@ -787,6 +787,9 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   familyRuns: { text: string; fontFamily: string }[] | null;
   /** Opaque RGB/CMYK and full-tint spot segments; spot colours use an approximate process alternate. */
   colorRuns: { text: string; color: RgbColor | CmykColor }[] | null;
+  /** Resolved simple solid outline segments; widthMm zero means no stroke. */
+  strokeRuns: { text: string; stroke: { widthMm: number; color: RgbColor | CmykColor | null;
+    caps: number; join: number; miterLimit: number; behindFill: boolean } }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {

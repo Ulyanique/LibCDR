@@ -401,7 +401,7 @@ function renderText(object, options, out) {
     .join('');
   const styleRuns = object._textStyleRuns;
   const sizeRuns = object._textSizeRuns;
-  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor}[]|null} */
+  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke}[]|null} */
   let activeRuns = null;
   if (styleRuns && styleRuns.text === text && styleRuns.baseSize === text.fontSizePt &&
       styleRuns.baseBold === text.bold && styleRuns.baseItalic === text.italic &&
@@ -418,6 +418,8 @@ function renderText(object, options, out) {
   if (familyRuns) activeRuns = mergeTextRuns(text.content, activeRuns, familyRuns);
   const colorRuns = activeColorRuns(object);
   if (colorRuns) activeRuns = mergeTextRuns(text.content, activeRuns, colorRuns);
+  const strokeRuns = activeStrokeRuns(object);
+  if (strokeRuns) activeRuns = mergeTextRuns(text.content, activeRuns, strokeRuns);
   if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns, options);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
@@ -465,11 +467,31 @@ function activeColorRuns(object) {
   return source.runs;
 }
 
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]|null}
+ */
+function activeStrokeRuns(object) {
+  const source = object._textStrokeRuns, text = object.text;
+  if (!source || !text || source.text !== text || !Array.isArray(source.runs) || !source.runs.length || source.runs.length > 4096) return null;
+  try { if (source.strokeSnapshot !== JSON.stringify(object.stroke)) return null; } catch { return null; }
+  if (!source.runs.every(run => {
+    const s = run?.stroke;
+    if (typeof run?.text !== 'string' || !run.text.length || !s || !Number.isFinite(s.widthMm) || s.widthMm < 0 || s.widthMm > 1000) return false;
+    if (!s.widthMm) return true;
+    if (![0, 1, 2].includes(s.caps) || ![0, 1, 2].includes(s.join) || !Number.isFinite(s.miterLimit) || s.miterLimit < 1 || s.miterLimit > 1000 || typeof s.behindFill !== 'boolean') return false;
+    const c = s.color;
+    if (!c || c.spot) return false;
+    const values = c.space === 'rgb' ? [c.r, c.g, c.b] : c.space === 'cmyk' ? [c.c, c.m, c.y, c.k] : [];
+    return values.length > 0 && values.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+  }) || source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
 /** Merge independently resolved text-property boundaries in linear time.
  * @param {string} text
- * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor}[]|null} styles
- * @param {{text: string, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor}[]} overlay
- * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor}[]}
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke}[]|null} styles
+ * @param {{text: string, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke}[]} overlay
+ * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke}[]}
  */
 function mergeTextRuns(text, styles, overlay) {
   const source = styles ?? [{ text }];
@@ -488,7 +510,7 @@ function mergeTextRuns(text, styles, overlay) {
 
 /** Render supported per-run size, face, family and colour; layout remains approximate.
  * @param {string} text
- * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor}[]} runs
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke}[]} runs
  * @param {SvgOptions} options
  * @returns {string}
  */
@@ -509,7 +531,10 @@ function renderTextSizeRuns(text, runs, options) {
         const style = typeof run.italic === 'boolean' ? ` font-style="${run.italic ? 'italic' : 'normal'}"` : '';
         const family = run.fontFamily ? ` font-family="${escapeXml(fontStack(run.fontFamily))}"` : '';
         const fill = run.color ? ` fill="${colorToCss(run.color, options.inkTargets, options.cmykTransform)}"` : '';
-        spans.push(`<tspan${size}${weight}${style}${family}${fill}>${escapeXml(part)}</tspan>`);
+        const s = run.stroke;
+        const stroke = !s ? '' : s.widthMm === 0 ? ' stroke="none"' :
+          ` stroke="${colorToCss(s.color, options.inkTargets, options.cmykTransform)}" stroke-width="${fmt(s.widthMm, 4)}" stroke-linecap="${['butt', 'round', 'square'][s.caps]}" stroke-linejoin="${['miter', 'round', 'bevel'][s.join]}" stroke-miterlimit="${fmt(s.miterLimit, 4)}" paint-order="${s.behindFill ? 'stroke fill' : 'normal'}"`;
+        spans.push(`<tspan${size}${weight}${style}${family}${fill}${stroke}>${escapeXml(part)}</tspan>`);
       }
       if (runEnd > end) break;
       runStart = runEnd; runIndex++;

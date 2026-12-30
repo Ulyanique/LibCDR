@@ -42,10 +42,36 @@ export function solidTextColor(value) {
   return null;
 }
 
+/** @typedef {{widthMm: number, color: TextRunColor|null, caps: number, join: number, miterLimit: number, behindFill: boolean}} TextRunStroke */
+
+/** Decode a deliberately narrow solid outline; null means unresolved, not no stroke.
+ * @param {any} value
+ * @returns {TextRunStroke|null}
+ */
+export function solidTextStroke(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !/^\d+$/.test(String(value.width ?? ''))) return null;
+  const width = Number(value.width);
+  if (!Number.isSafeInteger(width) || width > 10000000) return null;
+  if (width === 0) return { widthMm: 0, color: null, caps: 0, join: 0, miterLimit: 4, behindFill: false };
+  const number = (v, allowed) => /^(0|1|2)$/.test(String(v)) && allowed.includes(Number(v)) ? Number(v) : null;
+  const caps = number(value.endCaps, [0, 1, 2]), join = number(value.joinType, [0, 1, 2]);
+  const behindFill = value.behindFill === '1' || value.behindFill === 1 ? true : value.behindFill === '0' || value.behindFill === 0 ? false : null;
+  const miter = typeof value.miterLimit === 'string' || typeof value.miterLimit === 'number' ? Number(value.miterLimit) : NaN;
+  const color = solidTextColor(value.color);
+  if (!color || color.spot || caps === null || join === null || behindFill === null || !Number.isFinite(miter) || miter < 1 || miter > 1000) return null;
+  // Don't silently render unhandled dash, arrowhead or non-identity outline geometry.
+  if (String(value.dashDotSpec ?? '') !== '0' || String(value.dotLength ?? '') !== '0' ||
+      !['|0', undefined].includes(value.leftArrow) || !['|0', undefined].includes(value.rightArrow) ||
+      String(value.type ?? '0') !== '0' || String(value.scaleWithObject ?? '') !== '1' ||
+      String(value.angle ?? '') !== '0' || String(value.justification ?? '') !== '0' ||
+      String(value.aspect ?? '') !== '100' || String(value.matrix ?? '') !== '1,0,0,0,1,0') return null;
+  return { widthMm: width / 10000, color, caps, join, miterLimit: miter, behindFill };
+}
+
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -105,6 +131,7 @@ export function readModernStory(bytes, version) {
       return solidTextColor(fill.primaryColor);
     };
     const baseColor = solidFill(baseStyle?.character?.fill);
+    const baseStroke = solidTextStroke(baseStyle?.character?.outline);
     const runs = u32();
     /** @type {(number|null)[]} */
     const runSizes = [];
@@ -114,6 +141,8 @@ export function readModernStory(bytes, version) {
     const runFamilies = [];
     /** @type {(TextRunColor|null)[]} */
     const runColors = [];
+    /** @type {(TextRunStroke|null)[]} */
+    const runStrokes = [];
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
       u16(); const flags1 = u16(), flags2 = u16();
@@ -140,6 +169,7 @@ export function readModernStory(bytes, version) {
       runFamilies.push(latin?.font == null ? baseFamily : familyOf(latin.font));
       const character = override?.character;
       runColors.push(character && Object.hasOwn(character, 'fill') ? solidFill(character.fill) : baseColor);
+      runStrokes.push(character && Object.hasOwn(character, 'outline') ? solidTextStroke(character.outline) : baseStroke);
     }
     const count = u32();
     if (count > 100000 || count > Math.floor((bytes.length - pos) / 8)) return null;
@@ -249,7 +279,26 @@ export function readModernStory(bytes, version) {
       // In particular, every descriptor can select an override of the base.
       // Keep it so rendering does not silently substitute an unrelated fill.
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns };
+    const strokeKeys = runStrokes.map(stroke => stroke ? JSON.stringify(stroke) : null);
+    /** @type {{text: string, stroke: TextRunStroke}[]|null} */
+    let strokeRuns = [];
+    let strokeStart = 0, previousStrokeKey = null;
+    /** @type {TextRunStroke|null} */
+    let previousStroke = null;
+    for (let i = 0; i < count; i++) {
+      const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
+      const stroke = runStrokes[key / 2], strokeKey = strokeKeys[key / 2];
+      if (!stroke) { strokeRuns = null; break; }
+      if (strokeKey !== previousStrokeKey) {
+        if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
+            text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { strokeRuns = null; break; }
+        if (previousStroke) strokeRuns.push({ text: text.slice(strokeStart, i), stroke: previousStroke });
+        strokeStart = i; previousStroke = stroke; previousStrokeKey = strokeKey;
+        if (strokeRuns.length >= 4096) { strokeRuns = null; break; }
+      }
+    }
+    if (strokeRuns && previousStroke) strokeRuns.push({ text: text.slice(strokeStart), stroke: previousStroke });
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns };
   } catch {
     return null;
   }

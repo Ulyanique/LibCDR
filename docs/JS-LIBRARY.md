@@ -349,10 +349,13 @@ SVG cannot preserve the spot ink. Other spot tints, gradients, transparency and
 unresolved fills are not supported by this run-colour path. The lower-bound
 `textSpotColors` diagnostic counts objects and segments for recognised full-tint
 spot runs separately on content and master pages; it is not a complete spot-ink
-inventory and may still reflect parsed source data after an edit. Other properties
-remain object-wide. Runs are not applied
-after changing the object's text; changing its size, bold, italic, family or
-fill suppresses the affected stale run data independently. Paragraph reflow,
+inventory and may still reflect parsed source data after an edit. Simple solid
+RGB/CMYK run outlines with supported width, caps, join and paint order are
+rendered independently when all used run outlines resolve. This is an
+approximation: dashed, spot, unscaled and other unsupported outlines fall back
+to the object-wide stroke. Other properties remain object-wide. Runs are not
+applied after changing the object's text; changing its size, bold, italic,
+family, fill or stroke suppresses the affected stale run data independently. Paragraph reflow,
 exact line spacing and other layout remain
 unsupported. These counts do not detect all text-layout limitations. For supported single-frame, single-paragraph modern
 stories the model reads ASCII and UTF-16LE units from character descriptors.

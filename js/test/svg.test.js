@@ -311,6 +311,29 @@ test('svg: spot text uses the configured CMYK transform and is reported separate
   assert.deepEqual(doc.diagnostics().master.textSpotColors, { objects: 1, segments: 1 });
 });
 
+test('svg: stroke runs merge with color and line breaks, and reject stale or malformed edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'A\rB';
+  object.stroke = { color: { space: 'rgb', r: 1, g: 2, b: 3 }, widthMm: 2, widthPt: 5 };
+  const stroke = { widthMm: 0.8467, color: { space: /** @type {const} */ ('rgb'), r: 255, g: 255, b: 255 }, caps: 1, join: 1, miterLimit: 45, behindFill: true };
+  const none = { widthMm: 0, color: null, caps: 0, join: 0, miterLimit: 4, behindFill: false };
+  object._textStrokeRuns = { text, strokeSnapshot: JSON.stringify(object.stroke), runs: [{ text: 'A\r', stroke }, { text: 'B', stroke: none }] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 255, g: 0, b: 0 } }, { text: '\rB', color: { space: 'rgb', r: 0, g: 0, b: 255 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /fill="#ff0000" stroke="#ffffff" stroke-width="0\.8467"[^>]*>A<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan fill="#0000ff" stroke="none">B<\/tspan>/);
+  stroke.caps = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick/);
+  assert.doesNotMatch(doc.toSVG(), /stroke="#ffffff"/);
+  assert.match(doc.toSVG(), /fill="#ff0000"/);
+  /** @type {any} */ (object.stroke).self = object.stroke;
+  assert.doesNotThrow(() => doc.toSVG());
+});
+
 test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
   assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
 });

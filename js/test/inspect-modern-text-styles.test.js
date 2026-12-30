@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
 import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument, probeOptionalString } from '../../tools/inspect-modern-text-styles.mjs';
 import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
-import { readModernStory, solidTextColor } from '../src/payload/modern-story.js';
+import { readModernStory, solidTextColor, solidTextStroke } from '../src/payload/modern-story.js';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -19,9 +19,9 @@ function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0',
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
   const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' },
-    ...(fills && 'base' in fills ? { fill: fills.base } : {}) } };
+    ...(fills && 'base' in fills ? { fill: fills.base } : {}), ...(fills && 'baseOutline' in fills ? { outline: fills.baseOutline } : {}) } };
   const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic },
-    ...(fills && 'override' in fills ? { fill: fills.override } : {}) } };
+    ...(fills && 'override' in fills ? { fill: fills.override } : {}), ...(fills && 'overrideOutline' in fills ? { outline: fills.overrideOutline } : {}) } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
     Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
@@ -226,6 +226,47 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
   }
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [0, 4 << 16], Buffer.from('AB')), 1700).colorRuns, null);
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
+});
+
+test('text stroke runs preserve supported solid outlines and reject unknown effects independently', () => {
+  const none = { width: '0' };
+  const white = { width: '8467', color: 'RGB255,USER,255,255,255,100,guid', endCaps: '1', joinType: '1',
+    miterLimit: '45', behindFill: '1', dashDotSpec: '0', dotLength: '0', leftArrow: '|0', rightArrow: '|0',
+    aspect: '100', matrix: '1,0,0,0,1,0', scaleWithObject: '1', angle: '0', justification: '0', type: '0' };
+  const expected = { widthMm: 0.8467, color: { space: 'rgb', r: 255, g: 255, b: 255 }, caps: 1, join: 1, miterLimit: 45, behindFill: true };
+  const clear = { widthMm: 0, color: null, caps: 0, join: 0, miterLimit: 4, behindFill: false };
+  assert.deepEqual(solidTextStroke(none), clear);
+  assert.deepEqual(solidTextStroke(white), expected);
+  assert.deepEqual(solidTextStroke({ ...white, color: 'CMYK,USER,100,50,0,0,100,guid' }).color,
+    { space: 'cmyk', c: 255, m: 128, y: 0, k: 0 });
+  for (const invalid of [{ ...white, dashDotSpec: '1' }, { ...white, leftArrow: 'arrow' }, { ...white, matrix: '2,0,0,0,1,0' },
+    { ...white, scaleWithObject: '0' }, { ...white, angle: '1' }, { ...white, justification: '1' },
+    { ...white, color: 'RGB255,USER,255,255,255,50,guid' }, { ...white, width: '-1' }, { ...white, joinType: '3' }]) {
+    assert.equal(solidTextStroke(invalid), null);
+  }
+  const original = synthetic(1700, '84667', '0', 'Other', { baseOutline: none, overrideOutline: white });
+  const bytes = original.subarray(0, -2);
+  const decoded = decodeTxsm(bytes, 1700);
+  assert.deepEqual(decoded.strokeRuns, [{ text: 'A', stroke: clear }, { text: 'B', stroke: expected }]);
+  assert.ok(decoded.styleRuns);
+  const bad = synthetic(1700, '84667', '0', 'Other', { baseOutline: none, overrideOutline: { ...white, dashDotSpec: '1' } }).subarray(0, -2);
+  assert.equal(decodeTxsm(bad, 1700).strokeRuns, null);
+  assert.ok(decodeTxsm(bad, 1700).styleRuns, 'unsupported outline does not discard other styles');
+  const surrogateTail = Buffer.concat([u32(2), u32(1), u32(0), u32((2 << 16) | 1), u32(0), u32(4), Buffer.from([0x3d, 0xd8, 0, 0xde]), Buffer.alloc(1)]);
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  assert.equal(decodeTxsm(Buffer.concat([bytes.subarray(0, bytes.length - oldTail.length), surrogateTail]), 1700).strokeRuns, null);
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', bytes)], 'obj')], 'CDRT'));
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const object = /** @type {any} */ (doc)._lowerObject(walkRiff(riff).children[0], { payloadFor: () => bytes, refFor: () => null }, new Set());
+  doc.pages[0].layers[0].objects.push(object);
+  const svg = doc.toSVG();
+  assert.match(svg, /stroke="none">A<\/tspan>/);
+  assert.match(svg, /stroke="#ffffff" stroke-width="0\.8467" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="45" paint-order="stroke fill">B<\/tspan>/);
+  object.stroke = { color: { space: 'rgb', r: 0, g: 0, b: 0 }, widthMm: 1, widthPt: 72 / 25.4 };
+  assert.doesNotMatch(doc.toSVG(), /stroke="#ffffff" stroke-width="0\.8467"/);
+  object.stroke = null;
+  object.text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /stroke="#ffffff" stroke-width="0\.8467"/);
 });
 
 test('uniform descriptor override survives model lowering and SVG, and edits invalidate it', () => {

@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Render a limited subset of solid per-run text outlines, with independent
+  stroke edit invalidation; unsupported outlines retain object-wide fallback.
 - Read past a narrowly validated X7 optional run field to recover independent
   text styles; link detection and SVG link export remain unsupported.
 - Preserve a uniform resolved text-run colour when it differs from the object
