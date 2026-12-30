@@ -846,3 +846,11 @@ Per-shape options after the box: `r,g,b` (bare colour), `fill=r,g,b`, `none`,
 `stroke=r,g,b`, `sw=MM`, `rotate=DEG`, `r=MM` (corner radius) and `size=w,h`
 (untransformed size, needed when the box is already rotated). A bare
 `--rotate DEG` applies to every shape that does not carry its own.
+
+Для абзацного объекта `object.loda.paragraphFrame` содержит `status: 'decoded'`
+и локальные поля `widthMm`/`heightMm`, либо `status: 'unresolved'` и `reason`.
+Это сведения из исходного loda, а не редактируемая рамка или результат вёрстки;
+сложный контур может иметь другую ширину. `decodeParagraphFrame(bytes, coreVersion)`
+и `decodeLoda(bytes, coreVersion)` требуют известной поддерживаемой версии для
+чтения размеров. `doc.diagnostics().textLayout` отдельно считает прочитанные и
+неразрешённые размеры; предупреждение о неподдерживаемой вёрстке остаётся.

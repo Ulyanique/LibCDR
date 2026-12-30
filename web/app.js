@@ -681,7 +681,7 @@ async function loadCdr(file) {
     notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Часть текстов читается по дескрипторам, остальные — эвристически; ошибки декодирования по-прежнему возможны. Счётчик не означает, что все объекты содержат ошибки.`);
   }
   if (paragraphFrames) {
-    notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
+    notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. Размеры прочитаны: ${info.diagnostics.textLayout.paragraphFrameSizeDecoded}; не определены: ${info.diagnostics.textLayout.paragraphFrameSizeUnresolved}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
   }
   if (master?.drawable) {
     const text = master.textFallbacks;

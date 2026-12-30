@@ -202,6 +202,7 @@ export {
   rotateMatrix,
   scaleMatrix,
 } from './payload/trfd.js';
+export { decodeParagraphFrame } from './payload/paragraph-frame.js';
 export { encodeBbox, readQuad, patchBboxTranslate } from './payload/bbox.js';
 export { patchFildCmyk } from './payload/fild.js';
 export { patchOutlWidth, patchOutlColor } from './payload/outl.js';

@@ -51,6 +51,14 @@ test('all 15 controlled req06 versions carry the same local candidate and transf
     const frame = report.frames[0];
     assert.equal(frame.candidate.status, 'candidate', name);
     assert.deepEqual(frame.candidate.localMm, { width: 80.4763, height: 46.5016 }, name);
+    const modelFrame = [...doc.objects()].find(object => object.loda?.typeCode === 6)?.loda.paragraphFrame;
+    if (doc.version?.coreVersion == null) {
+      assert.equal(modelFrame?.status, 'unresolved', name);
+    } else {
+      assert.equal(modelFrame?.status, 'decoded', name);
+      assert.equal(modelFrame?.widthMm, 80.4763, name);
+      assert.equal(modelFrame?.heightMm, 46.5016, name);
+    }
     assert.ok(Math.abs(frame.candidateAabbMm.width - 100) < 0.001, name);
     assert.ok(Math.abs(frame.candidateAabbMm.height - 40) < 0.001, name);
     assert.ok(Math.abs(frame.candidateAabbMm.x - frame.modelBboxMm.x) < 0.001, name);
@@ -81,4 +89,42 @@ test('CLI includes SHA-256 and preserves unknown version as unknown', () => {
   assert.equal(report.zipIntegrity, 'verified');
   assert.equal(report.sha256, '12aa5fea9de1246a92452b9e73166b40b217fae1f4670dc423711d1466e03cae');
   assert.ok(report.limitations.some(s => s.includes('unknown versions')));
+});
+
+test('library frame sizes require a validated version and reject malformed input', async () => {
+  const { decodeParagraphFrame, decodeLoda } = await import('../src/index.js');
+  const b = synthetic();
+  const unknown = decodeParagraphFrame(b);
+  assert.equal(unknown.status, 'unresolved');
+  if (unknown.status === 'unresolved') assert.equal(unknown.reason, 'unsupported-coordinate-version');
+  for (const version of [500, 2601, NaN]) assert.equal(decodeParagraphFrame(b, version).status, 'unresolved');
+  assert.deepEqual(decodeParagraphFrame(b, 1600), { status: 'decoded', argumentOffset: 36, prefixRaw: 0, widthRaw: 100000, heightRaw: 200000, widthMm: 10, heightMm: 20 });
+  assert.equal(decodeLoda(b).paragraphFrame.status, 'unresolved');
+  assert.equal(decodeLoda(b, 1600).paragraphFrame.widthMm, 10);
+  for (const [offset, value] of [[28, 0x1e], [24, 40], [40, 0], [16, 4]]) {
+    const bad = synthetic(); new DataView(bad.buffer).setUint32(offset, value, true);
+    assert.equal(decodeParagraphFrame(bad, 1600).status, 'unresolved');
+  }
+  assert.equal(decodeParagraphFrame(b.subarray(0, 40), 1600).status, 'unresolved');
+});
+
+test('document exposes frame size and diagnostics without changing SVG', () => {
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v16.cdr`));
+  const obj = [...doc.objects()].find(o => o.loda?.typeCode === 6);
+  assert.equal(obj.loda.paragraphFrame.status, 'decoded');
+  assert.equal(obj.loda.paragraphFrame.widthMm, 80.4763);
+  assert.equal(obj.loda.paragraphFrame.heightMm, 46.5016);
+  const report = doc.diagnostics();
+  assert.equal(report.textLayout.paragraphFrames, report.textLayout.paragraphFrameSizeDecoded + report.textLayout.paragraphFrameSizeUnresolved);
+  assert.ok(report.textLayout.paragraphFrameSizeDecoded > 0);
+  const before = doc.toSVG({ pageIndex: 1 });
+  obj.loda.paragraphFrame.widthMm = 1;
+  assert.equal(doc.toSVG({ pageIndex: 1 }), before);
+});
+
+test('unknown version is unresolved in document model', () => {
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v27.cdr`));
+  const frame = [...doc.objects()].find(o => o.loda?.typeCode === 6)?.loda.paragraphFrame;
+  assert.equal(frame?.status, 'unresolved');
+  assert.ok(doc.diagnostics().textLayout.paragraphFrameSizeUnresolved > 0);
 });

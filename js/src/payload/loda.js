@@ -48,6 +48,7 @@
 
 import { BinaryError, EditError } from '../errors.js';
 import { f64, i32, u16, u32, lastIndexOfBytes, indexOfBytes } from '../binary/reader.js';
+import { decodeParagraphFrame } from './paragraph-frame.js';
 import {
   UNITS_PER_MM,
   cmyk,
@@ -1056,9 +1057,10 @@ export function ellipseRadiiMm(geometry) {
  * Decode a `loda` payload.
  *
  * @param {Uint8Array} bytes
+ * @param {number|null} [coreVersion] known version, required for paragraph-frame sizes
  * @returns {object}
  */
-export function decodeLoda(bytes) {
+export function decodeLoda(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`loda payload too small: ${bytes.length} bytes`);
   const first = u32(bytes, 0);
   const second = u32(bytes, 4);
@@ -1126,6 +1128,7 @@ export function decodeLoda(bytes) {
     offsets,
     typeCode,
     objectKind,
+    paragraphFrame: typeCode === 6 ? decodeParagraphFrame(bytes, coreVersion) : null,
     geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
     geometry,
     geometryAlternates: geometries.slice(1),
@@ -1345,6 +1348,7 @@ export function lodaSummary(loda) {
     typeCode: loda.typeCode,
     declaredSize: loda.declaredSize,
     sectionCount: loda.sectionCount,
+    paragraphFrame: loda.paragraphFrame ?? null,
     geometry: loda.geometry
       ? loda.geometry.kind === 'path'
         ? { kind: 'path', points: loda.geometry.points.length, closed: loda.geometry.closed }

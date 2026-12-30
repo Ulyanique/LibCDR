@@ -703,11 +703,19 @@ export type PathCommand =
   | { op: 'line'; x: number; y: number }
   | { op: 'cubic'; c1x: number; c1y: number; c2x: number; c2y: number; x: number; y: number };
 
+/** Size fields only; neither a frame outline nor text layout. */
+export type ParagraphFrame =
+  | { status: 'decoded'; argumentOffset: number; prefixRaw: number; widthRaw: number; heightRaw: number; widthMm: number; heightMm: number }
+  | { status: 'unresolved'; reason: string };
+export declare function decodeParagraphFrame(bytes: Uint8Array, coreVersion?: number | null): ParagraphFrame;
+
 export interface DecodedLoda {
   declaredSize: number;
   sectionCount: number;
   offsets: number[];
   typeCode: number | null;
+  /** Size fields for type 6; unresolved when version or data is unsupported. */
+  paragraphFrame: ParagraphFrame | null;
   objectKind: 'rectangle' | 'ellipse' | 'path' | 'text' | 'unknown';
   geometrySectionOffset: number | null;
   geometry: LodaGeometry | null;
@@ -797,7 +805,7 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   /** Restricted absolute baseline spacing for simple artistic text, in local mm. */
   artisticLineSpacingMm: number | null;
 };
-export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
+export declare function decodeLoda(bytes: Uint8Array, coreVersion?: number | null): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {
   type: number | null;
   primaryColor: string | null;
@@ -1265,7 +1273,7 @@ export interface DocumentDiagnostics {
     unknownChunks: { name: string; path: string; count: number; size: number }[];
     textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
     /** Decoded text objects with incomplete formatting and paragraph frames without frame layout. */
-    textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+    textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; uniformStyleObjects: number };
     /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
     textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
     /** Lower-bound parsed full-tint spot text objects and segments. */
@@ -1288,7 +1296,7 @@ export interface DocumentDiagnostics {
   textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
   /** Decoded content-page text counts: SVG only partially reproduces formatting and does not reflow paragraph frames.
    * The legacy-named uniformStyleObjects counts all text objects, not confirmed formatting errors. */
-  textLayout: { paragraphFrames: number; uniformStyleObjects: number };
+  textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
   textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
   /** Document-wide text-link capability: links are not checked or exported to SVG.

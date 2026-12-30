@@ -954,7 +954,7 @@ export class CdrDocument {
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
    *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *     textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *     textSpotColors: {objects: number, segments: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
@@ -962,7 +962,7 @@ export class CdrDocument {
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *   textLayout: {paragraphFrames: number, uniformStyleObjects: number},
+   *   textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, uniformStyleObjects: number},
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *   textLinks: {checked: false, svgExports: false},
    *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
@@ -1000,7 +1000,7 @@ export class CdrDocument {
       master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
         unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-        textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
+        textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, uniformStyleObjects: 0 },
         textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
         textSpotColors: { objects: 0, segments: 0 } },
       styles: {
@@ -1017,7 +1017,7 @@ export class CdrDocument {
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-      textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
+      textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, uniformStyleObjects: 0 },
       textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
       // This is a document-wide capability limitation, not detection of links.
       textLinks: { checked: /** @type {const} */ (false), svgExports: /** @type {const} */ (false) },
@@ -1091,7 +1091,11 @@ export class CdrDocument {
         noteTextSpots(object, report.textSpotColors);
         report.textLayout.uniformStyleObjects += 1;
         report.textDecoding.textObjects += 1;
-        if (object.loda?.typeCode === 6) report.textLayout.paragraphFrames += 1;
+        if (object.loda?.typeCode === 6) {
+          report.textLayout.paragraphFrames += 1;
+          if (object.loda.paragraphFrame?.status === 'decoded') report.textLayout.paragraphFrameSizeDecoded += 1;
+          else report.textLayout.paragraphFrameSizeUnresolved += 1;
+        }
       }
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
@@ -1166,7 +1170,11 @@ export class CdrDocument {
           noteTextSpots(object, report.master.textSpotColors);
           report.master.textLayout.uniformStyleObjects += 1;
           report.master.textDecoding.textObjects += 1;
-          if (object.loda?.typeCode === 6) report.master.textLayout.paragraphFrames += 1;
+          if (object.loda?.typeCode === 6) {
+            report.master.textLayout.paragraphFrames += 1;
+            if (object.loda.paragraphFrame?.status === 'decoded') report.master.textLayout.paragraphFrameSizeDecoded += 1;
+            else report.master.textLayout.paragraphFrameSizeUnresolved += 1;
+          }
         }
         noteMasterChunks(object.unknown);
         for (const child of object.children ?? []) visitMaster(child);
@@ -1693,7 +1701,7 @@ export class CdrDocument {
     const payload = this._payloadCopy(ref);
     this._assertCurrentInlineAppearance(object, payload);
     patchLodaFill(payload, [channels?.c, channels?.m, channels?.y, channels?.k], options);
-    const decoded = decodeLoda(payload);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
     if (!decoded.fill) throw new EditError('cannot set an inactive or unsupported solid fill by changing its colour alone');
     this._commitPayload(ref, payload);
     object.fill = decoded.fill;
@@ -1719,7 +1727,7 @@ export class CdrDocument {
     if (!Number.isFinite(widthPt) || widthPt < 0) throw new EditError('outline width must be a finite nonnegative number');
     const raw = Math.round(ptToUnits(widthPt));
     patchLodaOutlineWidth(payload, raw);
-    const decoded = decodeLoda(payload);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
     if (raw !== 0 && (!decoded.outline || decoded.outline.widthRaw !== raw)) {
       throw new EditError('outline width could not be verified');
     }
@@ -1753,7 +1761,7 @@ export class CdrDocument {
     const payload = this._payloadCopy(ref);
     this._assertCurrentInlineAppearance(object, payload);
     patchLodaOutlineColor(payload, [channels?.c, channels?.m, channels?.y, channels?.k]);
-    const decoded = decodeLoda(payload);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
     if (!decoded.outline?.color) throw new EditError('cannot set colour of an inactive or unsupported outline');
     this._commitPayload(ref, payload);
     object.loda = decoded;
@@ -2602,7 +2610,8 @@ export class CdrDocument {
         const payload = helpers.payloadFor(chunk);
         if (!payload) continue;
         try {
-          const loda = decodeLoda(payload);
+          const loda = decodeLoda(payload, this.version?.coreVersion ?? null);
+          if (chunk.truncated && loda.typeCode === 6) loda.paragraphFrame = { status: 'unresolved', reason: 'truncated-loda' };
           object.loda = loda;
           const ref = helpers.refFor(chunk);
           if (ref) object.refs.loda = ref;
