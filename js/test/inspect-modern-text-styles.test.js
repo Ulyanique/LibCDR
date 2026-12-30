@@ -12,14 +12,16 @@ const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
 const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
-function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0', overrideFont = 'Other') {
+function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0', overrideFont = 'Other', fills = null) {
   const enc = version < 1700 ? 'utf16le' : 'utf8';
   const json = object => {
     const b = Buffer.from(JSON.stringify(object), enc);
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
-  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' } } };
-  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic } } };
+  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' },
+    ...(fills && 'base' in fills ? { fill: fills.base } : {}) } };
+  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic },
+    ...(fills && 'override' in fills ? { fill: fills.override } : {}) } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
     Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
@@ -163,6 +165,41 @@ test('size segments follow descriptor keys and reject unresolved or surrogate-sp
     assert.equal(result.familyRuns, null);
     assert.ok(result.styleRuns, 'invalid family does not discard otherwise usable face and size');
   }
+});
+
+test('opaque RGB text colors follow descriptors and reject unsupported or ambiguous fills', () => {
+  const blue = { type: '1', primaryColor: 'RGB255,USER,0,0,102,100,guid' };
+  const red = { type: '1', primaryColor: 'RGB255,USER,255,0,0,100,guid' };
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  const payload = (fills, descs = [0, 2 << 16, 0], raw = Buffer.from('ABC')) => {
+    const original = synthetic(1700, '84667', '0', 'Other', fills);
+    return Buffer.concat([original.subarray(0, original.length - oldTail.length), u32(descs.length),
+      ...descs.map(desc => Buffer.concat([u32(desc), u32(0)])), u32(raw.length), raw, Buffer.alloc(1)]);
+  };
+  const bytes = payload({ base: blue, override: red });
+  const observed = inspectModernTxsm(bytes, 1700);
+  assert.deepEqual(observed.baseStyle.fill, { status: 'rgb', color: '#000066' });
+  assert.deepEqual(observed.runs[1].override.fill, { status: 'rgb', color: '#ff0000' });
+  const parsed = decodeTxsm(bytes, 1700);
+  assert.deepEqual(parsed.colorRuns, [
+    { text: 'A', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
+    { text: 'B', color: { space: 'rgb', r: 255, g: 0, b: 0 } },
+    { text: 'C', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
+  ]);
+  assert.equal(decodeTxsm(payload({ base: blue }), 1700).colorRuns, null, 'absent override inherits base');
+  assert.equal(decodeTxsm(payload({ base: blue, override: blue }), 1700).colorRuns, null, 'uniform color needs no run overlay');
+  const unsupported = [null, { type: '2', primaryColor: red.primaryColor },
+    { type: '1', primaryColor: 'RGB255,USER,255,0,0,99,guid' },
+    { type: '1', primaryColor: 'RGB255,USER,999,0,0,100,guid' },
+    { type: '1', primaryColor: 'CMYK255,USER,0,0,0,0,100,guid' },
+    { type: '1', primaryColor: 'SPOT,PANTONEC,1,100,guid,~,Ink,1,RGB255,USER,255,0,0,100,guid' }];
+  for (const fill of unsupported) {
+    const result = decodeTxsm(payload({ base: blue, override: fill }), 1700);
+    assert.equal(result.colorRuns, null);
+    assert.ok(result.styleRuns, 'unsupported fill does not discard independently resolved text styles');
+  }
+  assert.equal(decodeTxsm(payload({ base: blue, override: red }, [0, 4 << 16], Buffer.from('AB')), 1700).colorRuns, null);
+  assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {

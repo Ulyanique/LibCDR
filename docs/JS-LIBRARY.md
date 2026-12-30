@@ -343,9 +343,12 @@ sizes and, when all required run values can be resolved, bold and italic. This u
 existing heuristic weight threshold, not a complete font-weight model. Font
 families are resolved independently per run where possible; the exporter inlines
 used embedded families supplied through `fontData`, including master-page runs.
-Other properties remain object-wide. Runs are not applied after changing the
-object's text; changing its size, bold, italic or family suppresses the affected
-stale run data independently. Paragraph reflow, exact line spacing and other layout remain
+Opaque solid RGB255 run colours are also rendered when all used run fills are
+resolved; CMYK, spot colours, gradients and other text fills are not supported by
+this run-colour path. Other properties remain object-wide. Runs are not applied
+after changing the object's text; changing its size, bold, italic, family or
+fill suppresses the affected stale run data independently. Paragraph reflow,
+exact line spacing and other layout remain
 unsupported. These counts do not detect all text-layout limitations. For supported single-frame, single-paragraph modern
 stories the model reads ASCII and UTF-16LE units from character descriptors.
 Other cases still fall back to heuristic extraction and can corrupt mixed-width

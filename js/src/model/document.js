@@ -202,6 +202,8 @@ export class CdrObject {
     this._textStyleRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseFamily: string|null, runs: {text: string, fontFamily: string}[]}|null} */
     this._textFamilyRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, fillSnapshot: string, runs: {text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]}|null} */
+    this._textColorRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2606,6 +2608,8 @@ export class CdrDocument {
     let textStyleRuns = null;
     /** @type {{text: string, fontFamily: string}[]|null} */
     let textFamilyRuns = null;
+    /** @type {{text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null} */
+    let textColorRuns = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2631,6 +2635,7 @@ export class CdrDocument {
             textSizeRuns = chunk.truncated ? null : decoded.sizeRuns;
             textStyleRuns = chunk.truncated ? null : decoded.styleRuns;
             textFamilyRuns = chunk.truncated ? null : decoded.familyRuns;
+            textColorRuns = chunk.truncated ? null : decoded.colorRuns;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2704,6 +2709,7 @@ export class CdrDocument {
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
         baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
       if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
+      if (textColorRuns) object._textColorRuns = { text: object.text, fillSnapshot: JSON.stringify(object.fill), runs: textColorRuns };
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.

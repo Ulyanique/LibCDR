@@ -248,6 +248,46 @@ test('svg: font-only runs and embedded master-page fonts survive without size ru
   assertBalanced(svg);
 });
 
+test('svg: RGB color runs merge with other boundaries and edits invalidate only colors', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'AB&C';
+  object.fill = { space: 'rgb', r: 0, g: 0, b: 102 };
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: text.bold, baseItalic: text.italic, runs: [
+    { text: 'AB', fontSizePt: 12, bold: false, italic: false },
+    { text: '&C', fontSizePt: 24, bold: true, italic: true },
+  ] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
+    { text: 'B&C', color: { space: 'rgb', r: 255, g: 0, b: 0 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" fill="#000066">A/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" fill="#ff0000">B/);
+  assert.match(svg, /font-size="8\.4667" font-weight="bold" font-style="italic" fill="#ff0000">&amp;C/);
+  assertBalanced(svg);
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'AB&', fontFamily: 'First Font' }, { text: 'C', fontFamily: 'Second Font' },
+  ] };
+  const combined = doc.toSVG();
+  assert.match(combined, /font-family="&apos;First Font&apos;, sans-serif" fill="#ff0000">&amp;/);
+  assert.match(combined, /font-family="&apos;Second Font&apos;, sans-serif" fill="#ff0000">C/);
+  object._textFamilyRuns = null;
+  object.fill.r = 5;
+  const changed = doc.toSVG();
+  assert.doesNotMatch(changed, /fill="#ff0000">B/);
+  assert.match(changed, /font-size="8\.4667" font-weight="bold" font-style="italic">&amp;C/, 'independent face runs remain usable');
+  object.fill.r = 0;
+  text.content = 'changed';
+  assert.doesNotMatch(doc.toSVG(), /fill="#ff0000">B/);
+  text.content = 'AB&C';
+  object.fill = { space: 'rgb', r: 1, g: 2, b: 3 };
+  assert.doesNotMatch(doc.toSVG(), /fill="#ff0000">B/);
+  /** @type {any} */ (object.fill).self = object.fill;
+  assert.doesNotThrow(() => doc.toSVG(), 'a cyclic user-edited fill only disables the run snapshot');
+});
+
 test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
   assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
 });

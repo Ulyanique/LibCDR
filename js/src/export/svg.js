@@ -401,7 +401,7 @@ function renderText(object, options, out) {
     .join('');
   const styleRuns = object._textStyleRuns;
   const sizeRuns = object._textSizeRuns;
-  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]|null} */
+  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: {space: 'rgb', r: number, g: number, b: number}}[]|null} */
   let activeRuns = null;
   if (styleRuns && styleRuns.text === text && styleRuns.baseSize === text.fontSizePt &&
       styleRuns.baseBold === text.bold && styleRuns.baseItalic === text.italic &&
@@ -416,6 +416,8 @@ function renderText(object, options, out) {
   }
   const familyRuns = activeFamilyRuns(object);
   if (familyRuns) activeRuns = mergeTextRuns(text.content, activeRuns, familyRuns);
+  const colorRuns = activeColorRuns(object);
+  if (colorRuns) activeRuns = mergeTextRuns(text.content, activeRuns, colorRuns);
   if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
@@ -446,20 +448,33 @@ function activeFamilyRuns(object) {
   return source.runs;
 }
 
-/** Merge independently resolved family and size/face boundaries in linear time.
- * @param {string} text
- * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean}[]|null} styles
- * @param {{text: string, fontFamily: string}[]} families
- * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]}
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null}
  */
-function mergeTextRuns(text, styles, families) {
+function activeColorRuns(object) {
+  const source = object._textColorRuns, text = object.text;
+  if (!source || !text || source.text !== text || !Array.isArray(source.runs) || !source.runs.length || source.runs.length > 4096) return null;
+  try { if (source.fillSnapshot !== JSON.stringify(object.fill)) return null; } catch { return null; }
+  if (!source.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && run.color?.space === 'rgb' &&
+      [run.color.r, run.color.g, run.color.b].every(value => Number.isInteger(value) && value >= 0 && value <= 255)) ||
+      source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** Merge independently resolved text-property boundaries in linear time.
+ * @param {string} text
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: {space: 'rgb', r: number, g: number, b: number}}[]|null} styles
+ * @param {{text: string, fontFamily?: string, color?: {space: 'rgb', r: number, g: number, b: number}}[]} overlay
+ * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: {space: 'rgb', r: number, g: number, b: number}}[]}
+ */
+function mergeTextRuns(text, styles, overlay) {
   const source = styles ?? [{ text }];
   const merged = [];
   let a = 0, b = 0, ai = 0, bi = 0;
-  while (a < source.length && b < families.length) {
-    const left = source[a], right = families[b];
+  while (a < source.length && b < overlay.length) {
+    const left = source[a], right = overlay[b];
     const count = Math.min(left.text.length - ai, right.text.length - bi);
-    merged.push({ ...left, text: left.text.slice(ai, ai + count), fontFamily: right.fontFamily });
+    merged.push({ ...left, ...right, text: left.text.slice(ai, ai + count) });
     ai += count; bi += count;
     if (ai === left.text.length) { a++; ai = 0; }
     if (bi === right.text.length) { b++; bi = 0; }
@@ -467,9 +482,9 @@ function mergeTextRuns(text, styles, families) {
   return merged;
 }
 
-/** Render supported per-run size, face and family; layout remains approximate.
+/** Render supported per-run size, face, family and RGB; layout remains approximate.
  * @param {string} text
- * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]} runs
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: {space: 'rgb', r: number, g: number, b: number}}[]} runs
  * @returns {string}
  */
 function renderTextSizeRuns(text, runs) {
@@ -488,7 +503,8 @@ function renderTextSizeRuns(text, runs) {
         const weight = typeof run.bold === 'boolean' ? ` font-weight="${run.bold ? 'bold' : 'normal'}"` : '';
         const style = typeof run.italic === 'boolean' ? ` font-style="${run.italic ? 'italic' : 'normal'}"` : '';
         const family = run.fontFamily ? ` font-family="${escapeXml(fontStack(run.fontFamily))}"` : '';
-        spans.push(`<tspan${size}${weight}${style}${family}>${escapeXml(part)}</tspan>`);
+        const fill = run.color ? ` fill="${colorToCss(run.color)}"` : '';
+        spans.push(`<tspan${size}${weight}${style}${family}${fill}>${escapeXml(part)}</tspan>`);
       }
       if (runEnd > end) break;
       runStart = runEnd; runIndex++;

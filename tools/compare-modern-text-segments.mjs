@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Research-only comparison of one modern text story with one supplied SVG page.
  * Usage: node tools/compare-modern-text-segments.mjs inventory.json page.svg chunkOffset
- * Compares size and, independently when available, font-family hypotheses.
+ * Compares size, font-family and opaque solid RGB hypotheses independently.
  * This is not a complete style resolver or a Corel rendering check.
  */
 import { readFileSync, statSync } from 'node:fs';
@@ -22,7 +22,7 @@ const limitations = [
   'Experimental direct-run size with base-style fallback; inheritance and unknown flags are not resolved',
   'Offsets count UTF-16 units, not Unicode code points, glyphs or shaped characters',
   'One SVG page and unique equal text do not prove object identity, page scope or document completeness',
-  'Font family is compared separately when explicitly available; weight, italic, layout and Corel output are not validated',
+  'Font family and opaque RGB are compared separately when explicitly available; weight, italic, layout and Corel output are not validated',
   'Half-point rounding is a separate hypothesis for libcdr 0.1.7, not a correction or proof of oracle provenance',
   'Line endings CR and LF are normalized; CRLF stories and unsupported SVG text structures are excluded',
 ];
@@ -56,7 +56,7 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
       return result('unresolved', 'invalid or duplicate run key');
     runs.set(run.key, run);
   }
-  const expected = [], halfPointExpected = [], expectedFamilies = [];
+  const expected = [], halfPointExpected = [], expectedFamilies = [], expectedColors = [];
   let position = 0, previous = null;
   for (const segment of story.keySegments) {
     if (!Number.isSafeInteger(segment?.startUnit) || segment.startUnit !== position ||
@@ -68,10 +68,13 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
     const rawFamily = run.override?.font ?? story.baseStyle?.font;
     const family = typeof rawFamily === 'string' && rawFamily.trim() && rawFamily.length <= 256 &&
       !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(rawFamily) ? rawFamily.trim() : null;
+    const fill = run.override?.fill ?? story.baseStyle?.fill;
+    const color = fill?.status === 'rgb' && /^#[0-9a-f]{6}$/i.test(fill.color) ? fill.color.toLowerCase() : null;
     for (let i = 0; i < segment.unitCount; i++) {
       expected.push(Math.round(size * 100) / 100);
       halfPointExpected.push(Math.round(size * 2) / 2);
       expectedFamilies.push(family);
+      expectedColors.push(color);
     }
     position += segment.unitCount;
     previous = segment.key;
@@ -88,7 +91,7 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
       unsupported++; continue;
     }
     let actualText = '';
-    const sizes = [], families = [];
+    const sizes = [], families = [], colors = [];
     let valid = true;
     for (const span of spans) {
       const rawSize = span.getAttribute('font-size');
@@ -99,13 +102,16 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
       actualText += value;
       if (actualText.includes('\r\n')) { valid = false; break; }
       const family = span.getAttribute('font-family');
+      const fill = span.getAttribute('fill');
+      const color = fill && /^#[0-9a-f]{6}$/i.test(fill) ? fill.toLowerCase() : null;
       for (let i = 0; i < value.length; i++) {
         sizes.push(Math.round(size * 100) / 100);
         families.push(family && family.trim() ? family.trim() : null);
+        colors.push(color);
       }
     }
     if (!valid) { unsupported++; continue; }
-    if (normalize(actualText) === normalize(text)) svgMatches.push({ sizes, families });
+    if (normalize(actualText) === normalize(text)) svgMatches.push({ sizes, families, colors });
   }
   if (unsupported) return result('unresolved', 'SVG contains unsupported text elements', { svgTexts: texts.length, unsupportedSvgTexts: unsupported });
   if (svgMatches.length !== 1) return result('unresolved', 'matching SVG text is missing or ambiguous', { svgTexts: texts.length, matchingSvgTexts: svgMatches.length });
@@ -137,8 +143,24 @@ export function compareModernSegments(inventory, svgDocument, chunkOffset) {
     familyComparison = { status: 'compared', matchingUnits: expectedFamilies.length - mismatches, mismatches,
       examples, examplesTruncated: mismatches > examples.length };
   }
+  const actualColors = svgMatches[0].colors;
+  let colorComparison;
+  if (expectedColors.includes(null) || actualColors.includes(null) || actualColors.length !== expectedColors.length) {
+    colorComparison = { status: 'unresolved', reason: 'missing or unsupported RGB fill in candidate or SVG' };
+  } else {
+    const examples = [];
+    let mismatches = 0;
+    for (let i = 0; i < expectedColors.length; i++) {
+      if (expectedColors[i] !== actualColors[i]) {
+        mismatches++;
+        if (examples.length < MAX_EXAMPLES) examples.push({ unitOffset: i, expectedColor: expectedColors[i], svgColor: actualColors[i] });
+      }
+    }
+    colorComparison = { status: 'compared', matchingUnits: expectedColors.length - mismatches, mismatches,
+      examples, examplesTruncated: mismatches > examples.length };
+  }
   return result('compared', null, { units: expected.length, ...measure(expected),
-    halfPointHypothesis: measure(halfPointExpected), familyComparison, svgTexts: texts.length, matchingSvgTexts: 1 });
+    halfPointHypothesis: measure(halfPointExpected), familyComparison, colorComparison, svgTexts: texts.length, matchingSvgTexts: 1 });
 }
 
 function readBounded(file) {

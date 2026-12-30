@@ -50,6 +50,23 @@ test('font-family comparison is independent, exact, and unresolved if a family i
   assert.equal(missing.familyComparison.status, 'unresolved');
 });
 
+test('RGB fill comparison is independent and rejects missing or unsupported fills', () => {
+  const input = simple();
+  input.stories[0].baseStyle.fill = { status: 'rgb', color: '#000066' };
+  input.stories[0].runs[1].override.fill = { status: 'rgb', color: '#ff0000' };
+  const page = '<text><tspan font-size="12" fill="#000066">\nA\n</tspan><tspan font-size="24" fill="#FF0000">\nB</tspan></text>';
+  const report = compareModernSegments(input, doc(page), 42);
+  assert.equal(report.colorComparison.status, 'compared');
+  assert.equal(report.colorComparison.matchingUnits, 3);
+  const mismatch = compareModernSegments(input, doc(page.replace('#FF0000', '#000000')), 42);
+  assert.deepEqual(mismatch.colorComparison.examples, [{ unitOffset: 2, expectedColor: '#ff0000', svgColor: '#000000' }]);
+  assert.equal(compareModernSegments(input, doc(page.replace(' fill="#FF0000"', '')), 42).colorComparison.status, 'unresolved');
+  input.stories[0].runs[1].override.fill = { status: 'unsupported', color: null };
+  const unsupported = compareModernSegments(input, doc(page), 42);
+  assert.equal(unsupported.status, 'compared');
+  assert.equal(unsupported.colorComparison.status, 'unresolved');
+});
+
 test('half-point hypothesis is separate and uses unrounded raw sizes', () => {
   const data = simple();
   data.stories[0].baseStyle.sizeRaw = '28075';

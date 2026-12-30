@@ -94,11 +94,22 @@ function boundedReader(bytes) {
 function styleSummary(style) {
   const paragraph = style?.paragraph;
   const latin = style?.character?.latin;
+  const character = style?.character;
+  let fill = null;
+  if (character && Object.hasOwn(character, 'fill')) {
+    const raw = character.fill;
+    const m = (raw?.type === '1' || raw?.type === 1) && typeof raw.primaryColor === 'string'
+      ? /^RGB255,USER,(\d{1,3}),(\d{1,3}),(\d{1,3}),100(?:,|$)/i.exec(raw.primaryColor) : null;
+    const channels = m?.slice(1).map(Number);
+    fill = channels && channels.every(n => n <= 255)
+      ? { status: 'rgb', color: '#' + channels.map(n => n.toString(16).padStart(2, '0')).join('') }
+      : { status: 'unsupported', color: null };
+  }
   const pick = (obj, key) => obj && Object.hasOwn(obj, key) && ['string', 'number', 'boolean'].includes(typeof obj[key]) ? obj[key] : null;
   return { hasParagraph: Boolean(paragraph && typeof paragraph === 'object' && !Array.isArray(paragraph)),
     justify: pick(paragraph, 'justify'), leftMargin: pick(paragraph, 'leftMargin'),
     firstLineIndent: pick(paragraph, 'firstLineIndent'), interLineSpacing: pick(paragraph, 'interLineSpacing'),
-    font: pick(latin, 'font'), sizeRaw: pick(latin, 'size'), weight: pick(latin, 'weight'), italic: pick(latin, 'italic') };
+    font: pick(latin, 'font'), sizeRaw: pick(latin, 'size'), weight: pick(latin, 'weight'), italic: pick(latin, 'italic'), fill };
 }
 
 /** Inspect exactly one frame/paragraph and no text-on-path; rejects unknown layouts.
