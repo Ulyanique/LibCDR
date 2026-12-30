@@ -117,9 +117,19 @@ export function readModernStory(bytes, version) {
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
       u16(); const flags1 = u16(), flags2 = u16();
-      // Only flags observed in structurally parsed corpus records are accepted;
-      // bits 0/1 and other unknown bits may introduce additional fields.
-      if (flags2 & ~0xbef4) return null;
+      // A narrow Corel X7 case contains a length-prefixed UTF-8 field before
+      // the language field. Static analysis associates it with HotLink; we
+      // do not export links or infer its meaning. Other versions/layouts stay
+      // on the fallback path until the version mapping is independently known.
+      if (flags2 & ~0xbef5) return null;
+      if (flags2 & 1) {
+        if (version !== 1700 || bytes.length < 24 || view.getUint32(20, true) !== 13 || !(flags2 & 4)) return null;
+        const length = u32();
+        if (length > 4096) return null;
+        const start = pos; skip(length);
+        const value = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, pos));
+        if (value.includes('\0')) return null;
+      }
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
       const override = flags1 || (flags2 & 4) ? readStyle() : null;
       const latin = override?.character?.latin;

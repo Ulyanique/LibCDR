@@ -371,6 +371,9 @@ about whether a modified archive preserves every unknown property. The UI shows
 the limitation when text or text records are observed, and the corpus audit
 counts opened files for which links were not checked. The opt-in research tool
 can report a `hotLink` candidate but does not make it an active SVG link.
+A narrowly validated X7 story layout can now be decoded past this field so
+that independent text styles are not discarded; the field itself is not
+interpreted or exported, and other layouts still use the fallback.
 `textDecoding.sourceIssues` separately counts object-scoped `txsm` records whose
 payload is unavailable, decoding threw (`invalid`), no text was extracted
 (`empty`), a later record was skipped after finding text (`skipped`), or the

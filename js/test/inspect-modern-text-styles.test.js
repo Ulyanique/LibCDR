@@ -351,6 +351,39 @@ test('run flags2 bit 0 is unresolved by default and an explicit bounded hypothes
   assert.equal(summary.exceptions[0].probeObservation.heuristicComparison, 'equal');
 });
 
+test('production reads bounded X7 bit-0 fields without exporting link semantics', () => {
+  const source = Buffer.from(synthetic().subarray(0, -2));
+  source.writeUInt32LE(13, 20);
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0)]);
+  const at = source.indexOf(marker);
+  assert.ok(at > 0);
+  const make = (field, flags2 = 5) => Buffer.concat([
+    source.subarray(0, at + 4), u16(1), u16(0), u16(flags2), field,
+    ...(flags2 & 4 ? [u32(3), Buffer.from('ENU', 'utf16le')] : []),
+    u32(2), Buffer.from('{}'), source.subarray(at + 10),
+  ]);
+  const valid = make(Buffer.concat([u32(1), Buffer.from('0')]));
+  assert.equal(readModernStory(valid, 1700).text, 'AB');
+  assert.equal(decodeTxsm(valid, 1700).text, 'AB');
+  assert.ok(decodeTxsm(valid, 1700).styleRuns, 'independent run styles are preserved');
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', valid)], 'obj')], 'CDRT'));
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const object = /** @type {any} */ (doc)._lowerObject(walkRiff(riff).children[0], { payloadFor: () => valid, refFor: () => null }, new Set());
+  doc.pages[0].layers[0].objects.push(object);
+  assert.equal(object.text.content, 'AB');
+  assert.ok(object._textStyleRuns);
+  assert.doesNotMatch(doc.toSVG(), /<a(?:\s|>)/i);
+  assert.deepEqual(doc.diagnostics().textLinks, { checked: false, svgExports: false });
+  assert.equal(readModernStory(valid, 1800), null);
+  const otherInternal = Buffer.from(valid); otherInternal.writeUInt32LE(12, 20);
+  assert.equal(readModernStory(otherInternal, 1700), null);
+  assert.equal(readModernStory(make(Buffer.concat([u32(1), Buffer.from('0')]), 1), 1700), null);
+  assert.equal(readModernStory(make(Buffer.concat([u32(1), Buffer.from([0xff])])), 1700), null);
+  assert.equal(readModernStory(make(Buffer.concat([u32(1), Buffer.from([0])])), 1700), null);
+  assert.equal(readModernStory(make(u32(4097)), 1700), null);
+  assert.equal(readModernStory(make(u32(4096)), 1700), null, 'truncated field must not overrun');
+});
+
 test('optional field UTF-8 candidate is bounded and does not hide invalid bytes or NUL', () => {
   assert.deepEqual(probeOptionalString(Buffer.from('Я🙂\0', 'utf8')), {
     status: 'candidate', encoding: 'utf-8', textPrefix: 'Я🙂\0', codePoints: 3, truncated: false, containsNul: true,
