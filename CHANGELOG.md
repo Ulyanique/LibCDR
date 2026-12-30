@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preserve bounded modern paragraph-frame story fields and JSON style as
+  source metadata, with explicit unresolved diagnostics; no layout is inferred.
 - Expose explicit source paragraph alignment for the bounded modern-story subset;
   this is metadata, not paragraph frame layout or an editing operation.
 - Report that text links are not checked or exported to SVG in diagnostics,

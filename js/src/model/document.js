@@ -194,7 +194,7 @@ export class CdrObject {
     this.opacity = init.opacity ?? null;
     /** @type {{kind:'gradient'|'other', fillType:number, source:'inline-json', rendered:false, raw:object}|null} */
     this.transparency = init.transparency ?? null;
-    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, sourceParagraphAlignment?: 'left'|'center'|'right'|'justify'|'force-justify'|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, sourceFrame?: import('../payload/modern-story.js').SourceTextFrame|null, sourceParagraphAlignment?: 'left'|'center'|'right'|'justify'|'force-justify'|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, runs: {text: string, fontSizePt: number}[]}|null} */
     this._textSizeRuns = null;
@@ -954,7 +954,7 @@ export class CdrDocument {
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
    *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *     textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *     textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *     textSpotColors: {objects: number, segments: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
@@ -962,7 +962,7 @@ export class CdrDocument {
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *   textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, uniformStyleObjects: number},
+   *   textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number},
    *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
    *   textLinks: {checked: false, svgExports: false},
    *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
@@ -1000,7 +1000,7 @@ export class CdrDocument {
       master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
         unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-        textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, uniformStyleObjects: 0 },
+        textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, paragraphFrameStyleJsonParsed: 0, paragraphFrameStyleJsonUnresolved: 0, uniformStyleObjects: 0 },
         textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
         textSpotColors: { objects: 0, segments: 0 } },
       styles: {
@@ -1017,7 +1017,7 @@ export class CdrDocument {
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
-      textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, uniformStyleObjects: 0 },
+      textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, paragraphFrameStyleJsonParsed: 0, paragraphFrameStyleJsonUnresolved: 0, uniformStyleObjects: 0 },
       textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
       // This is a document-wide capability limitation, not detection of links.
       textLinks: { checked: /** @type {const} */ (false), svgExports: /** @type {const} */ (false) },
@@ -1095,6 +1095,8 @@ export class CdrDocument {
           report.textLayout.paragraphFrames += 1;
           if (object.loda.paragraphFrame?.status === 'decoded') report.textLayout.paragraphFrameSizeDecoded += 1;
           else report.textLayout.paragraphFrameSizeUnresolved += 1;
+          if (object.text.sourceFrame?.style.status === 'parsed') report.textLayout.paragraphFrameStyleJsonParsed += 1;
+          else report.textLayout.paragraphFrameStyleJsonUnresolved += 1;
         }
       }
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
@@ -1174,6 +1176,8 @@ export class CdrDocument {
             report.master.textLayout.paragraphFrames += 1;
             if (object.loda.paragraphFrame?.status === 'decoded') report.master.textLayout.paragraphFrameSizeDecoded += 1;
             else report.master.textLayout.paragraphFrameSizeUnresolved += 1;
+            if (object.text.sourceFrame?.style.status === 'parsed') report.master.textLayout.paragraphFrameStyleJsonParsed += 1;
+            else report.master.textLayout.paragraphFrameStyleJsonUnresolved += 1;
           }
         }
         noteMasterChunks(object.unknown);
@@ -2648,6 +2652,8 @@ export class CdrDocument {
     let textArtisticAlignment = null;
     /** @type {'left'|'center'|'right'|'justify'|'force-justify'|null} */
     let sourceParagraphAlignment = null;
+    /** @type {import('../payload/modern-story.js').SourceTextFrame|null} */
+    let sourceFrame = null;
     /** @type {number|null} */
     let textArtisticLineSpacingMm = null;
     let fontSizePt = null;
@@ -2680,6 +2686,7 @@ export class CdrDocument {
             textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
             textArtisticAlignment = chunk.truncated ? null : decoded.artisticAlignment;
             sourceParagraphAlignment = chunk.truncated ? null : decoded.sourceParagraphAlignment;
+            sourceFrame = chunk.truncated ? null : decoded.sourceFrame;
             textArtisticLineSpacingMm = chunk.truncated ? null : decoded.artisticLineSpacingMm;
             object.kind = 'text';
             object.name = decoded.text;
@@ -2750,6 +2757,7 @@ export class CdrDocument {
         spnd,
         txtjField,
         sourceParagraphAlignment,
+        sourceFrame,
       };
       if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,

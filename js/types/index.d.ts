@@ -783,6 +783,11 @@ export interface TxsmCharacterStyle {
   bold: boolean;
   italic: boolean;
 }
+/** Raw frame-related story fields, not validated geometry or an editable layout. */
+export interface SourceTextFrame {
+  coordinateWords: [number, number, number, number];
+  style: { status: 'parsed' | 'empty' | 'invalid' | 'too-large'; json: string | null; verticalJustifyRaw: number | null };
+}
 export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | null): {
   strings: TxsmString[];
   text: string | null;
@@ -800,6 +805,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
     caps: number; join: number; miterLimit: number; behindFill: boolean } }[] | null;
   /** Simple underline segments, when all descriptor values resolve. */
   underlineRuns: { text: string; underline: boolean }[] | null;
+  /** Frame records in the supported modern story subset. */
+  sourceFrame: SourceTextFrame | null;
   /** Explicit source alignment; no defaults, inheritance, overrides or frame layout are resolved. */
   sourceParagraphAlignment: 'left' | 'center' | 'right' | 'justify' | 'force-justify' | null;
   /** Restricted candidate alignment for simple artistic text, not a paragraph frame layout. */
@@ -1184,6 +1191,8 @@ export declare class CdrObject {
     documentSizeFallback?: boolean;
     spnd: number | null;
     txtjField: number | null;
+    /** Original frame record; not editable or applied to SVG. */
+    sourceFrame?: SourceTextFrame | null;
     /** Original explicit paragraph property, not an editable or laid-out value. */
     sourceParagraphAlignment?: 'left' | 'center' | 'right' | 'justify' | 'force-justify' | null;
   } | null;
@@ -1277,7 +1286,7 @@ export interface DocumentDiagnostics {
     unknownChunks: { name: string; path: string; count: number; size: number }[];
     textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
     /** Decoded text objects with incomplete formatting and paragraph frames without frame layout. */
-    textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; uniformStyleObjects: number };
+    textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; paragraphFrameStyleJsonParsed: number; paragraphFrameStyleJsonUnresolved: number; uniformStyleObjects: number };
     /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
     textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
     /** Lower-bound parsed full-tint spot text objects and segments. */
@@ -1300,7 +1309,7 @@ export interface DocumentDiagnostics {
   textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
   /** Decoded content-page text counts: SVG only partially reproduces formatting and does not reflow paragraph frames.
    * The legacy-named uniformStyleObjects counts all text objects, not confirmed formatting errors. */
-  textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; uniformStyleObjects: number };
+  textLayout: { paragraphFrames: number; paragraphFrameSizeDecoded: number; paragraphFrameSizeUnresolved: number; paragraphFrameStyleJsonParsed: number; paragraphFrameStyleJsonUnresolved: number; uniformStyleObjects: number };
   /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
   textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
   /** Document-wide text-link capability: links are not checked or exported to SVG.

@@ -687,6 +687,7 @@ test('source paragraph alignment reads explicit values without claiming frame la
       { payloadFor: chunk => chunk.name === 'loda' ? loda : bytes, refFor: () => null }, new Set());
   };
   assert.equal(lower(true).text.sourceParagraphAlignment, null);
+  assert.equal(lower(true).text.sourceFrame, null);
   const object = lower();
   assert.equal(object.text.sourceParagraphAlignment, 'center');
   doc.pages[0].layers[0].objects.push(object);
@@ -695,4 +696,63 @@ test('source paragraph alignment reads explicit values without claiming frame la
   assert.equal(doc.toSVG(), svg, 'source metadata is not a layout editor');
   object.text.content = 'edited';
   assert.equal(object.text.sourceParagraphAlignment, 'right', 'source property does not claim to reflect edits');
+});
+
+test('modern paragraph frame source record retains bounded style data without layout assumptions', () => {
+  const frame = (version, data, words = [0, -400000, 0, 1000000]) => {
+    const src = Buffer.from(synthetic(version).subarray(0, -2));
+    for (let i = 0; i < 4; i++) src.writeInt32LE(words[i], 109 + i * 4);
+    const count = version < 1700 ? data.length / 2 : data.length;
+    return Buffer.concat([src.subarray(0, 125), u32(count), data, src.subarray(129)]);
+  };
+  for (const version of [1600, 1700]) {
+    const json = JSON.stringify({ frame: { v_justify: '1', future: 'preserved' } });
+    const bytes = frame(version, Buffer.from(json, version < 1700 ? 'utf16le' : 'utf8'));
+    assert.deepEqual(decodeTxsm(bytes, version).sourceFrame, {
+      coordinateWords: [0, -400000, 0, 1000000],
+      style: { status: 'parsed', json, verticalJustifyRaw: 1 },
+    });
+    assert.equal(decodeTxsm(bytes, version).text, 'AB');
+    assert.equal(decodeTxsm(bytes, null).sourceFrame, null);
+  }
+  const json = v => Buffer.from(JSON.stringify(v));
+  for (const bad of ['-1', '01', 4294967296, {}, null]) {
+    const result = decodeTxsm(frame(1700, json({frame: {v_justify: bad}})), 1700).sourceFrame;
+    assert.equal(result.style.status, 'parsed');
+    assert.equal(result.style.verticalJustifyRaw, null);
+    assert.equal(result.style.json, json({frame: {v_justify: bad}}).toString());
+  }
+  assert.equal(decodeTxsm(frame(1700, Buffer.alloc(0)), 1700).sourceFrame.style.status, 'empty');
+  for (const data of [Buffer.from('{'), Buffer.from('[]'), Buffer.from([0xff])]) {
+    const result = decodeTxsm(frame(1700, data), 1700);
+    assert.equal(result.sourceFrame.style.status, 'invalid');
+    assert.equal(result.text, 'AB', 'invalid frame metadata does not discard story');
+  }
+  const large = decodeTxsm(frame(1700, Buffer.alloc(65537, 32)), 1700);
+  assert.equal(large.sourceFrame.style.status, 'too-large');
+  assert.equal(large.sourceFrame.style.json, null);
+  assert.equal(large.text, 'AB');
+  const src = frame(1700, json({frame: {v_justify: 1}}));
+  const broken = Buffer.from(src); broken.writeUInt32LE(0xffffffff, 125);
+  assert.equal(decodeTxsm(broken, 1700).sourceFrame, null);
+});
+
+test('controlled req06 frame retains source record and does not use it as SVG layout', () => {
+  for (const version of [16, 17, 21]) {
+    const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v${version}.cdr`), { verifyZipCrc: true });
+    const object = [...doc.objects()].find(o => o.loda?.typeCode === 6);
+    assert.deepEqual(object.text.sourceFrame.coordinateWords, [0, -400000, 0, 1000000]);
+    assert.equal(object.text.sourceFrame.style.status, 'parsed');
+    assert.deepEqual(JSON.parse(object.text.sourceFrame.style.json), { frame: {} });
+    assert.equal(object.text.sourceFrame.style.verticalJustifyRaw, null);
+    const report = doc.diagnostics().textLayout;
+    assert.equal(report.paragraphFrames, report.paragraphFrameStyleJsonParsed + report.paragraphFrameStyleJsonUnresolved);
+    assert.ok(report.paragraphFrameStyleJsonParsed > 0);
+    object.text.sourceFrame.style.status = 'invalid';
+    assert.ok(doc.diagnostics().textLayout.paragraphFrameStyleJsonUnresolved > 0);
+    const svg = doc.toSVG();
+    object.text.sourceFrame.coordinateWords[1] = 0;
+    object.text.sourceFrame.style.verticalJustifyRaw = 2;
+    assert.equal(doc.toSVG(), svg);
+  }
 });

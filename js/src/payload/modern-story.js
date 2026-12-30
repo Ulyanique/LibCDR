@@ -68,10 +68,43 @@ export function solidTextStroke(value) {
   return { widthMm: width / 10000, color, caps, join, miterLimit: miter, behindFill };
 }
 
+/** @typedef {{coordinateWords: [number, number, number, number], style: {status: 'parsed'|'empty'|'invalid'|'too-large', json: string|null, verticalJustifyRaw: number|null}}} SourceTextFrame */
+
+/** Inspect source data without assigning layout semantics to the coordinate words. */
+function inspectSourceTextFrame(bytes, start, styleStart, styleLength, version) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  /** @type {[number, number, number, number]} */
+  const coordinateWords = [view.getInt32(start, true), view.getInt32(start + 4, true),
+    view.getInt32(start + 8, true), view.getInt32(start + 12, true)];
+  /** @type {SourceTextFrame['style']} */
+  const style = { status: 'empty', json: null, verticalJustifyRaw: null };
+  if (styleLength > 65536) style.status = 'too-large';
+  else if (styleLength) {
+    try {
+      const json = new TextDecoder(version < 1700 ? 'utf-16le' : 'utf-8', { fatal: true })
+        .decode(bytes.subarray(styleStart, styleStart + styleLength)).replace(/\0+$/u, '');
+      style.json = json;
+      const object = JSON.parse(json);
+      if (!object || typeof object !== 'object' || Array.isArray(object)) throw new Error('invalid frame style');
+      style.status = 'parsed';
+      const frame = object.frame;
+      if (frame && typeof frame === 'object' && !Array.isArray(frame) && Object.hasOwn(frame, 'v_justify')) {
+        const value = frame.v_justify;
+        if ((typeof value === 'string' && /^(0|[1-9]\d{0,9})$/u.test(value)) ||
+            (typeof value === 'number' && Number.isInteger(value))) {
+          const n = Number(value);
+          if (n >= 0 && n <= 0xffffffff) style.verticalJustifyRaw = n;
+        }
+      }
+    } catch { style.status = 'invalid'; }
+  }
+  return { coordinateWords, style };
+}
+
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, sourceParagraphAlignment: 'left'|'center'|'right'|'justify'|'force-justify'|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, sourceFrame: SourceTextFrame|null, sourceParagraphAlignment: 'left'|'center'|'right'|'justify'|'force-justify'|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -92,7 +125,14 @@ export function readModernStory(bytes, version) {
     skip(4 + 48);
     if (u32() !== 0) return null;
     skip(8);
-    if (frame === 0) { skip(16); const length = u32(); skip(length * (version < 1700 ? 2 : 1)); }
+    /** @type {SourceTextFrame|null} */
+    let sourceFrame = null;
+    if (frame === 0) {
+      const start = pos; skip(16);
+      const length = u32() * (version < 1700 ? 2 : 1);
+      const styleStart = pos; skip(length);
+      sourceFrame = inspectSourceTextFrame(bytes, start, styleStart, length, version);
+    }
     if (u32() !== 1) return null;
     skip(4 + (frame ? 2 : 1));
     const readStyle = () => {
@@ -360,7 +400,7 @@ export function readModernStory(bytes, version) {
       underlineRuns.push({ text: text.slice(underlineStart), underline: previousUnderline });
       if (underlineRuns.length === 1 && !previousUnderline) underlineRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, sourceParagraphAlignment, artisticAlignment, artisticLineSpacingMm };
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, sourceFrame, sourceParagraphAlignment, artisticAlignment, artisticLineSpacingMm };
   } catch {
     return null;
   }
