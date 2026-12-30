@@ -17,6 +17,7 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.summary.opened, 1);
   assert.equal(report.summary.errors, 0);
   assert.equal(report.summary.objects, 1);
+  assert.equal(report.summary.unplacedVectorObjects, report.files[0].unplacedVectorObjects);
   assert.equal(report.files[0].file, 're02_rect.cdr');
   assert.equal(report.files[0].zipIntegrity, 'not-checked');
   assert.deepEqual(report.files[0].textLinks, { checked: false, svgExports: false });
@@ -194,5 +195,23 @@ test('corpus audit: detected ZIP header conflicts are counted', () => {
     const report = JSON.parse(execFileSync(process.execPath, [script, file], { encoding: 'utf8' }));
     assert.deepEqual(report.summary.zipHeaderIssues, { filesWithIssues: 1, entries: 1, localSizeComparisonSkipped: 0, filesUnavailable: 0 });
     assert.deepEqual(report.files[0].zipHeaderIssues.examples[0].issues, ['crc']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('corpus audit: unplaced vector source subtrees are counted separately', () => {
+  const obj = () => listNode('LIST', [], 'obj');
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [listNode('LIST', [obj(), obj()], 'grp')], 'clpt'),
+    listNode('LIST', [obj()], 'vect'),
+    listNode('LIST', [obj()], 'other'),
+  ], 'CDRB'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'libcdr-vectors-'));
+  try {
+    const file = path.join(dir, 'vectors.cdr');
+    writeFileSync(file, bytes);
+    const report = JSON.parse(execFileSync(process.execPath, [script, file], { encoding: 'utf8' }));
+    assert.equal(report.summary.unplacedVectorObjects, 4);
+    assert.equal(report.files[0].unplacedVectorObjects, 4);
+    assert.equal(report.files[0].salvaged, 5);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

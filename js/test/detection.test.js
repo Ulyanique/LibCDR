@@ -708,3 +708,39 @@ test('detection: candidate box check measures the curve rather than its control 
   object.bbox.height = 0.5;
   assert.equal(doc._geometryFitsBox(object), false, 'a box matching only the control hull is not a curve match');
 });
+
+test('unplaced clpt/vect provenance can be filtered in SVG without losing data or ordinary objects', () => {
+  const bytes = serializeRiff(listNode('RIFF', [
+    listNode('LIST', [listNode('LIST', [drawable('obj', 15000000, 0)], 'grp')], 'clpt'),
+    listNode('LIST', [drawable('obj', 14000000, 0)], 'vect'),
+    listNode('LIST', [drawable('obj', 12000000, 0)], 'other'),
+    listNode('LIST', [listNode('LIST', [drawable('obj', 13000000, 0)], 'clpt')], 'page'),
+  ], 'CDRT'));
+  const root = walkRiff(bytes);
+  const doc = open('re02_rect.cdr');
+  const originalBytes = doc.write();
+  /** @type {any} */ (doc)._lowered = new Set();
+  const payloadFor = chunk => chunk.kind === 'leaf' ? bytes.subarray(chunk.dataOffset, chunk.dataOffset + chunk.dataLength) : null;
+  /** @type {any} */ (doc)._salvageLeftovers({ root }, { payloadFor, refFor: () => null });
+  const layer = doc.pages[0].layers.find(l => l.name === 'Unplaced objects');
+  assert.deepEqual(layer.objects.map(o => o.unplacedVectorContainer), ['clpt', 'vect', null, null]);
+  assert.equal(layer.objects[0].children[0].unplacedVectorContainer, 'clpt');
+  assert.equal(layer.objects[0].toJSON().unplacedVectorContainer, 'clpt');
+  assert.equal(doc.diagnostics().unplacedVectorObjects, 3);
+  for (const rootObject of layer.objects) for (const object of rootObject.walk()) {
+    if (object.kind === 'group') continue;
+    object.geometry = { type: 'rectangle', localX: 0, localY: 0, localWidth: 1, localHeight: 1 };
+  }
+  const defaultSvg = doc.toSVG();
+  assert.equal(defaultSvg, doc.toSVG({ includeUnplacedVectors: true }));
+  const filtered = doc.toSVG({ includeUnplacedVectors: false });
+  for (const object of layer.objects.slice(0, 2)) assert.doesNotMatch(filtered, new RegExp(`data-id="${object.id}"`));
+  for (const object of layer.objects.slice(2)) assert.match(filtered, new RegExp(`data-id="${object.id}"`));
+  assert.ok(doc.contentBox(1).width > doc.contentBox(1, { includeUnplacedVectors: false }).width);
+  const svgWithContent = doc.toSVG({ frame: 'content' });
+  const svgWithoutContent = doc.toSVG({ frame: 'content', includeUnplacedVectors: false });
+  const viewWidth = svg => Number(/viewBox="[^"]*? ([0-9.]+) [0-9.]+"/.exec(svg)[1]);
+  assert.ok(viewWidth(svgWithContent) > viewWidth(svgWithoutContent));
+  assert.deepEqual(doc.write(), originalBytes, 'filtering and source tags never modify the file');
+  assert.deepEqual(layer.objects.map(o => o.unplacedVectorContainer), ['clpt', 'vect', null, null]);
+});

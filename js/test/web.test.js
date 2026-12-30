@@ -1070,3 +1070,25 @@ test('web: regionStats() scores one object out of a whole page', () => {
   // Buffers of different sizes are a programming error.
   assert.throws(() => regionStats(actual, expected.subarray(4), width, box, pageMm), /same size/);
 });
+
+test('web: provisional vector toggle is forwarded to the SVG exporter', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find(o => o.geometry);
+  object.unplacedVectorContainer = 'clpt';
+  object.salvaged = true;
+  assert.equal(describe(doc).diagnostics.unplacedVectorObjects, 1);
+  assert.match(pageSvg(doc, 1), new RegExp(`data-id="${object.id}"`));
+  assert.doesNotMatch(pageSvg(doc, 1, { includeUnplacedVectors: false }), new RegExp(`data-id="${object.id}"`));
+  assert.match(pageSvg(doc, 1, { includeUnplacedVectors: true }), new RegExp(`data-id="${object.id}"`));
+});
+
+test('web: filtered frame and page detection ignore omitted off-page subtrees', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find(o => o.geometry);
+  object.unplacedVectorContainer = 'clpt';
+  object.bbox = { x: 1000, y: 1000, width: 10, height: 10 };
+  assert.equal(doc.pageFrame(1), 'content');
+  assert.equal(doc.pageFrame(1, { includeUnplacedVectors: false }), 'page');
+  assert.equal(doc.contentBox(1, { includeUnplacedVectors: false }), null);
+  assert.match(pageSvg(doc, 1, { frame: 'content', includeUnplacedVectors: false }), /viewBox="0 0 210 297"/);
+});

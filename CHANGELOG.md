@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mark provisionally placed clpt/vect subtrees and allow toggling their SVG
+  visibility without removing them from the document model or changing defaults.
 - Preserve bounded modern paragraph-frame story fields and JSON style as
   source metadata, with explicit unresolved diagnostics; no layout is inferred.
 - Expose explicit source paragraph alignment for the bounded modern-story subset;

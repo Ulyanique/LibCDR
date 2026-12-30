@@ -1167,6 +1167,8 @@ export declare class CdrObject {
   } | null;
   /** Fill opacity 0..1 from the `0x1f40` `loda` argument, or `null`. */
   opacity: number | null;
+  /** Source for a subtree recovered outside pages; placement and ownership are unresolved. */
+  unplacedVectorContainer: 'clpt' | 'vect' | null;
   /** Non-uniform inline transparency, retained but not yet rendered. */
   transparency: { kind: 'gradient' | 'other'; fillType: number; source: 'inline-json'; rendered: false; raw: Record<string, unknown> } | null;
   /** Raster an object of `loda` type code 5 paints. */
@@ -1273,6 +1275,8 @@ export interface DocumentDiagnostics {
   unsupported: number;
   guides: number;
   salvaged: number;
+  /** Provisional objects recovered from clpt/vect outside pages, including descendants. */
+  unplacedVectorObjects: number;
   /** Snapshot of parser warnings, including provisional placement of recovered content. */
   warnings: string[];
   types: Record<string, number>;
@@ -1349,6 +1353,8 @@ export interface SvgOptions {
   bitmaps?: boolean;
   /** Longest edge of an embedded raster in pixels (default 512). */
   maxBitmapPx?: number;
+  /** Render provisionally placed clpt/vect subtrees (default true). False may omit real content. */
+  includeUnplacedVectors?: boolean;
   /** Order objects by `usdn` (default true; `false` draws in stored order). */
   sortByUsdn?: boolean;
   /** CMYK → sRGB through an ICC profile; defaults to the document's embedded one. */
@@ -1403,9 +1409,9 @@ export declare class CdrDocument {
 
   pageSizeMm(): { width: number; height: number };
   /** Union box (mm, page coordinates) of everything drawable, or `null`. */
-  contentBox(pageIndex?: number | null): { x: number; y: number; width: number; height: number } | null;
+  contentBox(pageIndex?: number | null, options?: { includeUnplacedVectors?: boolean }): { x: number; y: number; width: number; height: number } | null;
   /** `'content'` when a page's drawing lives entirely off the sheet. */
-  pageFrame(pageIndex: number): 'page' | 'content';
+  pageFrame(pageIndex: number, options?: { includeUnplacedVectors?: boolean }): 'page' | 'content';
   bitmaps(): CdrBitmap[];
   /** Fonts embedded for editing: family names from `font/fontTable.dat` and the decoded `embed/embeddingN` payloads. */
   embeddedFonts(): {

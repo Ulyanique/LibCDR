@@ -39,6 +39,7 @@ import { escapeXml } from '../xml.js';
  * @property {((color: {c: number, m: number, y: number, k: number}) => {r: number, g: number, b: number})} [cmykTransform]
  *   CMYK → sRGB through the document's embedded ICC profile; wins over
  *   `inkTargets` when present
+ * @property {boolean} [includeUnplacedVectors] render provisional `clpt`/`vect` subtrees (default true)
  * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
  *   documents pass `false` because their `usdn` contradicts the stored order)
  * @property {Map<string, Uint8Array>} [fontData] decoded sfnt bytes by family
@@ -145,7 +146,7 @@ export function documentToSvg(doc, options = {}) {
     let minY = -height / 2;
     let maxY = height / 2;
     for (const page of pages) {
-      const box = doc.contentBox(page.index);
+      const box = doc.contentBox(page.index, { includeUnplacedVectors: opts.includeUnplacedVectors });
       if (!box) continue;
       minX = Math.min(minX, box.x);
       maxX = Math.max(maxX, box.x + box.width);
@@ -166,6 +167,7 @@ export function documentToSvg(doc, options = {}) {
     const used = new Set();
     const collect = (objects) => {
       for (const object of objects) {
+        if (opts.includeUnplacedVectors === false && object.unplacedVectorContainer) continue;
         if (object.text?.fontFamily) used.add(object.text.fontFamily);
         for (const run of activeFamilyRuns(object) ?? []) used.add(run.fontFamily);
         collect(object.children ?? []);
@@ -211,7 +213,7 @@ function renderObject(object, options, out, defs, rasters) {
   // A guideline is drawing furniture Corel never prints: `tests2.cdr` keeps
   // forty blue hairlines in a `Guides` layer, and the stored thumbnail has none
   // of them. Drawing them would be a difference from Corel, not a fidelity.
-  if (object.kind === 'guide') return;
+  if (object.kind === 'guide' || (options.includeUnplacedVectors === false && object.unplacedVectorContainer)) return;
   if (object.kind === 'group') {
     // A group's `trfd` repeats where its children already are: each child's own
     // matrix maps its local geometry straight onto the page, and the group box

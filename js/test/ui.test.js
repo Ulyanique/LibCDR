@@ -894,3 +894,29 @@ test('ui: a file that draws nothing says so instead of showing a blank sheet', a
   assert.doesNotMatch(byId(document, 'facts').textContent ?? '', /Текстовые ссылки/, 'the capability warning does not imply that text exists');
   assert.match(byId(document, 'diagnostics').textContent ?? '', /Текстовые ссылки.*наличие ссылок неизвестно/);
 });
+
+test('ui: provisional vector visibility toggle refreshes preview and object list', async () => {
+  const original = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = original.apply(this, args);
+    const root = doc.pages[0]?.layers.flatMap(layer => layer.objects).find(o => o.geometry || o.children.length);
+    if (root) for (const object of root.walk()) { object.unplacedVectorContainer = 'clpt'; object.salvaged = true; }
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re10_two_shapes.cdr')], 'vectors.cdr', { type: 'application/zip' }));
+    await until(() => /Неприкреплённые векторы/.test(byId(document, 'facts').textContent ?? ''), 'vector provenance');
+    const findToggle = () => [...byId(document, 'actions').querySelectorAll('button')].find(b => /неприкреплённые векторы/.test(b.textContent ?? ''));
+    const toggle = findToggle();
+    assert.ok(toggle);
+    assert.match(byId(document, 'notice').textContent ?? '', /может скрыть часть рисунка/);
+    const before = byId(document, 'object-list').querySelectorAll('.object-row').length;
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.match(toggle.textContent, /Показать/);
+    assert.ok(byId(document, 'object-list').querySelectorAll('.object-row').length < before);
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(byId(document, 'object-list').querySelectorAll('.object-row').length, before);
+  } finally { CdrDocument.open = original; }
+});

@@ -46,7 +46,7 @@ export function openDocument(input) {
  *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
- *   diagnostics: {unsupported: number, guides: number, salvaged: number,
+ *   diagnostics: {unsupported: number, guides: number, salvaged: number, unplacedVectorObjects: number,
  *     outsidePage: number, patternFills: number,
  *     objects: number, types: Record<string, number>,
  *     spotColors: {objects: number, tinted: number, missingAlternate: number}, textSpotColors: {objects: number, segments: number},
@@ -100,6 +100,7 @@ export function describe(doc) {
         unsupported: report.unsupported,
         guides: report.guides,
         salvaged: report.salvaged,
+        unplacedVectorObjects: report.unplacedVectorObjects,
         outsidePage: report.outsidePage ?? 0,
         patternFills: report.styles?.fill?.unsupported ?? 0,
         objects: report.objects,
@@ -175,7 +176,7 @@ export function pageObjects(doc, pageIndex) {
  *
  * @param {CdrDocument} doc
  * @param {number} pageIndex
- * @param {{background?: string|null, frame?: 'page'|'content'}} [options]
+ * @param {{background?: string|null, frame?: 'page'|'content', includeUnplacedVectors?: boolean}} [options]
  *   `background: null` keeps the page transparent; the default paints it
  *   white like Corel's canvas. `frame: 'content'` widens the viewBox to
  *   include drawing content that lives off the sheet.
@@ -187,6 +188,7 @@ export function pageSvg(doc, pageIndex, options = {}) {
     background: options.background === null ? undefined : (options.background ?? '#ffffff'),
     title: doc.metadata.title || undefined,
     frame: options.frame,
+    includeUnplacedVectors: options.includeUnplacedVectors,
     fontData: embeddedFontData(doc),
   });
 }

@@ -160,6 +160,8 @@ export class CdrObject {
      * @type {boolean}
      */
     this.salvaged = init.salvaged ?? false;
+    /** @type {'clpt'|'vect'|null} Source container for a provisionally placed subtree. */
+    this.unplacedVectorContainer = null;
     /** @type {string|null} */
     this.name = init.name ?? null;
     /** @type {{x: number, y: number, width: number, height: number}|null} millimetres */
@@ -362,6 +364,7 @@ export class CdrObject {
   toJSON() {
     return {
       id: this.id,
+      ...(this.unplacedVectorContainer ? { unplacedVectorContainer: this.unplacedVectorContainer } : {}),
       kind: this.kind,
       name: this.name,
       bbox: this.bbox,
@@ -662,13 +665,15 @@ export class CdrDocument {
    * viewer can still show that content instead of an empty sheet.
    *
    * @param {number} [pageIndex] 1-based page index
+   * @param {{includeUnplacedVectors?: boolean}} [options]
    * @returns {{x: number, y: number, width: number, height: number}|null}
    */
-  contentBox(pageIndex = null) {
+  contentBox(pageIndex = null, options = {}) {
     /** @type {{x: number, y: number, width: number, height: number}|null} */
     let box = null;
     /** @param {CdrObject} object */
     const visit = (object) => {
+      if (options.includeUnplacedVectors === false && object.unplacedVectorContainer) return;
       if (object.kind !== 'group' && object.kind !== 'guide' && object.bbox) {
         if (object.geometry || object.bitmap || object.text) {
           if (!box) {
@@ -701,12 +706,13 @@ export class CdrDocument {
    * page would show a blank sheet for a file that is full of content.
    *
    * @param {number} pageIndex 1-based page index
+   * @param {{includeUnplacedVectors?: boolean}} [options]
    * @returns {'page'|'content'}
    */
-  pageFrame(pageIndex) {
+  pageFrame(pageIndex, options = {}) {
     const page = this.pages.find((candidate) => candidate.index === pageIndex);
     if (!page?.size) return 'page';
-    const box = this.contentBox(pageIndex);
+    const box = this.contentBox(pageIndex, options);
     if (!box) return 'page';
     const intersects =
       box.x < page.size.width / 2 &&
@@ -948,7 +954,7 @@ export class CdrDocument {
    * content; whether that content belongs on a particular page is not inferred.
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
-   *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
+   *   groups: number, unsupported: number, salvaged: number, unplacedVectorObjects: number, types: Record<string, number>,
    *   kinds: Record<string, number>, guides: number, outsidePage: number,
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
@@ -992,6 +998,7 @@ export class CdrDocument {
       unsupported: 0,
       guides: 0,
       salvaged: 0,
+      unplacedVectorObjects: 0,
       warnings: [...this.warnings],
       types: {},
       kinds: {},
@@ -1076,6 +1083,7 @@ export class CdrDocument {
       report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
       if (object.kind === 'group') report.groups += 1;
       if (object.salvaged) report.salvaged += 1;
+      if (object.unplacedVectorContainer) report.unplacedVectorObjects += 1;
       if (object.geometry?.fittedOrigin) report.geometryFallbacks.shifted += 1;
       if (object.geometry?.fittedToBox) report.geometryFallbacks.stretched += 1;
       if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
@@ -2062,7 +2070,17 @@ export class CdrDocument {
     for (const node of roots) {
       if (this._lowered.has(node.offset)) continue;
       const lowered = this._lowerObject(node, helpers, this._lowered, true);
-      if (lowered) objects.push(lowered);
+      /** @type {'clpt'|'vect'|null} */
+      let container = null;
+      let inPage = false;
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.isList && parent.form === 'page') inPage = true;
+        if (!container && parent.isList && (parent.form === 'clpt' || parent.form === 'vect')) container = parent.form;
+      }
+      if (lowered) {
+        if (container && !inPage) for (const object of lowered.walk()) object.unplacedVectorContainer = container;
+        objects.push(lowered);
+      }
     }
     if (objects.length === 0) return;
 

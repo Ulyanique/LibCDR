@@ -121,6 +121,7 @@ const state = {
   /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
   sourceSvgUrl: null,
   page: 1,
+  includeUnplacedVectors: true,
   fileName: 'drawing.cdr',
   /** @type {string|null} */
   svgText: null,
@@ -322,6 +323,7 @@ function clearResult() {
   state.pages = [];
   state.svgText = null;
   state.page = 1;
+  state.includeUnplacedVectors = true;
   ui.result.hidden = true;
   viewer.objects = new Map();
   viewer.selection = null;
@@ -363,6 +365,28 @@ function clearResult() {
   state.sourceSvgUrl = null;
 }
 
+/** Build preview frames consistently with the provisional-vector visibility option. */
+function makeCdrPageEntries(doc) {
+  return doc.pages.map((page) => {
+    // A page whose drawing lives entirely on the pasteboard (modern Corel
+    // files do this) would open as a blank sheet: frame the content instead
+    // and size the stage by the framed area, not the sheet.
+    const frame = doc.pageFrame(page.index, { includeUnplacedVectors: state.includeUnplacedVectors });
+    let sizeMm = { width: page.size?.width ?? 0, height: page.size?.height ?? 0 };
+    if (frame === 'content') {
+      const box = doc.contentBox(page.index, { includeUnplacedVectors: state.includeUnplacedVectors });
+      if (box) {
+        const { width: w, height: h } = sizeMm;
+        sizeMm = {
+          width: Math.max(w / 2, box.x + box.width) - Math.min(-w / 2, box.x),
+          height: Math.max(h / 2, box.y + box.height) - Math.min(-h / 2, box.y),
+        };
+      }
+    }
+    return { page: page.index, svg: null, sizeMm, frame };
+  });
+}
+
 /* -------------------------------------------------------------- CDR → SVG */
 
 /**
@@ -389,24 +413,7 @@ async function loadCdr(file) {
   state.fileName = file.name;
   // Pages are exported on first use: a ten-page document with rasters would
   // otherwise pay for all ten SVGs before the first one is on screen.
-  state.pages = doc.pages.map((page) => {
-    // A page whose drawing lives entirely on the pasteboard (modern Corel
-    // files do this) would open as a blank sheet: frame the content instead
-    // and size the stage by the framed area, not the sheet.
-    const frame = doc.pageFrame(page.index);
-    let sizeMm = { width: page.size?.width ?? 0, height: page.size?.height ?? 0 };
-    if (frame === 'content') {
-      const box = doc.contentBox(page.index);
-      if (box) {
-        const { width: w, height: h } = sizeMm;
-        sizeMm = {
-          width: Math.max(w / 2, box.x + box.width) - Math.min(-w / 2, box.x),
-          height: Math.max(h / 2, box.y + box.height) - Math.min(-h / 2, box.y),
-        };
-      }
-    }
-    return { page: page.index, svg: null, sizeMm, frame };
-  });
+  state.pages = makeCdrPageEntries(doc);
   state.page = state.pages[0]?.page ?? 1;
 
   const { base } = splitName(file.name);
@@ -479,6 +486,9 @@ async function loadCdr(file) {
   const uniformStyleObjects = info.diagnostics?.textLayout.uniformStyleObjects ?? 0;
   if (uniformStyleObjects) {
     ui.facts.append(fact('Текст: неполное оформление', String(uniformStyleObjects), 'warn'));
+  }
+  if (info.diagnostics?.unplacedVectorObjects) {
+    ui.facts.append(fact('Неприкреплённые векторы', String(info.diagnostics.unplacedVectorObjects), 'warn'));
   }
   const paragraphFrames = info.diagnostics?.textLayout.paragraphFrames ?? 0;
   if (paragraphFrames) {
@@ -560,6 +570,20 @@ async function loadCdr(file) {
     download(new Blob([svgForPage(current)], { type: 'image/svg+xml' }), `${base}${suffix}.svg`);
   });
   ui.actions.append(primary);
+
+  if (info.diagnostics?.unplacedVectorObjects) {
+    const toggle = action('Скрыть неприкреплённые векторы');
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.title = 'Расположение этих объектов не подтверждено; скрытие может убрать часть рисунка';
+    toggle.addEventListener('click', () => {
+      state.includeUnplacedVectors = !state.includeUnplacedVectors;
+      toggle.textContent = state.includeUnplacedVectors ? 'Скрыть неприкреплённые векторы' : 'Показать неприкреплённые векторы';
+      toggle.setAttribute('aria-pressed', String(!state.includeUnplacedVectors));
+      state.pages = makeCdrPageEntries(doc);
+      selectPage(state.page);
+    });
+    ui.actions.append(toggle);
+  }
 
   if (state.pages.length > 1) {
     const all = action('Скачать все страницы');
@@ -679,6 +703,9 @@ async function loadCdr(file) {
   const decodingObjects = info.diagnostics?.textDecoding.textObjects ?? 0;
   if (decodingObjects) {
     notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Часть текстов читается по дескрипторам, остальные — эвристически; ошибки декодирования по-прежнему возможны. Счётчик не означает, что все объекты содержат ошибки.`);
+  }
+  if (info.diagnostics?.unplacedVectorObjects) {
+    notes.push('Объекты из clpt/vect размещены предварительно на первой странице. Их можно скрыть кнопкой; это также может скрыть часть рисунка, пока связи с владельцами не разобраны.');
   }
   if (paragraphFrames) {
     notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. Размеры прочитаны: ${info.diagnostics.textLayout.paragraphFrameSizeDecoded}; не определены: ${info.diagnostics.textLayout.paragraphFrameSizeUnresolved}. JSON стиля рамки прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonParsed}; не прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonUnresolved}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
@@ -1010,7 +1037,7 @@ function renderObjects() {
     ui.objects.hidden = true;
     return;
   }
-  const roots = pageObjects(state.doc, viewer.page);
+  const roots = pageObjects(state.doc, viewer.page).filter(root => state.includeUnplacedVectors || !root.unplacedVectorContainer);
   if (roots.length === 0) {
     ui.objects.hidden = true;
     return;
@@ -1310,7 +1337,7 @@ function handleStageClick(event) {
   const rect = ui.stage.getBoundingClientRect();
   const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
   const at = stagePointToMm(point, viewer.view, viewer.size);
-  const roots = pageObjects(state.doc, viewer.page);
+  const roots = pageObjects(state.doc, viewer.page).filter(root => state.includeUnplacedVectors || !root.unplacedVectorContainer);
   const hit = hitTest(roots, at);
   selectObject(hit?.id ?? null);
 }
@@ -1322,7 +1349,7 @@ function handleStageClick(event) {
  * @returns {string}
  */
 function svgForPage(entry) {
-  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame });
+  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame, includeUnplacedVectors: state.includeUnplacedVectors });
   return entry.svg;
 }
 
