@@ -334,6 +334,25 @@ test('svg: stroke runs merge with color and line breaks, and reject stale or mal
   assert.doesNotThrow(() => doc.toSVG());
 });
 
+test('svg: underline spans merge with colour and lines without leaking to adjacent text', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'A\rB&C';
+  object._textUnderlineRuns = { text, runs: [{ text: 'A\rB', underline: true }, { text: '&C', underline: false }] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A\r', color: { space: 'rgb', r: 255, g: 0, b: 0 } }, { text: 'B&C', color: { space: 'rgb', r: 0, g: 0, b: 255 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /fill="#ff0000" text-decoration="underline">A<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan fill="#0000ff" text-decoration="underline">B<\/tspan><tspan fill="#0000ff">&amp;C<\/tspan>/);
+  object._textUnderlineRuns.runs[0].underline = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|text-decoration="underline"/);
+  assert.match(doc.toSVG(), /fill="#ff0000"/);
+  text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-decoration="underline"/);
+});
+
 test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
   assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
 });

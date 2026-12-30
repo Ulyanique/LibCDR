@@ -206,6 +206,8 @@ export class CdrObject {
     this._textColorRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, strokeSnapshot: string, runs: {text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]}|null} */
     this._textStrokeRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, runs: {text: string, underline: boolean}[]}|null} */
+    this._textUnderlineRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2627,6 +2629,8 @@ export class CdrDocument {
     let textColorRuns = null;
     /** @type {{text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]|null} */
     let textStrokeRuns = null;
+    /** @type {{text: string, underline: boolean}[]|null} */
+    let textUnderlineRuns = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2654,6 +2658,7 @@ export class CdrDocument {
             textFamilyRuns = chunk.truncated ? null : decoded.familyRuns;
             textColorRuns = chunk.truncated ? null : decoded.colorRuns;
             textStrokeRuns = chunk.truncated ? null : decoded.strokeRuns;
+            textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2727,6 +2732,7 @@ export class CdrDocument {
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
         baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
       if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
+      if (textUnderlineRuns) object._textUnderlineRuns = { text: object.text, runs: textUnderlineRuns };
       if (textStrokeRuns && !(textStrokeRuns.length === 1 && textStrokeRuns[0].stroke.widthMm === 0 && !object.stroke)) {
         object._textStrokeRuns = { text: object.text, strokeSnapshot: JSON.stringify(object.stroke), runs: textStrokeRuns };
       }

@@ -340,8 +340,10 @@ a count of exposed limitations, not proof that every frame renders incorrectly.
 objects, separately on content and master pages; it is not a count of confirmed
 formatting errors. For supported modern stories SVG applies resolved run font
 sizes and, when all required run values can be resolved, bold and italic. This uses the
-existing heuristic weight threshold, not a complete font-weight model. Font
-families are resolved independently per run where possible; the exporter inlines
+existing heuristic weight threshold, not a complete font-weight model. Simple
+underline values 0 and 1 are independently resolved per run and rendered with
+SVG text decoration; line metrics are approximate, and other underline types,
+overline and strikeout are not supported. Font families are resolved independently per run where possible; the exporter inlines
 used embedded families supplied through `fontData`, including master-page runs.
 Opaque solid RGB255 and CMYK run colours are also rendered when all used run
 fills are resolved. A full-tint spot run uses a stored process alternate, so

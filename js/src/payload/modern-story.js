@@ -71,7 +71,7 @@ export function solidTextStroke(value) {
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -121,6 +121,9 @@ export function readModernStory(bytes, version) {
     const baseSize = sizeOf(baseStyle);
     const baseBold = boolOf(baseStyle?.character?.latin?.weight, 'weight');
     const baseItalic = boolOf(baseStyle?.character?.latin?.italic, 'italic');
+    // Only the no-underline and simple underline values are corroborated.
+    const underlineOf = value => value === '1' || value === 1 ? true : value === '0' || value === 0 ? false : null;
+    const baseUnderline = underlineOf(baseStyle?.character?.latin?.underline);
     const familyOf = value => typeof value === 'string' && value.length <= 256 && value.trim() &&
       !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value) ? value.trim() : null;
     const baseFamily = familyOf(baseStyle?.character?.latin?.font);
@@ -137,6 +140,8 @@ export function readModernStory(bytes, version) {
     const runSizes = [];
     /** @type {{bold: boolean|null, italic: boolean|null}[]} */
     const runFaces = [];
+    /** @type {(boolean|null)[]} */
+    const runUnderlines = [];
     /** @type {(string|null)[]} */
     const runFamilies = [];
     /** @type {(TextRunColor|null)[]} */
@@ -167,6 +172,7 @@ export function readModernStory(bytes, version) {
       runFaces.push({ bold: latin?.weight == null ? baseBold : boolOf(latin.weight, 'weight'),
         italic: latin?.italic == null ? baseItalic : boolOf(latin.italic, 'italic') });
       runFamilies.push(latin?.font == null ? baseFamily : familyOf(latin.font));
+      runUnderlines.push(latin?.underline == null ? baseUnderline : underlineOf(latin.underline));
       const character = override?.character;
       runColors.push(character && Object.hasOwn(character, 'fill') ? solidFill(character.fill) : baseColor);
       runStrokes.push(character && Object.hasOwn(character, 'outline') ? solidTextStroke(character.outline) : baseStroke);
@@ -298,7 +304,28 @@ export function readModernStory(bytes, version) {
       }
     }
     if (strokeRuns && previousStroke) strokeRuns.push({ text: text.slice(strokeStart), stroke: previousStroke });
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns };
+    /** @type {{text: string, underline: boolean}[]|null} */
+    let underlineRuns = [];
+    let underlineStart = 0;
+    /** @type {boolean|null} */
+    let previousUnderline = null;
+    for (let i = 0; i < count; i++) {
+      const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
+      const underline = runUnderlines[key / 2];
+      if (underline == null) { underlineRuns = null; break; }
+      if (underline !== previousUnderline) {
+        if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
+            text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { underlineRuns = null; break; }
+        if (previousUnderline !== null) underlineRuns.push({ text: text.slice(underlineStart, i), underline: previousUnderline });
+        underlineStart = i; previousUnderline = underline;
+        if (underlineRuns.length >= 4096) { underlineRuns = null; break; }
+      }
+    }
+    if (underlineRuns && previousUnderline !== null) {
+      underlineRuns.push({ text: text.slice(underlineStart), underline: previousUnderline });
+      if (underlineRuns.length === 1 && !previousUnderline) underlineRuns = null;
+    }
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns };
   } catch {
     return null;
   }

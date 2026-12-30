@@ -790,6 +790,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   /** Resolved simple solid outline segments; widthMm zero means no stroke. */
   strokeRuns: { text: string; stroke: { widthMm: number; color: RgbColor | CmykColor | null;
     caps: number; join: number; miterLimit: number; behindFill: boolean } }[] | null;
+  /** Simple underline segments, when all descriptor values resolve. */
+  underlineRuns: { text: string; underline: boolean }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {

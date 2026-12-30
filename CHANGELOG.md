@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Render simple per-run text underline values independently; other decoration
+  types and exact line metrics remain unsupported.
 - Render a limited subset of solid per-run text outlines, with independent
   stroke edit invalidation; unsupported outlines retain object-wide fallback.
 - Read past a narrowly validated X7 optional run field to recover independent

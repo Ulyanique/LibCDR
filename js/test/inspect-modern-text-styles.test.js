@@ -18,9 +18,11 @@ function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0',
     const b = Buffer.from(JSON.stringify(object), enc);
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
-  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' },
+  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0',
+    ...(fills && 'baseUnderline' in fills ? { underline: fills.baseUnderline } : {}) },
     ...(fills && 'base' in fills ? { fill: fills.base } : {}), ...(fills && 'baseOutline' in fills ? { outline: fills.baseOutline } : {}) } };
-  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic },
+  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic,
+    ...(fills && 'overrideUnderline' in fills ? { underline: fills.overrideUnderline } : {}) },
     ...(fills && 'override' in fills ? { fill: fills.override } : {}), ...(fills && 'overrideOutline' in fills ? { outline: fills.overrideOutline } : {}) } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
@@ -226,6 +228,32 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
   }
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [0, 4 << 16], Buffer.from('AB')), 1700).colorRuns, null);
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
+});
+
+test('simple underline follows descriptors independently and rejects unsupported values', () => {
+  const build = options => synthetic(1700, '84667', '0', 'Other', options).subarray(0, -2);
+  const decoded = decodeTxsm(build({ baseUnderline: '0', overrideUnderline: '1' }), 1700);
+  assert.deepEqual(decoded.underlineRuns, [{ text: 'A', underline: false }, { text: 'B', underline: true }]);
+  assert.ok(decoded.styleRuns);
+  assert.deepEqual(decodeTxsm(build({ baseUnderline: '1' }), 1700).underlineRuns, [{ text: 'AB', underline: true }]);
+  assert.equal(decodeTxsm(build({ baseUnderline: 0, overrideUnderline: 0 }), 1700).underlineRuns, null);
+  for (const invalid of ['2', '-1', true, '', {}, 3]) {
+    const result = decodeTxsm(build({ baseUnderline: '0', overrideUnderline: invalid }), 1700);
+    assert.equal(result.underlineRuns, null);
+    assert.ok(result.styleRuns, 'unsupported underline does not discard independent styles');
+  }
+  assert.equal(decodeTxsm(build({ overrideUnderline: '1' }), 1700).underlineRuns, null, 'unknown base is not treated as none');
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  const src = build({ baseUnderline: '0', overrideUnderline: '1' });
+  const surrogateTail = Buffer.concat([u32(2), u32(1), u32(0), u32((2 << 16) | 1), u32(0), u32(4), Buffer.from([0x3d, 0xd8, 0, 0xde]), Buffer.alloc(1)]);
+  assert.equal(decodeTxsm(Buffer.concat([src.subarray(0, src.length - oldTail.length), surrogateTail]), 1700).underlineRuns, null);
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', src)], 'obj')], 'CDRT'));
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const object = /** @type {any} */ (doc)._lowerObject(walkRiff(riff).children[0], { payloadFor: () => src, refFor: () => null }, new Set());
+  doc.pages[0].layers[0].objects.push(object);
+  assert.match(doc.toSVG(), /<tspan[^>]*>A<\/tspan><tspan[^>]* text-decoration="underline">B<\/tspan>/);
+  object.text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-decoration="underline">B/);
 });
 
 test('text stroke runs preserve supported solid outlines and reject unknown effects independently', () => {
