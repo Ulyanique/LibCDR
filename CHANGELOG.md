@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve a uniform resolved text-run colour when it differs from the object
+  fill, including when every character selects the same override.
 - Render supported opaque solid RGB and CMYK text runs, and full-tint spot
   runs through their approximate process alternates; report recognised spot
   text separately and leave unsupported tints and fills unresolved.

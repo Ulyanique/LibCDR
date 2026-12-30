@@ -235,7 +235,9 @@ export function readModernStory(bytes, version) {
     }
     if (colorRuns && previousColor) {
       colorRuns.push({ text: text.slice(colorStart), color: previousColor });
-      if (colorRuns.length < 2 && !previousColor.spot) colorRuns = null;
+      // Even a uniform story colour may differ from the object's loda fill.
+      // In particular, every descriptor can select an override of the base.
+      // Keep it so rendering does not silently substitute an unrelated fill.
     }
     return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns };
   } catch {

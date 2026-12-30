@@ -2722,7 +2722,14 @@ export class CdrDocument {
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
         baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
       if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
-      if (textColorRuns) object._textColorRuns = { text: object.text, fillSnapshot: JSON.stringify(object.fill), runs: textColorRuns };
+      if (textColorRuns) {
+        const fillSnapshot = JSON.stringify(object.fill);
+        // A single process colour equal to the object fill needs no SVG overlay.
+        // Keep spot metadata for diagnostics, and any differing uniform colour.
+        if (textColorRuns.length !== 1 || textColorRuns[0].color.spot || JSON.stringify(textColorRuns[0].color) !== fillSnapshot) {
+          object._textColorRuns = { text: object.text, fillSnapshot, runs: textColorRuns };
+        }
+      }
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.

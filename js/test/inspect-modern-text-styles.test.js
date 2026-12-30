@@ -200,8 +200,11 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
     { text: 'B', color: { space: 'rgb', r: 255, g: 0, b: 0 } },
     { text: 'C', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
   ]);
-  assert.equal(decodeTxsm(payload({ base: blue }), 1700).colorRuns, null, 'absent override inherits base');
-  assert.equal(decodeTxsm(payload({ base: blue, override: blue }), 1700).colorRuns, null, 'uniform process color needs no run overlay');
+  const uniformBlue = [{ text: 'ABC', color: { space: 'rgb', r: 0, g: 0, b: 102 } }];
+  assert.deepEqual(decodeTxsm(payload({ base: blue }), 1700).colorRuns, uniformBlue, 'absent override inherits base');
+  assert.deepEqual(decodeTxsm(payload({ base: blue, override: blue }), 1700).colorRuns, uniformBlue);
+  assert.deepEqual(decodeTxsm(payload({ base: blue, override: red }, [2 << 16, 2 << 16, 2 << 16]), 1700).colorRuns,
+    [{ text: 'ABC', color: { space: 'rgb', r: 255, g: 0, b: 0 } }], 'uniform override must not fall back to the base');
   const spot = { type: '1', primaryColor: 'SPOT,PANTONEC,1,100,guid,~,Ink,1,CMYK255,USER,0,97,242,0,100,guid' };
   const mixed = decodeTxsm(payload({ base: blue, override: spot }), 1700).colorRuns;
   assert.equal(mixed[1].color.space, 'cmyk');
@@ -223,6 +226,26 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
   }
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [0, 4 << 16], Buffer.from('AB')), 1700).colorRuns, null);
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
+});
+
+test('uniform descriptor override survives model lowering and SVG, and edits invalidate it', () => {
+  const blue = { type: '1', primaryColor: 'RGB255,USER,0,0,102,100,guid' };
+  const red = { type: '1', primaryColor: 'RGB255,USER,255,0,0,100,guid' };
+  const original = synthetic(1700, '84667', '0', 'Other', { base: blue, override: red });
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1), Buffer.from([0xaa, 0xbb])]);
+  const payload = Buffer.concat([original.subarray(0, original.length - oldTail.length), u32(2),
+    u32(2 << 16), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('txsm', payload)], 'obj')], 'CDRT'));
+  const node = walkRiff(bytes).children[0];
+  const doc = CdrDocument.open(readFileSync(`${dir}/Резервная_копия_req06_text_sizes_v21.cdr`));
+  const object = /** @type {any} */ (doc)._lowerObject(node, { payloadFor: () => payload, refFor: () => null }, new Set());
+  assert.equal(object.text.content, 'AB');
+  assert.equal(object.fill, null, 'loda fill is independent from the story');
+  assert.deepEqual(object._textColorRuns.runs, [{ text: 'AB', color: { space: 'rgb', r: 255, g: 0, b: 0 } }]);
+  doc.pages[0].layers[0].objects.push(object);
+  assert.match(doc.toSVG(), /fill="#ff0000"[^>]*>AB<\/tspan>/);
+  object.fill = { space: 'rgb', r: 0, g: 255, b: 0 };
+  assert.doesNotMatch(doc.toSVG(), /fill="#ff0000"[^>]*>AB<\/tspan>/);
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
