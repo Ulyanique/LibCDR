@@ -343,9 +343,14 @@ sizes and, when all required run values can be resolved, bold and italic. This u
 existing heuristic weight threshold, not a complete font-weight model. Font
 families are resolved independently per run where possible; the exporter inlines
 used embedded families supplied through `fontData`, including master-page runs.
-Opaque solid RGB255 run colours are also rendered when all used run fills are
-resolved; CMYK, spot colours, gradients and other text fills are not supported by
-this run-colour path. Other properties remain object-wide. Runs are not applied
+Opaque solid RGB255 and CMYK run colours are also rendered when all used run
+fills are resolved. A full-tint spot run uses a stored process alternate, so
+SVG cannot preserve the spot ink. Other spot tints, gradients, transparency and
+unresolved fills are not supported by this run-colour path. The lower-bound
+`textSpotColors` diagnostic counts objects and segments for recognised full-tint
+spot runs separately on content and master pages; it is not a complete spot-ink
+inventory and may still reflect parsed source data after an edit. Other properties
+remain object-wide. Runs are not applied
 after changing the object's text; changing its size, bold, italic, family or
 fill suppresses the affected stale run data independently. Paragraph reflow,
 exact line spacing and other layout remain

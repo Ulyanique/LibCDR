@@ -528,8 +528,8 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'facts').textContent ?? '', /стиль 5/);
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текст: неполное оформление\s*5/);
-  assert.match(byId(document, 'notice').textContent ?? '', /SVG частично воспроизводит размеры, начертания, шрифты и сплошной непрозрачный RGB фрагментов/);
-  assert.match(byId(document, 'notice').textContent ?? '', /Плашечные цвета и другие заливки текста/);
+  assert.match(byId(document, 'notice').textContent ?? '', /SVG частично воспроизводит размеры, начертания, шрифты и сплошные непрозрачные цвета фрагментов/);
+  assert.match(byId(document, 'notice').textContent ?? '', /Плашечные краски заменяются приближёнными составными цветами/);
   assert.match(byId(document, 'notice').textContent ?? '', /Часть текстов читается по дескрипторам, остальные — эвристически/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текстовые ссылки\s*не проверены/);
   assert.match(byId(document, 'notice').textContent ?? '', /Ссылочные свойства текста не проверяются и не экспортируются в SVG.*не означает, что ссылки присутствуют/);
@@ -689,6 +689,26 @@ test('ui: spot colours are flagged as approximate', async () => {
   } finally {
     CdrDocument.open = originalOpen;
   }
+});
+
+test('ui: recognised spot text is reported as an incomplete approximate inventory', async () => {
+  const originalOpen = CdrDocument.open;
+  CdrDocument.open = function (...args) {
+    const doc = originalOpen.apply(this, args);
+    const object = [...doc.objects()].find(o => o.text);
+    const text = object.text;
+    const color = { space: /** @type {const} */ ('cmyk'), c: 0, m: 97, y: 242, k: 0,
+      spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } };
+    object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [{ text: text.content, color }] };
+    return doc;
+  };
+  try {
+    drop(window, new File([page('re07_text_arial12.cdr')], 'spot-text.cdr', { type: 'application/zip' }));
+    await until(() => /Распознаны плашечные фрагменты текста/.test(byId(document, 'notice').textContent ?? ''), 'spot text warning');
+    assert.match(byId(document, 'facts').textContent ?? '', /Плашечные цвета текста\s*1 · мастер 0/);
+    assert.match(byId(document, 'notice').textContent ?? '', /приближённую составную альтернативу; счётчик неполный/);
+    assert.match(byId(document, 'diagnostics').textContent ?? '', /Плашечные фрагменты текста \(неполный учёт\).*объектов 1.*сегментов 1/);
+  } finally { CdrDocument.open = originalOpen; }
 });
 
 test('ui: unsupported transparency is visible instead of silently omitted', async () => {

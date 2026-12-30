@@ -202,7 +202,7 @@ export class CdrObject {
     this._textStyleRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseFamily: string|null, runs: {text: string, fontFamily: string}[]}|null} */
     this._textFamilyRuns = null;
-    /** @type {{text: NonNullable<CdrObject['text']>, fillSnapshot: string, runs: {text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]}|null} */
+    /** @type {{text: NonNullable<CdrObject['text']>, fillSnapshot: string, runs: {text: string, color: import('../payload/modern-story.js').TextRunColor}[]}|null} */
     this._textColorRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
@@ -946,9 +946,11 @@ export class CdrDocument {
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
    *     unknownChunks: {name: string, path: string, count: number, size: number}[],
    *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
-   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts}},
+   *     textLayout: {paragraphFrames: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *     textSpotColors: {objects: number, segments: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
+   *   textSpotColors: {objects: number, segments: number},
    *   transparencyEffects: {gradient: number, other: number},
    *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
    *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
@@ -991,7 +993,8 @@ export class CdrDocument {
         unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
         textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
         textLayout: { paragraphFrames: 0, uniformStyleObjects: 0 },
-        textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } } },
+        textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
+        textSpotColors: { objects: 0, segments: 0 } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
@@ -1001,6 +1004,8 @@ export class CdrDocument {
       // Spot identities survive in inline JSON, but rendering uses an
       // approximate process alternate and does not yet apply spot tint.
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
+      // Lower-bound inventory of decoded full-tint spot text runs, not all spots.
+      textSpotColors: { objects: 0, segments: 0 },
       transparencyEffects: { gradient: 0, other: 0 },
       geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
       textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
@@ -1051,6 +1056,12 @@ export class CdrDocument {
         }
       }
     };
+    /** @param {CdrObject} object @param {{objects: number, segments: number}} target */
+    const noteTextSpots = (object, target) => {
+      const runs = object._textColorRuns?.runs;
+      const segments = Array.isArray(runs) ? runs.filter(run => run?.color?.spot).length : 0;
+      if (segments) { target.objects++; target.segments += segments; }
+    };
     /** @param {any} object */
     const visit = (object) => {
       report.objects += 1;
@@ -1069,6 +1080,7 @@ export class CdrDocument {
       // Type 6 is paragraph text. The SVG exporter does not reflow or align
       // its content within the Corel text frame, even when text is decoded.
       if (object.text) {
+        noteTextSpots(object, report.textSpotColors);
         report.textLayout.uniformStyleObjects += 1;
         report.textDecoding.textObjects += 1;
         if (object.loda?.typeCode === 6) report.textLayout.paragraphFrames += 1;
@@ -1143,6 +1155,7 @@ export class CdrDocument {
         if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
         if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
         if (object.text) {
+          noteTextSpots(object, report.master.textSpotColors);
           report.master.textLayout.uniformStyleObjects += 1;
           report.master.textDecoding.textObjects += 1;
           if (object.loda?.typeCode === 6) report.master.textLayout.paragraphFrames += 1;
@@ -2608,7 +2621,7 @@ export class CdrDocument {
     let textStyleRuns = null;
     /** @type {{text: string, fontFamily: string}[]|null} */
     let textFamilyRuns = null;
-    /** @type {{text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null} */
+    /** @type {{text: string, color: import('../payload/modern-story.js').TextRunColor}[]|null} */
     let textColorRuns = null;
     let fontSizePt = null;
     let spnd = null;

@@ -4,12 +4,48 @@
  * @module payload/modern-story
  */
 
-import { unitsToPt } from './common.js';
+import { cmyk, unitsToPt } from './common.js';
+
+/** @typedef {import('./common.js').CmykColor | {space: 'rgb', r: number, g: number, b: number, spot?: import('./common.js').SpotColorInfo}} TextRunColor */
+
+/** Decode only opaque process colours and full-tint spot alternates.
+ * @param {unknown} value
+ * @returns {TextRunColor|null}
+ */
+export function solidTextColor(value) {
+  if (typeof value !== 'string' || value.length > 4096) return null;
+  const process = raw => {
+    const rgb = /^RGB255,USER,(\d{1,3}),(\d{1,3}),(\d{1,3}),100(?:,|$)/i.exec(raw);
+    if (rgb) {
+      const [r, g, b] = rgb.slice(1).map(Number);
+      return r <= 255 && g <= 255 && b <= 255 ? { space: /** @type {const} */ ('rgb'), r, g, b } : null;
+    }
+    const match = /^(CMYK255|CMYK100|CMYK),USER,(\d{1,3}),(\d{1,3}),(\d{1,3}),(\d{1,3}),100(?:,|$)/i.exec(raw);
+    if (!match) return null;
+    const max = match[1].toUpperCase() === 'CMYK' ? 100 : 255;
+    const channels = match.slice(2).map(Number);
+    if (channels.some(n => n > max)) return null;
+    const scaled = channels.map(n => max === 100 ? Math.round(n * 255 / 100) : n);
+    return cmyk(scaled[0], scaled[1], scaled[2], scaled[3]);
+  };
+  if (!/^SPOT,/i.test(value)) return process(value);
+  const match = /^SPOT,([^,]+),(\d+),(\d+),([^,]+),~,([^,]+),(\d+),(.+)$/i.exec(value);
+  if (!match || Number(match[3]) !== 100) return null;
+  const index = Number(match[2]), count = Number(match[6]);
+  if (!Number.isSafeInteger(index) || count < 1 || count > 16) return null;
+  const records = match[7].split(',~,');
+  if (records.length < count) return null;
+  for (const raw of records.slice(0, count)) {
+    const alternate = process(raw);
+    if (alternate) return { ...alternate, spot: { palette: match[1], index, tint: 100, paletteId: match[4], name: match[5] } };
+  }
+  return null;
+}
 
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -62,16 +98,13 @@ export function readModernStory(bytes, version) {
     const familyOf = value => typeof value === 'string' && value.length <= 256 && value.trim() &&
       !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value) ? value.trim() : null;
     const baseFamily = familyOf(baseStyle?.character?.latin?.font);
-    // Only opaque, solid RGB255 is currently resolved. Spot, CMYK, gradient,
-    // absent and malformed fills remain distinct from an inherited fill.
-    const rgbFill = fill => {
-      if (!fill || typeof fill !== 'object' || (fill.type !== '1' && fill.type !== 1) || typeof fill.primaryColor !== 'string') return null;
-      const match = /^RGB255,USER,(\d{1,3}),(\d{1,3}),(\d{1,3}),100(?:,|$)/i.exec(fill.primaryColor);
-      if (!match) return null;
-      const [r, g, b] = match.slice(1).map(Number);
-      return r <= 255 && g <= 255 && b <= 255 ? { space: /** @type {const} */ ('rgb'), r, g, b } : null;
+    // Only opaque solid fills are resolved. A spot uses an explicitly tagged
+    // process alternate at full tint; other tints remain unresolved.
+    const solidFill = fill => {
+      if (!fill || typeof fill !== 'object' || (fill.type !== '1' && fill.type !== 1)) return null;
+      return solidTextColor(fill.primaryColor);
     };
-    const baseColor = rgbFill(baseStyle?.character?.fill);
+    const baseColor = solidFill(baseStyle?.character?.fill);
     const runs = u32();
     /** @type {(number|null)[]} */
     const runSizes = [];
@@ -79,7 +112,7 @@ export function readModernStory(bytes, version) {
     const runFaces = [];
     /** @type {(string|null)[]} */
     const runFamilies = [];
-    /** @type {({space: 'rgb', r: number, g: number, b: number}|null)[]} */
+    /** @type {(TextRunColor|null)[]} */
     const runColors = [];
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
@@ -96,7 +129,7 @@ export function readModernStory(bytes, version) {
         italic: latin?.italic == null ? baseItalic : boolOf(latin.italic, 'italic') });
       runFamilies.push(latin?.font == null ? baseFamily : familyOf(latin.font));
       const character = override?.character;
-      runColors.push(character && Object.hasOwn(character, 'fill') ? rgbFill(character.fill) : baseColor);
+      runColors.push(character && Object.hasOwn(character, 'fill') ? solidFill(character.fill) : baseColor);
     }
     const count = u32();
     if (count > 100000 || count > Math.floor((bytes.length - pos) / 8)) return null;
@@ -181,26 +214,28 @@ export function readModernStory(bytes, version) {
       familyRuns.push({ text: text.slice(familyStart), fontFamily: previousFamily });
       if (familyRuns.length === 1 && previousFamily === baseFamily) familyRuns = null;
     }
-    /** @type {{text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null} */
+    const runColorKeys = runColors.map(color => color ? JSON.stringify(color) : null);
+    /** @type {{text: string, color: TextRunColor}[]|null} */
     let colorRuns = [];
-    let colorStart = 0;
-    /** @type {{space: 'rgb', r: number, g: number, b: number}|null} */
+    let colorStart = 0, previousColorKey = null;
+    /** @type {TextRunColor|null} */
     let previousColor = null;
     for (let i = 0; i < count; i++) {
       const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
       const color = runColors[key / 2];
       if (!color) { colorRuns = null; break; }
-      if (!previousColor || color.r !== previousColor.r || color.g !== previousColor.g || color.b !== previousColor.b) {
+      const colorKey = runColorKeys[key / 2];
+      if (colorKey !== previousColorKey) {
         if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
             text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { colorRuns = null; break; }
         if (previousColor) colorRuns.push({ text: text.slice(colorStart, i), color: previousColor });
-        colorStart = i; previousColor = color;
+        colorStart = i; previousColor = color; previousColorKey = colorKey;
         if (colorRuns.length >= 4096) { colorRuns = null; break; }
       }
     }
     if (colorRuns && previousColor) {
       colorRuns.push({ text: text.slice(colorStart), color: previousColor });
-      if (colorRuns.length < 2) colorRuns = null;
+      if (colorRuns.length < 2 && !previousColor.spot) colorRuns = null;
     }
     return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns };
   } catch {

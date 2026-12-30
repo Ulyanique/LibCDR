@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CdrDocument, decodeTxsm, leafNode, listNode, serializeRiff, walkRiff } from '../src/index.js';
 import { boundedStreamReader, candidateText, inspectModernTxsm, inspectModernDocument, probeOptionalString } from '../../tools/inspect-modern-text-styles.mjs';
 import { summarizeStories } from '../../tools/audit-modern-text-stories.mjs';
-import { readModernStory } from '../src/payload/modern-story.js';
+import { readModernStory, solidTextColor } from '../src/payload/modern-story.js';
 
 const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta.url));
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
@@ -167,6 +167,20 @@ test('size segments follow descriptor keys and reject unresolved or surrogate-sp
   }
 });
 
+test('opaque CMYK and full-tint spots preserve process channels and spot identity', () => {
+  assert.deepEqual(solidTextColor('CMYK,USER,100,50,0,0,100,guid'), { space: 'cmyk', c: 255, m: 128, y: 0, k: 0 });
+  assert.deepEqual(solidTextColor('CMYK100,USER,255,97,242,0,100,guid'), { space: 'cmyk', c: 255, m: 97, y: 242, k: 0 });
+  const spot = 'SPOT,PANTONEC,74,100,palette,~,PANTONE 137 C,2,CMYK255,USER,0,97,242,0,100,guid,~,RGB255,USER,247,163,10,100,guid,~,meta';
+  assert.deepEqual(solidTextColor(spot), { space: 'cmyk', c: 0, m: 97, y: 242, k: 0,
+    spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } });
+  assert.equal(solidTextColor(spot.replace(',74,100,', ',74,99,')), null);
+  assert.equal(solidTextColor(spot.replace('CMYK255,USER,0,97,242,0,100', 'CMYK255,USER,999,97,242,0,100').replace('RGB255,USER,247,163,10,100', 'RGB255,USER,999,163,10,100')), null);
+  assert.equal(solidTextColor(spot.replace('C,2,', 'C,4,')), null, 'alternate count must be satisfied');
+  assert.equal(solidTextColor('CMYK,USER,101,0,0,0,100,guid'), null);
+  assert.equal(solidTextColor('CMYK255,USER,0,0,0,0,99,guid'), null);
+  assert.equal(solidTextColor('A'.repeat(4097)), null);
+});
+
 test('opaque RGB text colors follow descriptors and reject unsupported or ambiguous fills', () => {
   const blue = { type: '1', primaryColor: 'RGB255,USER,0,0,102,100,guid' };
   const red = { type: '1', primaryColor: 'RGB255,USER,255,0,0,100,guid' };
@@ -187,12 +201,21 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
     { text: 'C', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
   ]);
   assert.equal(decodeTxsm(payload({ base: blue }), 1700).colorRuns, null, 'absent override inherits base');
-  assert.equal(decodeTxsm(payload({ base: blue, override: blue }), 1700).colorRuns, null, 'uniform color needs no run overlay');
+  assert.equal(decodeTxsm(payload({ base: blue, override: blue }), 1700).colorRuns, null, 'uniform process color needs no run overlay');
+  const spot = { type: '1', primaryColor: 'SPOT,PANTONEC,1,100,guid,~,Ink,1,CMYK255,USER,0,97,242,0,100,guid' };
+  const mixed = decodeTxsm(payload({ base: blue, override: spot }), 1700).colorRuns;
+  assert.equal(mixed[1].color.space, 'cmyk');
+  assert.equal(mixed[1].color.spot.name, 'Ink');
+  const uniformSpot = decodeTxsm(payload({ base: spot }), 1700).colorRuns;
+  assert.equal(uniformSpot.length, 1, 'uniform spot remains visible to diagnostics');
+  assert.equal(uniformSpot[0].color.spot.tint, 100);
+  const sameAlternate = { type: '1', primaryColor: spot.primaryColor.replace('~,Ink,', '~,Other Ink,') };
+  assert.equal(decodeTxsm(payload({ base: spot, override: sameAlternate }), 1700).colorRuns.length, 3, 'different spot identities do not merge');
   const unsupported = [null, { type: '2', primaryColor: red.primaryColor },
     { type: '1', primaryColor: 'RGB255,USER,255,0,0,99,guid' },
     { type: '1', primaryColor: 'RGB255,USER,999,0,0,100,guid' },
-    { type: '1', primaryColor: 'CMYK255,USER,0,0,0,0,100,guid' },
-    { type: '1', primaryColor: 'SPOT,PANTONEC,1,100,guid,~,Ink,1,RGB255,USER,255,0,0,100,guid' }];
+    { type: '1', primaryColor: 'CMYK255,USER,0,0,0,256,100,guid' },
+    { type: '1', primaryColor: 'SPOT,PANTONEC,1,50,guid,~,Ink,1,RGB255,USER,255,0,0,100,guid' }];
   for (const fill of unsupported) {
     const result = decodeTxsm(payload({ base: blue, override: fill }), 1700);
     assert.equal(result.colorRuns, null);

@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Render supported opaque solid RGB255 text runs independently; leave spot,
-  CMYK and other text fills unresolved instead of assuming a process colour.
+- Render supported opaque solid RGB and CMYK text runs, and full-tint spot
+  runs through their approximate process alternates; report recognised spot
+  text separately and leave unsupported tints and fills unresolved.
 - Resolve and render supported per-run text font families, including embedded
   families and independent size/face boundaries; escape CSS family names.
 - Render supported bold and italic text runs independently, including runs of

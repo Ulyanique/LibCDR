@@ -499,6 +499,11 @@ async function loadCdr(file) {
   if (spotColors?.objects) {
     ui.facts.append(fact('Плашечные цвета', String(spotColors.objects), 'warn'));
   }
+  const textSpotCount = info.diagnostics?.textSpotColors.objects ?? 0;
+  const masterTextSpotCount = master?.textSpotColors.objects ?? 0;
+  if (textSpotCount || masterTextSpotCount) {
+    ui.facts.append(fact('Плашечные цвета текста', `${textSpotCount} · мастер ${masterTextSpotCount}`, 'warn'));
+  }
   const effects = info.diagnostics?.transparencyEffects;
   const unrenderedTransparency = (effects?.gradient ?? 0) + (effects?.other ?? 0);
   if (unrenderedTransparency > 0) {
@@ -666,7 +671,7 @@ async function loadCdr(file) {
     notes.push(`Текстовые записи требуют проверки: ${textSourceIssues.count} (${textSourceIssues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены после уже найденного текста.`);
   }
   if (uniformStyleObjects) {
-    notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG частично воспроизводит размеры, начертания, шрифты и сплошной непрозрачный RGB фрагментов. Плашечные цвета и другие заливки текста, а также вёрстка могут передаваться неверно. Это не означает, что каждый объект содержит разные стили.`);
+    notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG частично воспроизводит размеры, начертания, шрифты и сплошные непрозрачные цвета фрагментов. Плашечные краски заменяются приближёнными составными цветами; оттенки не 100 %, другие заливки и вёрстка могут передаваться неверно. Это не означает, что каждый объект содержит разные стили.`);
   }
   if (hasTextEvidence && info.diagnostics?.textLinks.checked === false) {
     notes.push('Ссылочные свойства текста не проверяются и не экспортируются в SVG. Это ограничение не означает, что ссылки присутствуют.');
@@ -696,6 +701,9 @@ async function loadCdr(file) {
   }
   if (unrenderedTransparency > 0) {
     notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
+  }
+  if (textSpotCount || masterTextSpotCount) {
+    notes.push(`Распознаны плашечные фрагменты текста: ${textSpotCount} объектов, мастер — ${masterTextSpotCount}. SVG использует приближённую составную альтернативу; счётчик неполный и не включает неразобранные записи и оттенки не 100 %.`);
   }
   if (info.diagnostics?.spotColors?.objects) {
     const spot = info.diagnostics.spotColors;
@@ -783,6 +791,9 @@ function diagnosticsBlock(doc) {
   }
   if (report.textDecoding.textObjects) {
     row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
+  }
+  if (report.textSpotColors.objects || report.master.textSpotColors.objects) {
+    row('Плашечные фрагменты текста (неполный учёт)', `объектов ${report.textSpotColors.objects} · сегментов ${report.textSpotColors.segments} · мастер: объектов ${report.master.textSpotColors.objects} · сегментов ${report.master.textSpotColors.segments}`);
   }
   if (!report.textLinks.checked) {
     row('Текстовые ссылки', 'не проверены и не экспортируются в SVG; наличие ссылок неизвестно');

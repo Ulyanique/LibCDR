@@ -288,6 +288,29 @@ test('svg: RGB color runs merge with other boundaries and edits invalidate only 
   assert.doesNotThrow(() => doc.toSVG(), 'a cyclic user-edited fill only disables the run snapshot');
 });
 
+test('svg: spot text uses the configured CMYK transform and is reported separately', () => {
+  const doc = open('re19_text_hello_only');
+  const layer = doc.pages.flatMap(p => p.layers).find(l => l.objects.some(o => o.text));
+  const object = layer.objects.find(o => o.text);
+  const text = object.text;
+  text.content = 'AB';
+  const spot = { space: /** @type {const} */ ('cmyk'), c: 0, m: 97, y: 242, k: 0,
+    spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 0, g: 0, b: 0 } }, { text: 'B', color: spot },
+  ] };
+  let calls = 0;
+  const svg = doc.toSVG({ cmykTransform: color => { if (color.spot?.name === 'PANTONE 137 C') calls++; return { r: 17, g: 34, b: 51 }; } });
+  assert.ok(calls > 0);
+  assert.match(svg, /<tspan fill="#112233">B<\/tspan>/);
+  assert.deepEqual(doc.diagnostics().textSpotColors, { objects: 1, segments: 1 });
+  assert.deepEqual(doc.diagnostics().master.textSpotColors, { objects: 0, segments: 0 });
+  layer.objects.splice(layer.objects.indexOf(object), 1);
+  doc.masterPage.layers[0].objects.push(object);
+  assert.deepEqual(doc.diagnostics().textSpotColors, { objects: 0, segments: 0 });
+  assert.deepEqual(doc.diagnostics().master.textSpotColors, { objects: 1, segments: 1 });
+});
+
 test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
   assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
 });

@@ -75,6 +75,17 @@ test('web: master content is reported separately and excluded from normal page S
   assert.ok(doc.toSVG({ pageIndex: 1, includeMasterPage: true }).includes(object.text.content));
 });
 
+test('web: describe() exposes recognised spot-text counts for page and master', () => {
+  const doc = open('re07_text_arial12.cdr');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  const color = { space: /** @type {const} */ ('cmyk'), c: 0, m: 97, y: 242, k: 0,
+    spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [{ text: text.content, color }] };
+  assert.deepEqual(describe(doc).diagnostics.textSpotColors, { objects: 1, segments: 1 });
+  assert.deepEqual(describe(doc).diagnostics.master.textSpotColors, { objects: 0, segments: 0 });
+});
+
 test('web: describe() exposes missing paragraph frame layout', () => {
   const doc = open('req06_text_sizes/req06_text_sizes_v16.cdr');
   assert.equal(describe(doc).diagnostics.textLayout.paragraphFrames, 1);

@@ -28,6 +28,7 @@ const files = await filesAt(root);
 if (!files.length) throw new Error(`No .cdr files found in ${root}`);
 const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 0, drawable: 0,
   unsupported: 0, salvaged: 0, outsidePage: 0, spotObjects: 0, spotTinted: 0,
+  textSpotObjects: 0, textSpotSegments: 0, masterTextSpotObjects: 0, masterTextSpotSegments: 0,
   transparencyGradient: 0, transparencyOther: 0, geometryShifted: 0, geometryStretched: 0,
   geometrySynthesized: 0, textSpndStyle: 0, textDocumentSize: 0, textMissingSize: 0, textParagraphFrames: 0, textUniformStyleObjects: 0, textDecodingObjects: 0,
   pageSizeCandidates: 0, pageSizeConflicts: 0, pageSizeUnresolved: 0,
@@ -53,7 +54,7 @@ for (const path of files) {
     const zipIntegrity = doc.archive.zip ? (verifyZipCrc ? 'verified' : 'not-checked') : 'not-applicable';
     const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, outsidePage: d.outsidePage,
-      spotColors: d.spotColors, transparencyEffects: d.transparencyEffects,
+      spotColors: d.spotColors, textSpotColors: d.textSpotColors, transparencyEffects: d.transparencyEffects,
       geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding, textLinks: d.textLinks,
       pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, zipDuplicateEntries: d.zipDuplicateEntries,
       zipEncryptionFlags: d.zipEncryptionFlags, zipHeaderIssues: d.zipHeaderIssues, master: d.master,
@@ -63,6 +64,10 @@ for (const path of files) {
     for (const key of ['pages', 'objects', 'drawable', 'unsupported', 'salvaged', 'outsidePage']) summary[key] += d[key];
     summary.spotObjects += d.spotColors.objects;
     summary.spotTinted += d.spotColors.tinted;
+    summary.textSpotObjects += d.textSpotColors.objects;
+    summary.textSpotSegments += d.textSpotColors.segments;
+    summary.masterTextSpotObjects += d.master.textSpotColors.objects;
+    summary.masterTextSpotSegments += d.master.textSpotColors.segments;
     summary.transparencyGradient += d.transparencyEffects.gradient;
     summary.transparencyOther += d.transparencyEffects.other;
     summary.geometryShifted += d.geometryFallbacks.shifted;

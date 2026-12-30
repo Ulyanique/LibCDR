@@ -53,7 +53,7 @@ import { readModernStory } from './modern-story.js';
  *
  * @param {Uint8Array} bytes
  * @param {number|null} [coreVersion] CoreVersion for structured modern decoding
- * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: {space: 'rgb', r: number, g: number, b: number}}[]|null}}
+ * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: import('./modern-story.js').TextRunColor}[]|null}}
  */
 export function decodeTxsm(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);

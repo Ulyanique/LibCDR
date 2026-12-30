@@ -785,8 +785,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   styleRuns: { text: string; fontSizePt: number; bold: boolean; italic: boolean }[] | null;
   /** Resolved font-family segments for the supported modern subset. */
   familyRuns: { text: string; fontFamily: string }[] | null;
-  /** Opaque solid RGB255 segments only; other colour/fill types are unresolved. */
-  colorRuns: { text: string; color: RgbColor }[] | null;
+  /** Opaque RGB/CMYK and full-tint spot segments; spot colours use an approximate process alternate. */
+  colorRuns: { text: string; color: RgbColor | CmykColor }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {
@@ -1255,10 +1255,12 @@ export interface DocumentDiagnostics {
   master: { objects: number; drawable: number; unsupported: number; guides: number; chunks: number;
     unknownChunks: { name: string; path: string; count: number; size: number }[];
     textFallbacks: { spndStyle: number; documentSize: number; missingSize: number };
-    /** Decoded text objects with one SVG style and paragraph frames without frame layout. */
+    /** Decoded text objects with incomplete formatting and paragraph frames without frame layout. */
     textLayout: { paragraphFrames: number; uniformStyleObjects: number };
     /** Text objects potentially affected by heuristic decoding, including edited text; not confirmed errors. */
-    textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts } };
+    textDecoding: { textObjects: number; sourceIssues: TextSourceIssueCounts };
+    /** Lower-bound parsed full-tint spot text objects and segments. */
+    textSpotColors: { objects: number; segments: number } };
   styles: {
     fill: { resolved: number; empty: number; unresolved: number; missing: number[] };
     outline: { resolved: number; empty: number; unresolved: number; missing: number[] };
@@ -1267,6 +1269,8 @@ export interface DocumentDiagnostics {
   unknownChunks: { name: string; path: string; count: number; size: number }[];
   /** Objects with inline spot colours; rendering uses process alternates, without applying tint. */
   spotColors: { objects: number; tinted: number; missingAlternate: number };
+  /** Lower-bound count of parsed full-tint spot text objects and segments, including stale source data after edits. */
+  textSpotColors: { objects: number; segments: number };
   /** Non-uniform inline transparency effects retained but not rendered. */
   transparencyEffects: { gradient: number; other: number };
   /** Content-page objects whose final geometry was approximated using a box or heuristic. */
