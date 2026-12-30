@@ -783,6 +783,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   sizeRuns: { text: string; fontSizePt: number }[] | null;
   /** Resolved size, bold and italic segments for the supported modern subset. */
   styleRuns: { text: string; fontSizePt: number; bold: boolean; italic: boolean }[] | null;
+  /** Resolved font-family segments for the supported modern subset. */
+  familyRuns: { text: string; fontFamily: string }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {

@@ -167,17 +167,19 @@ export function documentToSvg(doc, options = {}) {
     const collect = (objects) => {
       for (const object of objects) {
         if (object.text?.fontFamily) used.add(object.text.fontFamily);
+        for (const run of activeFamilyRuns(object) ?? []) used.add(run.fontFamily);
         collect(object.children ?? []);
       }
     };
     for (const page of pages) for (const layer of page.layers) collect(layer.objects);
+    if (opts.includeMasterPage && doc.masterPage) for (const layer of doc.masterPage.layers) collect(layer.objects);
     const rules = [];
     for (const family of used) {
       const bytes = byFamily.get(family.trim().toLowerCase());
       if (!bytes) continue;
       const opentype = bytes.length >= 4 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'OTTO';
       rules.push(
-        `    @font-face { font-family: '${escapeXml(family.replace(/'/g, ''))}'; src: url(data:font/${opentype ? 'otf' : 'ttf'};base64,${base64Encode(bytes)}) format('${opentype ? 'opentype' : 'truetype'}'); }`,
+        `    @font-face { font-family: ${escapeXml(cssQuotedFont(family))}; src: url(data:font/${opentype ? 'otf' : 'ttf'};base64,${base64Encode(bytes)}) format('${opentype ? 'opentype' : 'truetype'}'); }`,
       );
     }
     if (rules.length > 0) defs.push('  <style>', ...rules, '  </style>');
@@ -343,9 +345,13 @@ const GENERIC_FAMILIES =
   /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|emoji|math)$/i;
 
 /** One CSS font name: generics stay bare, anything else is quoted. */
+function cssQuotedFont(name) {
+  return `'${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    .replace(/[\u0000-\u001f\u007f]/g, c => `\\${(c.charCodeAt(0) || 0xfffd).toString(16)} `)}'`;
+}
 function cssFontName(name) {
   if (GENERIC_FAMILIES.test(name)) return name;
-  return `'${name.replace(/'/g, '')}'`;
+  return cssQuotedFont(name);
 }
 
 /**
@@ -395,17 +401,22 @@ function renderText(object, options, out) {
     .join('');
   const styleRuns = object._textStyleRuns;
   const sizeRuns = object._textSizeRuns;
+  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]|null} */
+  let activeRuns = null;
   if (styleRuns && styleRuns.text === text && styleRuns.baseSize === text.fontSizePt &&
       styleRuns.baseBold === text.bold && styleRuns.baseItalic === text.italic &&
-      styleRuns.runs.every(run => typeof run.text === 'string' && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0 &&
+      styleRuns.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0 &&
         typeof run.bold === 'boolean' && typeof run.italic === 'boolean') &&
       styleRuns.runs.map(run => run.text).join('') === text.content) {
-    body = renderTextSizeRuns(text.content, styleRuns.runs);
+    activeRuns = styleRuns.runs;
   } else if (sizeRuns && sizeRuns.text === text && sizeRuns.baseSize === text.fontSizePt &&
-      sizeRuns.runs.every(run => typeof run.text === 'string' && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0) &&
+      sizeRuns.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0) &&
       sizeRuns.runs.map(run => run.text).join('') === text.content) {
-    body = renderTextSizeRuns(text.content, sizeRuns.runs);
+    activeRuns = sizeRuns.runs;
   }
+  const familyRuns = activeFamilyRuns(object);
+  if (familyRuns) activeRuns = mergeTextRuns(text.content, activeRuns, familyRuns);
+  if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
   // A text object may have a real outline just like a path. Do not use the
@@ -422,9 +433,43 @@ function renderText(object, options, out) {
   out.push('        </g>');
 }
 
-/** Render supported per-run size and face; other typography and layout remain approximate.
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, fontFamily: string}[]|null}
+ */
+function activeFamilyRuns(object) {
+  const source = object._textFamilyRuns, text = object.text;
+  if (!source || !text || source.text !== text || source.baseFamily !== text.fontFamily || !Array.isArray(source.runs) ||
+      !source.runs.length || source.runs.length > 4096 ||
+      !source.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && typeof run.fontFamily === 'string' &&
+        run.fontFamily.length > 0 && run.fontFamily.length <= 256 && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(run.fontFamily)) ||
+      source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** Merge independently resolved family and size/face boundaries in linear time.
  * @param {string} text
- * @param {{text: string, fontSizePt: number, bold?: boolean, italic?: boolean}[]} runs
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean}[]|null} styles
+ * @param {{text: string, fontFamily: string}[]} families
+ * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]}
+ */
+function mergeTextRuns(text, styles, families) {
+  const source = styles ?? [{ text }];
+  const merged = [];
+  let a = 0, b = 0, ai = 0, bi = 0;
+  while (a < source.length && b < families.length) {
+    const left = source[a], right = families[b];
+    const count = Math.min(left.text.length - ai, right.text.length - bi);
+    merged.push({ ...left, text: left.text.slice(ai, ai + count), fontFamily: right.fontFamily });
+    ai += count; bi += count;
+    if (ai === left.text.length) { a++; ai = 0; }
+    if (bi === right.text.length) { b++; bi = 0; }
+  }
+  return merged;
+}
+
+/** Render supported per-run size, face and family; layout remains approximate.
+ * @param {string} text
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string}[]} runs
  * @returns {string}
  */
 function renderTextSizeRuns(text, runs) {
@@ -439,9 +484,11 @@ function renderTextSizeRuns(text, runs) {
       const run = runs[runIndex], runEnd = runStart + run.text.length;
       const part = text.slice(Math.max(lineStart, runStart), Math.min(end, runEnd));
       if (part) {
+        const size = typeof run.fontSizePt === 'number' ? ` font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}"` : '';
         const weight = typeof run.bold === 'boolean' ? ` font-weight="${run.bold ? 'bold' : 'normal'}"` : '';
         const style = typeof run.italic === 'boolean' ? ` font-style="${run.italic ? 'italic' : 'normal'}"` : '';
-        spans.push(`<tspan font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}"${weight}${style}>${escapeXml(part)}</tspan>`);
+        const family = run.fontFamily ? ` font-family="${escapeXml(fontStack(run.fontFamily))}"` : '';
+        spans.push(`<tspan${size}${weight}${style}${family}>${escapeXml(part)}</tspan>`);
       }
       if (runEnd > end) break;
       runStart = runEnd; runIndex++;

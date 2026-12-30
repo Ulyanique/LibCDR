@@ -200,6 +200,8 @@ export class CdrObject {
     this._textSizeRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, baseBold: boolean, baseItalic: boolean, runs: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]}|null} */
     this._textStyleRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseFamily: string|null, runs: {text: string, fontFamily: string}[]}|null} */
+    this._textFamilyRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2602,6 +2604,8 @@ export class CdrDocument {
     let textSizeRuns = null;
     /** @type {{text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null} */
     let textStyleRuns = null;
+    /** @type {{text: string, fontFamily: string}[]|null} */
+    let textFamilyRuns = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2626,6 +2630,7 @@ export class CdrDocument {
             textContent = decoded.text;
             textSizeRuns = chunk.truncated ? null : decoded.sizeRuns;
             textStyleRuns = chunk.truncated ? null : decoded.styleRuns;
+            textFamilyRuns = chunk.truncated ? null : decoded.familyRuns;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2698,6 +2703,7 @@ export class CdrDocument {
       if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
         baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
+      if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.

@@ -196,6 +196,62 @@ test('svg: same-size face runs override the parent, and changed faces invalidate
   assert.doesNotMatch(doc.toSVG(), /font-weight="normal" font-style="normal">A&amp;/);
 });
 
+test('svg: merge independent font-family and face runs, embed run fonts and suppress stale families', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'AB&C';
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: text.bold, baseItalic: text.italic, runs: [
+    { text: 'AB', fontSizePt: 12, bold: false, italic: false },
+    { text: '&C', fontSizePt: 24, bold: true, italic: true },
+  ] };
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'A', fontFamily: 'First Font' }, { text: 'B&C', fontFamily: 'Second Font' },
+  ] };
+  const fontData = new Map([['First Font', Uint8Array.of(0, 1, 0, 0)], ['Second Font', Uint8Array.of(0, 1, 0, 1)]]);
+  const svg = doc.toSVG({ fontData });
+  assert.match(svg, /@font-face \{ font-family: &apos;First Font&apos;/);
+  assert.match(svg, /@font-face \{ font-family: &apos;Second Font&apos;/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" font-family="&apos;First Font&apos;, sans-serif">A/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" font-family="&apos;Second Font&apos;, sans-serif">B/);
+  assert.match(svg, /font-size="8\.4667" font-weight="bold" font-style="italic" font-family="&apos;Second Font&apos;, sans-serif">&amp;C/);
+  assertBalanced(svg);
+  text.fontFamily = 'Changed';
+  const changed = doc.toSVG({ fontData });
+  assert.doesNotMatch(changed, /font-family="&apos;First Font&apos;, sans-serif">A/);
+  assert.doesNotMatch(changed, /@font-face \{ font-family: &apos;Second Font&apos;/);
+  assert.match(changed, /font-size="8\.4667" font-weight="bold" font-style="italic">&amp;C/, 'other run properties survive a family edit');
+  text.fontFamily = object._textFamilyRuns.baseFamily;
+  text.content = 'modified';
+  assert.doesNotMatch(doc.toSVG({ fontData }), /@font-face \{ font-family: &apos;Second Font&apos;/);
+});
+
+test('svg: font-only runs and embedded master-page fonts survive without size runs', () => {
+  const doc = open('re19_text_hello_only');
+  const layer = doc.pages.flatMap(p => p.layers).find(l => l.objects.some(o => o.text));
+  const index = layer.objects.findIndex(o => o.text);
+  const [object] = layer.objects.splice(index, 1);
+  const text = object.text;
+  text.content = 'AB';
+  object._textSizeRuns = null; object._textStyleRuns = null;
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'A', fontFamily: 'Master One' }, { text: 'B', fontFamily: 'Master Two' },
+  ] };
+  assert.ok(doc.masterPage?.layers.length);
+  doc.masterPage.layers[0].objects.push(object);
+  const fontData = new Map([['Master One', Uint8Array.of(0, 1, 0, 0)], ['Master Two', Uint8Array.of(0, 1, 0, 1)]]);
+  assert.doesNotMatch(doc.toSVG({ fontData }), /Master One/);
+  const svg = doc.toSVG({ fontData, includeMasterPage: true });
+  assert.match(svg, /@font-face \{ font-family: &apos;Master One&apos;/);
+  assert.match(svg, /<tspan font-family="&apos;Master One&apos;, sans-serif">A<\/tspan>/);
+  assert.match(svg, /<tspan font-family="&apos;Master Two&apos;, sans-serif">B<\/tspan>/);
+  assertBalanced(svg);
+});
+
+test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
+  assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
+});
+
 test('svg: text carries a metric-compatible font stack and real line breaks', () => {
   // The corpus names Arial only; a machine without it must land on a face that
   // keeps the line lengths rather than on the browser's serif default.

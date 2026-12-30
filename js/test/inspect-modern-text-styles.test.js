@@ -12,14 +12,14 @@ const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
 const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
-function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0') {
+function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0', overrideFont = 'Other') {
   const enc = version < 1700 ? 'utf16le' : 'utf8';
   const json = object => {
     const b = Buffer.from(JSON.stringify(object), enc);
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
   const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' } } };
-  const override = { character: { latin: { font: 'Other', weight: '1024', size: overrideSize, italic: overrideItalic } } };
+  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic } } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
     Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
@@ -138,8 +138,11 @@ test('size segments follow descriptor keys and reject unresolved or surrogate-sp
   assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).sizeRuns, null);
   assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).sizeRuns, null);
   assert.deepEqual(parsed.styleRuns.map(r => [r.text, r.bold, r.italic]), [['A', false, false], ['B', true, false], ['C', false, false]]);
+  assert.deepEqual(parsed.familyRuns, [{ text: 'A', fontFamily: 'Arial' }, { text: 'B', fontFamily: 'Other' }, { text: 'C', fontFamily: 'Arial' }]);
+  assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).familyRuns, null);
   assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).styleRuns, null);
   assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).styleRuns, null);
+  assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).familyRuns, null);
   const sameSize = synthetic(1700, '42333');
   const samePrefix = sameSize.subarray(0, sameSize.length - oldTail.length);
   const faceOnly = Buffer.concat([samePrefix, u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
@@ -151,6 +154,15 @@ test('size segments follow descriptor keys and reject unresolved or surrogate-sp
   const badFace = Buffer.concat([badPrefix, u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
   assert.equal(decodeTxsm(badFace, 1700).styleRuns, null);
   assert.ok(decodeTxsm(badFace, 1700).sizeRuns, 'invalid italic does not discard otherwise usable sizes');
+  assert.ok(decodeTxsm(badFace, 1700).familyRuns, 'invalid italic does not discard otherwise usable font families');
+  for (const invalidFont of ['', 'Bad\0Font', 'A'.repeat(257), '\ud800']) {
+    const invalid = synthetic(1700, '84667', '0', invalidFont);
+    const invalidPrefix = invalid.subarray(0, invalid.length - oldTail.length);
+    const payload = Buffer.concat([invalidPrefix, u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+    const result = decodeTxsm(payload, 1700);
+    assert.equal(result.familyRuns, null);
+    assert.ok(result.styleRuns, 'invalid family does not discard otherwise usable face and size');
+  }
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {

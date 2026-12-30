@@ -31,6 +31,25 @@ test('compares candidate text and size by UTF-16 unit, including line-ending nor
   assert.deepEqual(different.examples, [{ unitOffset: 2, expectedSizePt: 24, svgSizePt: 30 }]);
 });
 
+test('font-family comparison is independent, exact, and unresolved if a family is missing', () => {
+  const input = simple();
+  input.stories[0].baseStyle.font = 'First';
+  input.stories[0].runs[1].override.font = 'Second';
+  const page = '<text><tspan font-size="12" font-family="First">\nA\n</tspan><tspan font-size="24" font-family="Second">\nB</tspan></text>';
+  const report = compareModernSegments(input, doc(page), 42);
+  assert.equal(report.familyComparison.status, 'compared');
+  assert.equal(report.familyComparison.matchingUnits, 3);
+  const mismatch = compareModernSegments(input, doc(page.replace('font-family="Second"', 'font-family="Other"')), 42);
+  assert.deepEqual(mismatch.familyComparison.examples, [{ unitOffset: 2, expectedFamily: 'Second', svgFamily: 'Other' }]);
+  assert.equal(mismatch.familyComparison.mismatches, 1);
+  assert.equal(compareModernSegments(input, doc(page.replace(' font-family="Second"', '')), 42).familyComparison.status, 'unresolved');
+  delete input.stories[0].runs[1].override.font;
+  delete input.stories[0].baseStyle.font;
+  const missing = compareModernSegments(input, doc(page), 42);
+  assert.equal(missing.status, 'compared', 'font ambiguity does not hide an independently valid size comparison');
+  assert.equal(missing.familyComparison.status, 'unresolved');
+});
+
 test('half-point hypothesis is separate and uses unrounded raw sizes', () => {
   const data = simple();
   data.stories[0].baseStyle.sizeRaw = '28075';

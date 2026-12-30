@@ -341,10 +341,11 @@ objects, separately on content and master pages; it is not a count of confirmed
 formatting errors. For supported modern stories SVG applies resolved run font
 sizes and, when all required run values can be resolved, bold and italic. This uses the
 existing heuristic weight threshold, not a complete font-weight model. Font
-family and other properties still apply to the whole object. Runs are not applied
-after changing the object's text or base font size; changing bold or italic
-suppresses the face runs while retaining otherwise valid size runs. Paragraph
-reflow, exact line spacing and other layout remain
+families are resolved independently per run where possible; the exporter inlines
+used embedded families supplied through `fontData`, including master-page runs.
+Other properties remain object-wide. Runs are not applied after changing the
+object's text; changing its size, bold, italic or family suppresses the affected
+stale run data independently. Paragraph reflow, exact line spacing and other layout remain
 unsupported. These counts do not detect all text-layout limitations. For supported single-frame, single-paragraph modern
 stories the model reads ASCII and UTF-16LE units from character descriptors.
 Other cases still fall back to heuristic extraction and can corrupt mixed-width

@@ -1,6 +1,6 @@
 /** Bounded reader for the single-frame, single-paragraph modern text subset.
- * Unknown layouts fall back to the legacy decoder; no style or link semantics
- * are inferred here. See docs/CORPUS-RESEARCH.md for evidence and limitations.
+ * Unknown layouts fall back to the legacy decoder; style associations remain
+ * partial, and link semantics are not inferred. See docs/CORPUS-RESEARCH.md.
  * @module payload/modern-story
  */
 
@@ -9,7 +9,7 @@ import { unitsToPt } from './common.js';
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -59,11 +59,16 @@ export function readModernStory(bytes, version) {
     const baseSize = sizeOf(baseStyle);
     const baseBold = boolOf(baseStyle?.character?.latin?.weight, 'weight');
     const baseItalic = boolOf(baseStyle?.character?.latin?.italic, 'italic');
+    const familyOf = value => typeof value === 'string' && value.length <= 256 && value.trim() &&
+      !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value) ? value.trim() : null;
+    const baseFamily = familyOf(baseStyle?.character?.latin?.font);
     const runs = u32();
     /** @type {(number|null)[]} */
     const runSizes = [];
     /** @type {{bold: boolean|null, italic: boolean|null}[]} */
     const runFaces = [];
+    /** @type {(string|null)[]} */
+    const runFamilies = [];
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
       u16(); const flags1 = u16(), flags2 = u16();
@@ -77,6 +82,7 @@ export function readModernStory(bytes, version) {
       runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
       runFaces.push({ bold: latin?.weight == null ? baseBold : boolOf(latin.weight, 'weight'),
         italic: latin?.italic == null ? baseItalic : boolOf(latin.italic, 'italic') });
+      runFamilies.push(latin?.font == null ? baseFamily : familyOf(latin.font));
     }
     const count = u32();
     if (count > 100000 || count > Math.floor((bytes.length - pos) / 8)) return null;
@@ -142,7 +148,26 @@ export function readModernStory(bytes, version) {
       styleRuns.push({ text: text.slice(styleStart), ...previousStyle });
       if (styleRuns.length < 2) styleRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns };
+    /** @type {{text: string, fontFamily: string}[]|null} */
+    let familyRuns = [];
+    let familyStart = 0, previousFamily = null;
+    for (let i = 0; i < count; i++) {
+      const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
+      const family = runFamilies[key / 2];
+      if (family == null) { familyRuns = null; break; }
+      if (family !== previousFamily) {
+        if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
+            text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { familyRuns = null; break; }
+        if (previousFamily !== null) familyRuns.push({ text: text.slice(familyStart, i), fontFamily: previousFamily });
+        familyStart = i; previousFamily = family;
+        if (familyRuns.length >= 4096) { familyRuns = null; break; }
+      }
+    }
+    if (familyRuns && previousFamily !== null) {
+      familyRuns.push({ text: text.slice(familyStart), fontFamily: previousFamily });
+      if (familyRuns.length === 1 && previousFamily === baseFamily) familyRuns = null;
+    }
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns };
   } catch {
     return null;
   }
