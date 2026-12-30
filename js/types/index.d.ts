@@ -709,6 +709,12 @@ export type ParagraphFrame =
   | { status: 'unresolved'; reason: string };
 export declare function decodeParagraphFrame(bytes: Uint8Array, coreVersion?: number | null): ParagraphFrame;
 
+/** Observed X7 container-fill argument; flags have no established interpretation. */
+export type ContainerFill =
+  | { status: 'decoded'; resourceId: number; flags: [number, number, number]; offset: number }
+  | { status: 'unresolved'; reason: string };
+export declare function decodeContainerFill(bytes: Uint8Array, coreVersion?: number | null): ContainerFill | null;
+
 export interface DecodedLoda {
   declaredSize: number;
   sectionCount: number;
@@ -716,6 +722,7 @@ export interface DecodedLoda {
   typeCode: number | null;
   /** Size fields for type 6; unresolved when version or data is unsupported. */
   paragraphFrame: ParagraphFrame | null;
+  containerFill: ContainerFill | null;
   objectKind: 'rectangle' | 'ellipse' | 'path' | 'text' | 'unknown';
   geometrySectionOffset: number | null;
   geometry: LodaGeometry | null;
@@ -1169,6 +1176,11 @@ export declare class CdrObject {
   opacity: number | null;
   /** Source for a subtree recovered outside pages; placement and ownership are unresolved. */
   unplacedVectorContainer: 'clpt' | 'vect' | null;
+  /** Source root's immediate spnd, when available; not a page placement. */
+  unplacedVectorId: number | null;
+  /** Snapshot of a unique clpt link; it does not imply SVG clipping is implemented. */
+  containerFillLink: { status: 'resolved'; resourceId: number; sourceObjectId: number } |
+    { status: 'unresolved'; resourceId: number; reason: string } | null;
   /** Non-uniform inline transparency, retained but not yet rendered. */
   transparency: { kind: 'gradient' | 'other'; fillType: number; source: 'inline-json'; rendered: false; raw: Record<string, unknown> } | null;
   /** Raster an object of `loda` type code 5 paints. */
@@ -1277,6 +1289,8 @@ export interface DocumentDiagnostics {
   salvaged: number;
   /** Provisional objects recovered from clpt/vect outside pages, including descendants. */
   unplacedVectorObjects: number;
+  /** Includes nested and master owners; linkage does not render clipping. */
+  containerFills: { resolved: number; unresolved: number; nested: number; rendered: false };
   /** Snapshot of parser warnings, including provisional placement of recovered content. */
   warnings: string[];
   types: Record<string, number>;

@@ -1077,6 +1077,8 @@ test('web: provisional vector toggle is forwarded to the SVG exporter', () => {
   object.unplacedVectorContainer = 'clpt';
   object.salvaged = true;
   assert.equal(describe(doc).diagnostics.unplacedVectorObjects, 1);
+  object.loda.containerFill = { status: 'unresolved', reason: 'unsupported-version' };
+  assert.deepEqual(describe(doc).diagnostics.containerFills, { resolved: 0, unresolved: 1, nested: 1, rendered: false });
   assert.match(pageSvg(doc, 1), new RegExp(`data-id="${object.id}"`));
   assert.doesNotMatch(pageSvg(doc, 1, { includeUnplacedVectors: false }), new RegExp(`data-id="${object.id}"`));
   assert.match(pageSvg(doc, 1, { includeUnplacedVectors: true }), new RegExp(`data-id="${object.id}"`));

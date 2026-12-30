@@ -18,6 +18,8 @@ test('corpus audit: reports one real sample and its diagnostics', () => {
   assert.equal(report.summary.errors, 0);
   assert.equal(report.summary.objects, 1);
   assert.equal(report.summary.unplacedVectorObjects, report.files[0].unplacedVectorObjects);
+  assert.deepEqual(report.summary.containerFills, { resolved: 0, unresolved: 0, nested: 0, filesWithReferences: 0 });
+  assert.deepEqual(report.files[0].containerFills, { resolved: 0, unresolved: 0, nested: 0, rendered: false });
   assert.equal(report.files[0].file, 're02_rect.cdr');
   assert.equal(report.files[0].zipIntegrity, 'not-checked');
   assert.deepEqual(report.files[0].textLinks, { checked: false, svgExports: false });

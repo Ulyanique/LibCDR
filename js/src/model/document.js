@@ -162,6 +162,10 @@ export class CdrObject {
     this.salvaged = init.salvaged ?? false;
     /** @type {'clpt'|'vect'|null} Source container for a provisionally placed subtree. */
     this.unplacedVectorContainer = null;
+    /** @type {number|null} Immediate spnd of the root of a provisional container. */
+    this.unplacedVectorId = null;
+    /** @type {{status:'resolved', resourceId:number, sourceObjectId:number}|{status:'unresolved', resourceId:number, reason:string}|null} */
+    this.containerFillLink = null;
     /** @type {string|null} */
     this.name = init.name ?? null;
     /** @type {{x: number, y: number, width: number, height: number}|null} millimetres */
@@ -365,6 +369,8 @@ export class CdrObject {
     return {
       id: this.id,
       ...(this.unplacedVectorContainer ? { unplacedVectorContainer: this.unplacedVectorContainer } : {}),
+      ...(this.unplacedVectorId !== null ? { unplacedVectorId: this.unplacedVectorId } : {}),
+      ...(this.containerFillLink ? { containerFillLink: this.containerFillLink } : {}),
       kind: this.kind,
       name: this.name,
       bbox: this.bbox,
@@ -955,6 +961,7 @@ export class CdrDocument {
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
    *   groups: number, unsupported: number, salvaged: number, unplacedVectorObjects: number, types: Record<string, number>,
+   *   containerFills: {resolved: number, unresolved: number, nested: number, rendered: false},
    *   kinds: Record<string, number>, guides: number, outsidePage: number,
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
    *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
@@ -999,6 +1006,7 @@ export class CdrDocument {
       guides: 0,
       salvaged: 0,
       unplacedVectorObjects: 0,
+      containerFills: { resolved: 0, unresolved: 0, nested: 0, rendered: /** @type {const} */ (false) },
       warnings: [...this.warnings],
       types: {},
       kinds: {},
@@ -1077,8 +1085,16 @@ export class CdrDocument {
       const segments = Array.isArray(runs) ? runs.filter(run => run?.color?.spot).length : 0;
       if (segments) { target.objects++; target.segments += segments; }
     };
+    /** @param {CdrObject} object */
+    const noteContainerFill = object => {
+      if (!object.loda?.containerFill) return;
+      if (object.containerFillLink?.status === 'resolved') report.containerFills.resolved++;
+      else report.containerFills.unresolved++;
+      if (object.unplacedVectorContainer) report.containerFills.nested++;
+    };
     /** @param {any} object */
     const visit = (object) => {
+      noteContainerFill(object);
       report.objects += 1;
       report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
       if (object.kind === 'group') report.groups += 1;
@@ -1165,6 +1181,7 @@ export class CdrDocument {
       };
       /** @param {any} object */
       const visitMaster = (object) => {
+        noteContainerFill(object);
         report.master.objects += 1;
         const hasShape = Boolean(object.geometry || object.bitmap || object.text);
         if (object.kind === 'guide') report.master.guides += 1;
@@ -1983,6 +2000,7 @@ export class CdrDocument {
     if (this.pages.length === 0) this._enrichPagesFromMetadata();
     this._framePagesToDrawing();
     this._salvageLeftovers(riff, { payloadFor, refFor });
+    this._resolveContainerFillReferences();
     // With a configured limit, validate the raster stream even if no decoded
     // object referenced it; do not open a document that violates the budget.
     if (this._options.maxBitmapPixels !== undefined) this.bitmaps();
@@ -2078,7 +2096,12 @@ export class CdrDocument {
         if (!container && parent.isList && (parent.form === 'clpt' || parent.form === 'vect')) container = parent.form;
       }
       if (lowered) {
-        if (container && !inPage) for (const object of lowered.walk()) object.unplacedVectorContainer = container;
+        if (container && !inPage) {
+          for (const object of lowered.walk()) object.unplacedVectorContainer = container;
+          const ids = node.children.filter(child => child.name === 'spnd' && !child.truncated);
+          const entry = ids.length === 1 ? this._indirections.get(ids[0].offset) : null;
+          if (entry?.record.isImmediate && entry.record.offset) lowered.unplacedVectorId = entry.record.offset >>> 0;
+        }
         objects.push(lowered);
       }
     }
@@ -2128,6 +2151,31 @@ export class CdrDocument {
       this.warnings.push(
         `Unplaced objects include content from ${[...vectorContainers].sort().join(', ')} vector containers; placement on page 1 is provisional and may be incorrect`,
       );
+    }
+  }
+
+  /** Resolve only unique source roots; the reference does not yet imply correct layout. @private */
+  _resolveContainerFillReferences() {
+    /** @type {Map<number, CdrObject[]>} */
+    const roots = new Map();
+    const pages = [...(this.masterPage ? [this.masterPage] : []), ...this.pages];
+    for (const page of pages) for (const layer of page.layers) for (const object of layer.objects) {
+      if (object.unplacedVectorId === null || object.unplacedVectorContainer !== 'clpt') continue;
+      const group = roots.get(object.unplacedVectorId) ?? [];
+      group.push(object);
+      roots.set(object.unplacedVectorId, group);
+    }
+    for (const page of pages) for (const layer of page.layers) for (const root of layer.objects) for (const object of root.walk()) {
+      object.containerFillLink = null;
+      const fill = object.loda?.containerFill;
+      if (!fill || fill.status !== 'decoded') continue;
+      const candidates = roots.get(fill.resourceId) ?? [];
+      if (candidates.length === 1) {
+        object.containerFillLink = { status: 'resolved', resourceId: fill.resourceId, sourceObjectId: candidates[0].id };
+      } else {
+        object.containerFillLink = { status: 'unresolved', resourceId: fill.resourceId,
+          reason: candidates.length ? 'ambiguous-resource-id' : 'missing-resource-id' };
+      }
     }
   }
 
@@ -2634,6 +2682,7 @@ export class CdrDocument {
         try {
           const loda = decodeLoda(payload, this.version?.coreVersion ?? null);
           if (chunk.truncated && loda.typeCode === 6) loda.paragraphFrame = { status: 'unresolved', reason: 'truncated-loda' };
+          if (chunk.truncated && loda.containerFill) loda.containerFill = { status: 'unresolved', reason: 'truncated-loda' };
           object.loda = loda;
           const ref = helpers.refFor(chunk);
           if (ref) object.refs.loda = ref;

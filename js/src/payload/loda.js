@@ -49,6 +49,7 @@
 import { BinaryError, EditError } from '../errors.js';
 import { f64, i32, u16, u32, lastIndexOfBytes, indexOfBytes } from '../binary/reader.js';
 import { decodeParagraphFrame } from './paragraph-frame.js';
+import { decodeContainerFill } from './container-fill.js';
 import {
   UNITS_PER_MM,
   cmyk,
@@ -1129,6 +1130,7 @@ export function decodeLoda(bytes, coreVersion = null) {
     typeCode,
     objectKind,
     paragraphFrame: typeCode === 6 ? decodeParagraphFrame(bytes, coreVersion) : null,
+    containerFill: decodeContainerFill(bytes, coreVersion),
     geometrySectionOffset: sectionAt >= 0 ? sectionAt : null,
     geometry,
     geometryAlternates: geometries.slice(1),
@@ -1349,6 +1351,7 @@ export function lodaSummary(loda) {
     declaredSize: loda.declaredSize,
     sectionCount: loda.sectionCount,
     paragraphFrame: loda.paragraphFrame ?? null,
+    containerFill: loda.containerFill ?? null,
     geometry: loda.geometry
       ? loda.geometry.kind === 'path'
         ? { kind: 'path', points: loda.geometry.points.length, closed: loda.geometry.closed }

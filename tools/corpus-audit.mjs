@@ -40,6 +40,7 @@ const summary = { files: files.length, opened: 0, errors: 0, pages: 0, objects: 
   zipDuplicateEntries: { filesWithDuplicates: 0, groups: 0, extraEntries: 0, filesUnavailable: 0 },
   zipEncryptionFlags: { filesWithFlags: 0, entries: 0, filesUnavailable: 0 },
   zipHeaderIssues: { filesWithIssues: 0, entries: 0, localSizeComparisonSkipped: 0, filesUnavailable: 0 },
+  containerFills: { resolved: 0, unresolved: 0, nested: 0, filesWithReferences: 0 },
   textLinks: { filesNotChecked: 0 },
   styleUnresolved: 0, styleUnsupported: 0,
   filesWithUnsupported: 0, filesWithSalvaged: 0, filesWithUnknownChunks: 0, filesWithMasterUnknownChunks: 0 };
@@ -54,7 +55,7 @@ for (const path of files) {
     const zipIntegrity = doc.archive.zip ? (verifyZipCrc ? 'verified' : 'not-checked') : 'not-applicable';
     const report = { file: name, zipIntegrity, pages: d.pages, objects: d.objects, drawable: d.drawable,
       unsupported: d.unsupported, salvaged: d.salvaged, unplacedVectorObjects: d.unplacedVectorObjects, outsidePage: d.outsidePage,
-      spotColors: d.spotColors, textSpotColors: d.textSpotColors, transparencyEffects: d.transparencyEffects,
+      containerFills: d.containerFills, spotColors: d.spotColors, textSpotColors: d.textSpotColors, transparencyEffects: d.transparencyEffects,
       geometryFallbacks: d.geometryFallbacks, textFallbacks: d.textFallbacks, textLayout: d.textLayout, textDecoding: d.textDecoding, textLinks: d.textLinks,
       pageSizeCandidates: d.pageSizeCandidates, unassignedTextSources: d.unassignedTextSources, zipDuplicateEntries: d.zipDuplicateEntries,
       zipEncryptionFlags: d.zipEncryptionFlags, zipHeaderIssues: d.zipHeaderIssues, master: d.master,
@@ -62,6 +63,8 @@ for (const path of files) {
     reports.push(report);
     summary.opened++;
     for (const key of ['pages', 'objects', 'drawable', 'unsupported', 'salvaged', 'unplacedVectorObjects', 'outsidePage']) summary[key] += d[key];
+    for (const key of ['resolved', 'unresolved', 'nested']) summary.containerFills[key] += d.containerFills[key];
+    if (d.containerFills.resolved || d.containerFills.unresolved) summary.containerFills.filesWithReferences++;
     summary.spotObjects += d.spotColors.objects;
     summary.spotTinted += d.spotColors.tinted;
     summary.textSpotObjects += d.textSpotColors.objects;

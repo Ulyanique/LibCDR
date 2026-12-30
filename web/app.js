@@ -490,6 +490,11 @@ async function loadCdr(file) {
   if (info.diagnostics?.unplacedVectorObjects) {
     ui.facts.append(fact('Неприкреплённые векторы', String(info.diagnostics.unplacedVectorObjects), 'warn'));
   }
+  const containerFills = info.diagnostics?.containerFills;
+  if (containerFills && (containerFills.resolved || containerFills.unresolved)) {
+    ui.facts.append(fact('Контейнеры: обрезка не отображается',
+      `связано ${containerFills.resolved} · не распознано ${containerFills.unresolved} · вложено ${containerFills.nested}`, 'warn'));
+  }
   const paragraphFrames = info.diagnostics?.textLayout.paragraphFrames ?? 0;
   if (paragraphFrames) {
     ui.facts.append(fact('Абзацный текст: без вёрстки', String(paragraphFrames), 'warn'));

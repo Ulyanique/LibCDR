@@ -900,12 +900,17 @@ test('ui: provisional vector visibility toggle refreshes preview and object list
   CdrDocument.open = function (...args) {
     const doc = original.apply(this, args);
     const root = doc.pages[0]?.layers.flatMap(layer => layer.objects).find(o => o.geometry || o.children.length);
-    if (root) for (const object of root.walk()) { object.unplacedVectorContainer = 'clpt'; object.salvaged = true; }
+    if (root) {
+      for (const object of root.walk()) { object.unplacedVectorContainer = 'clpt'; object.salvaged = true; }
+      root.loda.containerFill = { status: 'decoded', resourceId: 9, flags: [1, 0, 1], offset: 0 };
+      root.containerFillLink = { status: 'resolved', resourceId: 9, sourceObjectId: root.id };
+    }
     return doc;
   };
   try {
     drop(window, new File([page('re10_two_shapes.cdr')], 'vectors.cdr', { type: 'application/zip' }));
     await until(() => /Неприкреплённые векторы/.test(byId(document, 'facts').textContent ?? ''), 'vector provenance');
+    assert.match(byId(document, 'facts').textContent ?? '', /Контейнеры: обрезка не отображается.*связано 1/);
     const findToggle = () => [...byId(document, 'actions').querySelectorAll('button')].find(b => /неприкреплённые векторы/.test(b.textContent ?? ''));
     const toggle = findToggle();
     assert.ok(toggle);
