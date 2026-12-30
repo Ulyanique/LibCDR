@@ -781,6 +781,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   character: TxsmCharacterStyle | null;
   /** Character-size segments, when all sizes and descriptor keys were resolved. */
   sizeRuns: { text: string; fontSizePt: number }[] | null;
+  /** Resolved size, bold and italic segments for the supported modern subset. */
+  styleRuns: { text: string; fontSizePt: number; bold: boolean; italic: boolean }[] | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {

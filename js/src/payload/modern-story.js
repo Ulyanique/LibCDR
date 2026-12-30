@@ -9,7 +9,7 @@ import { unitsToPt } from './common.js';
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -49,10 +49,21 @@ export function readModernStory(bytes, version) {
       const size = unitsToPt(Number(value));
       return Number.isFinite(size) && size > 0 && size <= 10000 ? size : null;
     };
-    const baseSize = sizeOf(readStyle());
+    const boolOf = (value, field) => {
+      if (field === 'italic') return value === '1' || value === 1 ? true : value === '0' || value === 0 ? false : null;
+      if ((typeof value !== 'string' && typeof value !== 'number') || !/^\d+$/.test(String(value))) return null;
+      const n = Number(value);
+      return Number.isSafeInteger(n) && n <= 65535 ? n >= 1024 : null;
+    };
+    const baseStyle = readStyle();
+    const baseSize = sizeOf(baseStyle);
+    const baseBold = boolOf(baseStyle?.character?.latin?.weight, 'weight');
+    const baseItalic = boolOf(baseStyle?.character?.latin?.italic, 'italic');
     const runs = u32();
     /** @type {(number|null)[]} */
     const runSizes = [];
+    /** @type {{bold: boolean|null, italic: boolean|null}[]} */
+    const runFaces = [];
     if (runs > 4096 || runs > Math.floor((bytes.length - pos) / 6)) return null;
     for (let i = 0; i < runs; i++) {
       u16(); const flags1 = u16(), flags2 = u16();
@@ -61,8 +72,11 @@ export function readModernStory(bytes, version) {
       if (flags2 & ~0xbef4) return null;
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
       const override = flags1 || (flags2 & 4) ? readStyle() : null;
-      const overrideSize = override?.character?.latin?.size;
+      const latin = override?.character?.latin;
+      const overrideSize = latin?.size;
       runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
+      runFaces.push({ bold: latin?.weight == null ? baseBold : boolOf(latin.weight, 'weight'),
+        italic: latin?.italic == null ? baseItalic : boolOf(latin.italic, 'italic') });
     }
     const count = u32();
     if (count > 100000 || count > Math.floor((bytes.length - pos) / 8)) return null;
@@ -106,7 +120,29 @@ export function readModernStory(bytes, version) {
       sizeRuns.push({ text: text.slice(start), fontSizePt: previous });
       if (sizeRuns.length < 2) sizeRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns };
+    /** @type {{text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null} */
+    let styleRuns = [];
+    let styleStart = 0;
+    /** @type {{fontSizePt: number, bold: boolean, italic: boolean}|null} */
+    let previousStyle = null;
+    for (let i = 0; i < count; i++) {
+      const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
+      const fontSizePt = runSizes[key / 2], face = runFaces[key / 2];
+      if (fontSizePt == null || face?.bold == null || face?.italic == null) { styleRuns = null; break; }
+      if (!previousStyle || previousStyle.fontSizePt !== fontSizePt || previousStyle.bold !== face.bold || previousStyle.italic !== face.italic) {
+        if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
+            text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { styleRuns = null; break; }
+        if (previousStyle) styleRuns.push({ text: text.slice(styleStart, i), ...previousStyle });
+        styleStart = i;
+        previousStyle = { fontSizePt, bold: face.bold, italic: face.italic };
+        if (styleRuns.length >= 4096) { styleRuns = null; break; }
+      }
+    }
+    if (styleRuns && previousStyle) {
+      styleRuns.push({ text: text.slice(styleStart), ...previousStyle });
+      if (styleRuns.length < 2) styleRuns = null;
+    }
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns };
   } catch {
     return null;
   }

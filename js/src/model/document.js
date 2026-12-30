@@ -198,6 +198,8 @@ export class CdrObject {
     this.text = init.text ?? null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, runs: {text: string, fontSizePt: number}[]}|null} */
     this._textSizeRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, baseBold: boolean, baseItalic: boolean, runs: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]}|null} */
+    this._textStyleRuns = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2598,6 +2600,8 @@ export class CdrDocument {
     let textContent = null;
     /** @type {{text: string, fontSizePt: number}[]|null} */
     let textSizeRuns = null;
+    /** @type {{text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null} */
+    let textStyleRuns = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2621,6 +2625,7 @@ export class CdrDocument {
           if (decoded.text) {
             textContent = decoded.text;
             textSizeRuns = chunk.truncated ? null : decoded.sizeRuns;
+            textStyleRuns = chunk.truncated ? null : decoded.styleRuns;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2691,6 +2696,8 @@ export class CdrDocument {
         txtjField,
       };
       if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
+      if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
+        baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.

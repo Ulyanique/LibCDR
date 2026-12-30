@@ -177,6 +177,25 @@ test('svg: size runs preserve escaped text and CRLF split across runs; edits sup
   assert.doesNotMatch(doc.toSVG(), /<tspan font-size="4\.2333">A&amp;/);
 });
 
+test('svg: same-size face runs override the parent, and changed faces invalidate them', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'A&B'; text.bold = true; text.italic = true;
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: true, baseItalic: true, runs: [
+    { text: 'A&', fontSizePt: 12, bold: false, italic: false },
+    { text: 'B', fontSizePt: 12, bold: true, italic: false },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /font-weight="normal" font-style="normal">A&amp;/);
+  assert.match(svg, /font-weight="bold" font-style="normal">B/);
+  assertBalanced(svg);
+  text.bold = false;
+  assert.doesNotMatch(doc.toSVG(), /font-weight="normal" font-style="normal">A&amp;/);
+  text.bold = true; text.italic = false;
+  assert.doesNotMatch(doc.toSVG(), /font-weight="normal" font-style="normal">A&amp;/);
+});
+
 test('svg: text carries a metric-compatible font stack and real line breaks', () => {
   // The corpus names Arial only; a machine without it must land on a face that
   // keeps the line lengths rather than on the browser's serif default.

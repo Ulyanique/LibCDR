@@ -12,14 +12,14 @@ const dir = fileURLToPath(new URL('../../samples/req06_text_sizes/', import.meta
 const script = fileURLToPath(new URL('../../tools/inspect-modern-text-styles.mjs', import.meta.url));
 const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
-function synthetic(version = 1700) {
+function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0') {
   const enc = version < 1700 ? 'utf16le' : 'utf8';
   const json = object => {
     const b = Buffer.from(JSON.stringify(object), enc);
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
-  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333' } } };
-  const override = { character: { latin: { font: 'Other', weight: '1024', size: '84667' } } };
+  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0' } } };
+  const override = { character: { latin: { font: 'Other', weight: '1024', size: overrideSize, italic: overrideItalic } } };
   return Buffer.concat([
     u32(0), Buffer.alloc(37), u32(1), u32(42), Buffer.alloc(48), u32(0), Buffer.alloc(8),
     Buffer.alloc(16), u32(0), u32(1), u32(15), Buffer.alloc(1), json(base), u32(2),
@@ -137,6 +137,20 @@ test('size segments follow descriptor keys and reject unresolved or surrogate-sp
   assert.ok(Math.abs(parsed.sizeRuns[1].fontSizePt - 24) < 0.01);
   assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).sizeRuns, null);
   assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).sizeRuns, null);
+  assert.deepEqual(parsed.styleRuns.map(r => [r.text, r.bold, r.italic]), [['A', false, false], ['B', true, false], ['C', false, false]]);
+  assert.equal(decodeTxsm(story([0, 4 << 16], Buffer.from('AB')), 1700).styleRuns, null);
+  assert.equal(decodeTxsm(story([1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).styleRuns, null);
+  const sameSize = synthetic(1700, '42333');
+  const samePrefix = sameSize.subarray(0, sameSize.length - oldTail.length);
+  const faceOnly = Buffer.concat([samePrefix, u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  const decoded = decodeTxsm(faceOnly, 1700);
+  assert.equal(decoded.sizeRuns, null);
+  assert.deepEqual(decoded.styleRuns.map(r => [r.text, r.bold]), [['A', false], ['B', true]]);
+  const bad = synthetic(1700, '84667', 'invalid');
+  const badPrefix = bad.subarray(0, bad.length - oldTail.length);
+  const badFace = Buffer.concat([badPrefix, u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  assert.equal(decodeTxsm(badFace, 1700).styleRuns, null);
+  assert.ok(decodeTxsm(badFace, 1700).sizeRuns, 'invalid italic does not discard otherwise usable sizes');
 });
 
 test('descriptor candidate exposes a mixed-width heuristic mismatch without modifying production', () => {
@@ -311,16 +325,20 @@ test('real req06 backup uses descriptor text in the model and SVG', () => {
   assert.notEqual(story.decodedText, story.descriptorText.text);
   const object = [...doc.objects()].find(o => o.text?.content === story.descriptorText.text);
   assert.ok(object);
-  assert.match(svgBefore, /<tspan font-size="4\.2333">Arial 12<\/tspan>/);
-  assert.match(svgBefore, /<tspan font-size="8\.4667">Arial 24 Bold<\/tspan>/);
-  assert.match(svgBefore, /<tspan font-size="16\.9333">Arial 48 Italic<\/tspan>/);
-  assert.match(svgBefore, /<tspan font-size="6\.35">Привет, мир!<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="4\.2333" font-weight="normal" font-style="normal">Arial 12<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="8\.4667" font-weight="bold" font-style="normal">Arial 24 Bold<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="16\.9333" font-weight="normal" font-style="italic">Arial 48 Italic<\/tspan>/);
+  assert.match(svgBefore, /<tspan font-size="6\.35" font-weight="normal" font-style="normal">Привет, мир!<\/tspan>/);
   assert.ok(!svgBefore.includes(story.decodedText));
   assert.equal(doc.toSVG({ pageIndex: 1 }), svgBefore);
   assert.equal(doc.diagnostics().textDecoding.textObjects, 2);
   object.text.content = 'edited';
-  assert.doesNotMatch(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333">Arial 12/);
+  assert.doesNotMatch(doc.toSVG({ pageIndex: 1 }), /font-weight="bold" font-style="normal">Arial 24 Bold/);
   object.text.content = story.descriptorText.text;
+  object.text.italic = false;
+  const changedFace = doc.toSVG({ pageIndex: 1 });
+  assert.doesNotMatch(changedFace, /font-weight="bold" font-style="normal">Arial 24 Bold/, 'edited object face suppresses stale face spans');
+  assert.match(changedFace, /font-size="8\.4667">Arial 24 Bold/, 'independent size spans remain usable');
   object.text.fontSizePt = 15;
   assert.doesNotMatch(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333">Arial 12/, 'edited object size suppresses stale parsed spans');
 });

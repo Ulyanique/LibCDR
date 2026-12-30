@@ -393,8 +393,15 @@ function renderText(object, options, out) {
         : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
     )
     .join('');
+  const styleRuns = object._textStyleRuns;
   const sizeRuns = object._textSizeRuns;
-  if (sizeRuns && sizeRuns.text === text && sizeRuns.baseSize === text.fontSizePt &&
+  if (styleRuns && styleRuns.text === text && styleRuns.baseSize === text.fontSizePt &&
+      styleRuns.baseBold === text.bold && styleRuns.baseItalic === text.italic &&
+      styleRuns.runs.every(run => typeof run.text === 'string' && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0 &&
+        typeof run.bold === 'boolean' && typeof run.italic === 'boolean') &&
+      styleRuns.runs.map(run => run.text).join('') === text.content) {
+    body = renderTextSizeRuns(text.content, styleRuns.runs);
+  } else if (sizeRuns && sizeRuns.text === text && sizeRuns.baseSize === text.fontSizePt &&
       sizeRuns.runs.every(run => typeof run.text === 'string' && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0) &&
       sizeRuns.runs.map(run => run.text).join('') === text.content) {
     body = renderTextSizeRuns(text.content, sizeRuns.runs);
@@ -415,9 +422,9 @@ function renderText(object, options, out) {
   out.push('        </g>');
 }
 
-/** Render only size changes; typography and line layout remain approximate.
+/** Render supported per-run size and face; other typography and layout remain approximate.
  * @param {string} text
- * @param {{text: string, fontSizePt: number}[]} runs
+ * @param {{text: string, fontSizePt: number, bold?: boolean, italic?: boolean}[]} runs
  * @returns {string}
  */
 function renderTextSizeRuns(text, runs) {
@@ -431,7 +438,11 @@ function renderTextSizeRuns(text, runs) {
     while (runIndex < runs.length && runStart < end) {
       const run = runs[runIndex], runEnd = runStart + run.text.length;
       const part = text.slice(Math.max(lineStart, runStart), Math.min(end, runEnd));
-      if (part) spans.push(`<tspan font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}">${escapeXml(part)}</tspan>`);
+      if (part) {
+        const weight = typeof run.bold === 'boolean' ? ` font-weight="${run.bold ? 'bold' : 'normal'}"` : '';
+        const style = typeof run.italic === 'boolean' ? ` font-style="${run.italic ? 'italic' : 'normal'}"` : '';
+        spans.push(`<tspan font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}"${weight}${style}>${escapeXml(part)}</tspan>`);
+      }
       if (runEnd > end) break;
       runStart = runEnd; runIndex++;
     }
