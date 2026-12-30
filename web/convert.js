@@ -178,7 +178,7 @@ export function pageObjects(doc, pageIndex) {
  *
  * @param {CdrDocument} doc
  * @param {number} pageIndex
- * @param {{background?: string|null, frame?: 'page'|'content', includeUnplacedVectors?: boolean}} [options]
+ * @param {{background?: string|null, frame?: 'page'|'content', includeUnplacedVectors?: boolean, experimentalContainerClips?: boolean}} [options]
  *   `background: null` keeps the page transparent; the default paints it
  *   white like Corel's canvas. `frame: 'content'` widens the viewBox to
  *   include drawing content that lives off the sheet.
@@ -191,6 +191,7 @@ export function pageSvg(doc, pageIndex, options = {}) {
     title: doc.metadata.title || undefined,
     frame: options.frame,
     includeUnplacedVectors: options.includeUnplacedVectors,
+    experimentalContainerClips: options.experimentalContainerClips,
     fontData: embeddedFontData(doc),
   });
 }

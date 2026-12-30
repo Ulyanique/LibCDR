@@ -1094,3 +1094,15 @@ test('web: filtered frame and page detection ignore omitted off-page subtrees', 
   assert.equal(doc.contentBox(1, { includeUnplacedVectors: false }), null);
   assert.match(pageSvg(doc, 1, { frame: 'content', includeUnplacedVectors: false }), /viewBox="0 0 210 297"/);
 });
+
+
+test('web: pageSvg forwards the experimental container option without enabling it by default', () => {
+  const doc = open('re02_rect.cdr');
+  const original = doc.toSVG.bind(doc);
+  /** @type {any[]} */ const calls = [];
+  doc.toSVG = options => { calls.push(options); return original(options); };
+  pageSvg(doc, 1);
+  pageSvg(doc, 1, { experimentalContainerClips: true });
+  assert.equal(calls[0].experimentalContainerClips, undefined);
+  assert.equal(calls[1].experimentalContainerClips, true);
+});

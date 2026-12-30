@@ -910,7 +910,15 @@ test('ui: provisional vector visibility toggle refreshes preview and object list
   try {
     drop(window, new File([page('re10_two_shapes.cdr')], 'vectors.cdr', { type: 'application/zip' }));
     await until(() => /Неприкреплённые векторы/.test(byId(document, 'facts').textContent ?? ''), 'vector provenance');
-    assert.match(byId(document, 'facts').textContent ?? '', /Контейнеры: обрезка не отображается.*связано 1/);
+    assert.match(byId(document, 'facts').textContent ?? '', /Контейнеры: обрезка по умолчанию отключена.*связано 1/);
+    const clipToggle = [...byId(document, 'actions').querySelectorAll('button')].find(b => /Включить экспериментальную обрезку/.test(b.textContent ?? ''));
+    assert.ok(clipToggle);
+    assert.equal(clipToggle.getAttribute('aria-pressed'), 'false');
+    clipToggle.click();
+    assert.equal(clipToggle.getAttribute('aria-pressed'), 'true');
+    assert.match(clipToggle.textContent, /Выключить/);
+    clipToggle.click();
+    assert.equal(clipToggle.getAttribute('aria-pressed'), 'false');
     const findToggle = () => [...byId(document, 'actions').querySelectorAll('button')].find(b => /неприкреплённые векторы/.test(b.textContent ?? ''));
     const toggle = findToggle();
     assert.ok(toggle);

@@ -9,9 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt-in, experimental clipping for a restricted subset of X7 container fills,
+  with a viewer toggle and reproducible preview comparison; default SVG remains
+  unchanged and the approximation can reduce visual fidelity.
 - Experimental X7 container-fill argument and unique `clpt` reference inventory,
   including nested references, unresolved-link diagnostics and UI warning.
-  This does not render PowerClip or change unplaced-vector SVG behaviour.
+  The reference inventory itself does not change default SVG behaviour.
 - Mark provisionally placed clpt/vect subtrees and allow toggling their SVG
   visibility without removing them from the document model or changing defaults.
 - Preserve bounded modern paragraph-frame story fields and JSON style as

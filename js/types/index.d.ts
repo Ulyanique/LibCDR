@@ -1178,7 +1178,7 @@ export declare class CdrObject {
   unplacedVectorContainer: 'clpt' | 'vect' | null;
   /** Source root's immediate spnd, when available; not a page placement. */
   unplacedVectorId: number | null;
-  /** Snapshot of a unique clpt link; it does not imply SVG clipping is implemented. */
+  /** Snapshot of a unique clpt link; it does not guarantee SVG clipping support. */
   containerFillLink: { status: 'resolved'; resourceId: number; sourceObjectId: number } |
     { status: 'unresolved'; resourceId: number; reason: string } | null;
   /** Non-uniform inline transparency, retained but not yet rendered. */
@@ -1289,7 +1289,7 @@ export interface DocumentDiagnostics {
   salvaged: number;
   /** Provisional objects recovered from clpt/vect outside pages, including descendants. */
   unplacedVectorObjects: number;
-  /** Includes nested and master owners; linkage does not render clipping. */
+  /** Includes nested and master owners; clipping is not rendered by default. */
   containerFills: { resolved: number; unresolved: number; nested: number; rendered: false };
   /** Snapshot of parser warnings, including provisional placement of recovered content. */
   warnings: string[];
@@ -1369,6 +1369,8 @@ export interface SvgOptions {
   maxBitmapPx?: number;
   /** Render provisionally placed clpt/vect subtrees (default true). False may omit real content. */
   includeUnplacedVectors?: boolean;
+  /** Experimental approximation for some X7 container clips. Off by default; may render incorrectly. */
+  experimentalContainerClips?: boolean;
   /** Order objects by `usdn` (default true; `false` draws in stored order). */
   sortByUsdn?: boolean;
   /** CMYK → sRGB through an ICC profile; defaults to the document's embedded one. */

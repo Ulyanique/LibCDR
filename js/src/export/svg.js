@@ -40,6 +40,7 @@ import { escapeXml } from '../xml.js';
  *   CMYK → sRGB through the document's embedded ICC profile; wins over
  *   `inkTargets` when present
  * @property {boolean} [includeUnplacedVectors] render provisional `clpt`/`vect` subtrees (default true)
+ * @property {boolean} [experimentalContainerClips] attempt a restricted, unverified X7 container clip (default false)
  * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
  *   documents pass `false` because their `usdn` contradicts the stored order)
  * @property {Map<string, Uint8Array>} [fontData] decoded sfnt bytes by family
@@ -94,6 +95,11 @@ export function documentToSvg(doc, options = {}) {
     ? doc.pages.filter((p) => p.index === opts.pageIndex)
     : doc.pages;
 
+  // Built per export, never stored on the document; unsupported references stay
+  // untouched in the provisional layer. This deliberately only handles direct
+  // rectangular page owners with a single, non-nested clpt source.
+  const clips = opts.experimentalContainerClips ? planContainerClips(doc, pages) : null;
+
   if (pages.length === 0 && opts.pageIndex) {
     throw new Error(`page ${opts.pageIndex} not found (document has ${doc.pages.length} pages)`);
   }
@@ -113,7 +119,7 @@ export function documentToSvg(doc, options = {}) {
     body.push('    <g id="master-page" data-spread="master">');
     for (const layer of doc.masterPage.layers) {
       for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
-        renderObject(object, opts, body, defs, rasters);
+        renderObject(object, opts, body, defs, rasters, clips);
       }
     }
     body.push('    </g>');
@@ -124,7 +130,7 @@ export function documentToSvg(doc, options = {}) {
     for (const layer of page.layers) {
       body.push(`      <g class="layer" data-layer="${escapeXml(layer.name ?? '')}">`);
       for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
-        renderObject(object, opts, body, defs, rasters);
+        renderObject(object, opts, body, defs, rasters, clips);
       }
       body.push('      </g>');
     }
@@ -174,6 +180,17 @@ export function documentToSvg(doc, options = {}) {
       }
     };
     for (const page of pages) for (const layer of page.layers) collect(layer.objects);
+    if (clips) {
+      // Sources may belong to another page or a hidden provisional layer.
+      const collectClip = objects => {
+        for (const object of objects) {
+          if (object.text?.fontFamily) used.add(object.text.fontFamily);
+          for (const run of activeFamilyRuns(object) ?? []) used.add(run.fontFamily);
+          collectClip(object.children ?? []);
+        }
+      };
+      for (const source of clips.sources) collectClip([source]);
+    }
     if (opts.includeMasterPage && doc.masterPage) for (const layer of doc.masterPage.layers) collect(layer.objects);
     const rules = [];
     for (const family of used) {
@@ -203,17 +220,83 @@ export function documentToSvg(doc, options = {}) {
 }
 
 /**
+ * Provisional, deliberately narrow placement plan. Owners must be direct page
+ * objects; sources must be unique root groups with identity transforms and no
+ * nested references. The observed flags are a filter, not decoded semantics.
+ * @param {import('../model/document.js').CdrDocument} doc
+ * @param {import('../model/document.js').CdrPage[]} pages
+ */
+function planContainerClips(doc, pages) {
+  const roots = doc.pages.flatMap(page => page.layers.flatMap(layer => layer.objects));
+  const byId = new Map(roots.filter(root => root.unplacedVectorContainer === 'clpt' && root.unplacedVectorId !== null)
+    .map(root => [root.id, root]));
+  /** @type {Map<number, number>} */
+  const uses = new Map();
+  const allRoots = [...roots, ...(doc.masterPage?.layers.flatMap(layer => layer.objects) ?? [])];
+  for (const root of allRoots) for (const object of root.walk()) {
+    const link = object.containerFillLink;
+    if (link?.status === 'resolved') uses.set(link.sourceObjectId, (uses.get(link.sourceObjectId) ?? 0) + 1);
+  }
+  /** @type {Map<import('../model/document.js').CdrObject, import('../model/document.js').CdrObject>} */
+  const owners = new Map();
+  /** @type {Set<import('../model/document.js').CdrObject>} */
+  const sources = new Set();
+  for (const page of pages) for (const layer of page.layers) for (const owner of layer.objects) {
+    const link = owner.containerFillLink, geometry = owner.geometry, matrix = owner.transform?.matrix;
+    if (owner.unplacedVectorContainer || owner.kind !== 'shape' || owner.children.length || link?.status !== 'resolved' || uses.get(link.sourceObjectId) !== 1 ||
+        geometry?.type !== 'rectangle' || geometry.cornerRadius || !matrix ||
+        ![matrix.xx, matrix.xy, matrix.yx, matrix.yy, matrix.tx, matrix.ty].every(Number.isFinite) ||
+        matrix.xx <= 0 || matrix.yy <= 0 || matrix.xy !== 0 || matrix.yx !== 0 ||
+        owner.loda?.containerFill?.status !== 'decoded' || owner.loda.containerFill.resourceId !== link.resourceId ||
+        owner.loda.containerFill.flags.join(',') !== '1,0,1') continue;
+    const w = geometry.localWidth ?? geometry.width, h = geometry.localHeight ?? geometry.height;
+    const x = geometry.localX ?? 0, y = geometry.localY ?? -h;
+    if (![w, h, x, y].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+    const source = byId.get(link.sourceObjectId);
+    if (!source || source.unplacedVectorId !== link.resourceId || source.kind !== 'group' || !source.children.length ||
+        [...source.walk()].some(child => child.loda?.containerFill)) continue;
+    const sm = source.transform?.matrix;
+    if (sm && (sm.xx !== 1 || sm.yy !== 1 || sm.xy !== 0 || sm.yx !== 0 || sm.tx !== 0 || sm.ty !== 0)) continue;
+    owners.set(owner, source);
+    sources.add(source);
+  }
+  return { owners, sources };
+}
+
+/**
  * @param {import('../model/document.js').CdrObject} object
  * @param {SvgOptions} options
  * @param {string[]} out
  * @param {string[]} defs
  * @param {Map<unknown, string>} rasters
+ * @param {{owners: Map<import('../model/document.js').CdrObject, import('../model/document.js').CdrObject>, sources: Set<import('../model/document.js').CdrObject>}|null} clips
+ * @param {boolean} [insideClip]
  */
-function renderObject(object, options, out, defs, rasters) {
+function renderObject(object, options, out, defs, rasters, clips, insideClip = false) {
   // A guideline is drawing furniture Corel never prints: `tests2.cdr` keeps
   // forty blue hairlines in a `Guides` layer, and the stored thumbnail has none
   // of them. Drawing them would be a difference from Corel, not a fidelity.
-  if (object.kind === 'guide' || (options.includeUnplacedVectors === false && object.unplacedVectorContainer)) return;
+  if (object.kind === 'guide' || (!insideClip && clips?.sources.has(object)) ||
+      (!insideClip && options.includeUnplacedVectors === false && object.unplacedVectorContainer)) return;
+  const source = !insideClip ? clips?.owners.get(object) : null;
+  if (source && object.geometry?.type === 'rectangle') {
+    const g = object.geometry;
+    const w = g.localWidth ?? g.width, h = g.localHeight ?? g.height;
+    const x = g.localX ?? 0, y = g.localY ?? -h;
+    const id = `container-clip-${object.id}`;
+    defs.push(`    <clipPath id="${id}" clipPathUnits="userSpaceOnUse"><rect x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}"${transformAttr(object)}/></clipPath>`);
+    // Approximation: the owner paints first, then its contents. Paint the
+    // outline once more over the contents unless it is explicitly behind fill.
+    renderObject(object, options, out, defs, rasters, clips, true);
+    out.push(`        <g data-container-preview="${object.id}" clip-path="url(#${id})">`);
+    renderObject(source, options, out, defs, rasters, clips, true);
+    out.push('        </g>');
+    if (!object.stroke?.behindFill) {
+      const stroke = strokePaint(object, !object.fill && !object.fillGradient, options);
+      out.push(`        <rect x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" fill="none" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${transformAttr(object)}/>`);
+    }
+    return;
+  }
   if (object.kind === 'group') {
     // A group's `trfd` repeats where its children already are: each child's own
     // matrix maps its local geometry straight onto the page, and the group box
@@ -223,7 +306,7 @@ function renderObject(object, options, out, defs, rasters) {
     // relative to it, which no corpus file needs.
     out.push(`        <g data-id="${object.id}"${groupTransformAttr(object)}>`);
     for (const child of paintOrder(object.children, options.sortByUsdn)) {
-      renderObject(child, options, out, defs, rasters);
+      renderObject(child, options, out, defs, rasters, clips, insideClip);
     }
     out.push('        </g>');
     return;

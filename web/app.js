@@ -122,6 +122,7 @@ const state = {
   sourceSvgUrl: null,
   page: 1,
   includeUnplacedVectors: true,
+  experimentalContainerClips: false,
   fileName: 'drawing.cdr',
   /** @type {string|null} */
   svgText: null,
@@ -324,6 +325,7 @@ function clearResult() {
   state.svgText = null;
   state.page = 1;
   state.includeUnplacedVectors = true;
+  state.experimentalContainerClips = false;
   ui.result.hidden = true;
   viewer.objects = new Map();
   viewer.selection = null;
@@ -492,7 +494,7 @@ async function loadCdr(file) {
   }
   const containerFills = info.diagnostics?.containerFills;
   if (containerFills && (containerFills.resolved || containerFills.unresolved)) {
-    ui.facts.append(fact('Контейнеры: обрезка не отображается',
+    ui.facts.append(fact('Контейнеры: обрезка по умолчанию отключена',
       `связано ${containerFills.resolved} · не распознано ${containerFills.unresolved} · вложено ${containerFills.nested}`, 'warn'));
   }
   const paragraphFrames = info.diagnostics?.textLayout.paragraphFrames ?? 0;
@@ -588,6 +590,20 @@ async function loadCdr(file) {
       selectPage(state.page);
     });
     ui.actions.append(toggle);
+  }
+
+  if (info.diagnostics?.containerFills.resolved) {
+    const toggleClips = action('Включить экспериментальную обрезку контейнеров');
+    toggleClips.setAttribute('aria-pressed', 'false');
+    toggleClips.title = 'Приблизительная обрезка только части X7-контейнеров; результат может быть хуже оригинала';
+    toggleClips.addEventListener('click', () => {
+      state.experimentalContainerClips = !state.experimentalContainerClips;
+      toggleClips.textContent = state.experimentalContainerClips ? 'Выключить экспериментальную обрезку контейнеров' : 'Включить экспериментальную обрезку контейнеров';
+      toggleClips.setAttribute('aria-pressed', String(state.experimentalContainerClips));
+      state.pages = makeCdrPageEntries(doc);
+      selectPage(state.page);
+    });
+    ui.actions.append(toggleClips);
   }
 
   if (state.pages.length > 1) {
@@ -710,7 +726,7 @@ async function loadCdr(file) {
     notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Часть текстов читается по дескрипторам, остальные — эвристически; ошибки декодирования по-прежнему возможны. Счётчик не означает, что все объекты содержат ошибки.`);
   }
   if (info.diagnostics?.unplacedVectorObjects) {
-    notes.push('Объекты из clpt/vect размещены предварительно на первой странице. Их можно скрыть кнопкой; это также может скрыть часть рисунка, пока связи с владельцами не разобраны.');
+    notes.push('Объекты из clpt/vect размещены предварительно на первой странице. Их можно скрыть кнопкой; это также может скрыть часть рисунка. Экспериментальная обрезка поддерживает лишь некоторые контейнеры, может ухудшить изображение и не меняет список объектов.');
   }
   if (paragraphFrames) {
     notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. Размеры прочитаны: ${info.diagnostics.textLayout.paragraphFrameSizeDecoded}; не определены: ${info.diagnostics.textLayout.paragraphFrameSizeUnresolved}. JSON стиля рамки прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonParsed}; не прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonUnresolved}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
@@ -1354,7 +1370,7 @@ function handleStageClick(event) {
  * @returns {string}
  */
 function svgForPage(entry) {
-  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame, includeUnplacedVectors: state.includeUnplacedVectors });
+  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame, includeUnplacedVectors: state.includeUnplacedVectors, experimentalContainerClips: state.experimentalContainerClips });
   return entry.svg;
 }
 
