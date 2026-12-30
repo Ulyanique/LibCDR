@@ -425,6 +425,10 @@ function renderText(object, options, out) {
   if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns, options);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
+  const alignment = object._textArtisticAlignment;
+  const anchorAttr = alignment && object.loda?.typeCode === 4 && alignment.text === text && alignment.content === text.content
+    ? alignment.alignment === 'center' ? ' text-anchor="middle"' : alignment.alignment === 'right' ? ' text-anchor="end"' : ''
+    : '';
   // A text object may have a real outline just like a path. Do not use the
   // viewer's fallback stroke: unoutlined text should stay unoutlined.
   const stroke = strokePaint(object, false, options);
@@ -434,7 +438,7 @@ function renderText(object, options, out) {
     ? ` fill-opacity="${fmt(object.opacity, 3)}"` : '';
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
   out.push(
-    `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
+    `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr}${anchorAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
 }

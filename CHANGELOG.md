@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Align a restricted subset of centered and right-aligned artistic text around
+  its transformed origin; paragraph frame layout remains unsupported.
 - Render simple per-run text underline values independently; other decoration
   types and exact line metrics remain unsupported.
 - Render a limited subset of solid per-run text outlines, with independent

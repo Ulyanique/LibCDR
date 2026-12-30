@@ -353,6 +353,25 @@ test('svg: underline spans merge with colour and lines without leaking to adjace
   assert.doesNotMatch(doc.toSVG(), /text-decoration="underline"/);
 });
 
+test('svg: artistic anchor applies to each line and invalidates on text edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'one\rtwo';
+  object._textArtisticAlignment = { text, content: text.content, alignment: 'right' };
+  const svg = doc.toSVG();
+  assert.match(svg, /text-anchor="end"[^>]*>one<tspan x="0" dy="1\.2em">two<\/tspan>/);
+  object._textArtisticAlignment.alignment = 'center';
+  assert.match(doc.toSVG(), /text-anchor="middle"[^>]*>one/);
+  object._textArtisticAlignment.alignment = /** @type {any} */ ('right" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|text-anchor="(?:middle|end)"/);
+  object._textArtisticAlignment.alignment = 'center';
+  text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-anchor="middle"[^>]*>edited/);
+  object.text = { ...text, content: 'one\rtwo' };
+  assert.doesNotMatch(doc.toSVG(), /text-anchor="middle"[^>]*>one/);
+});
+
 test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
   assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
 });

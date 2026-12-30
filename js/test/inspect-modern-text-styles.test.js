@@ -18,10 +18,10 @@ function synthetic(version = 1700, overrideSize = '84667', overrideItalic = '0',
     const b = Buffer.from(JSON.stringify(object), enc);
     return Buffer.concat([u32(version < 1700 ? b.length / 2 : b.length), b]);
   };
-  const base = { paragraph: { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0',
+  const base = { paragraph: fills?.paragraph ?? { justify: '2', leftMargin: '0' }, character: { latin: { font: 'Arial', size: '42333', weight: '64', italic: '0',
     ...(fills && 'baseUnderline' in fills ? { underline: fills.baseUnderline } : {}) },
     ...(fills && 'base' in fills ? { fill: fills.base } : {}), ...(fills && 'baseOutline' in fills ? { outline: fills.baseOutline } : {}) } };
-  const override = { character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic,
+  const override = { ...(fills && 'overrideParagraph' in fills ? { paragraph: fills.overrideParagraph } : {}), character: { latin: { font: overrideFont, weight: '1024', size: overrideSize, italic: overrideItalic,
     ...(fills && 'overrideUnderline' in fills ? { underline: fills.overrideUnderline } : {}) },
     ...(fills && 'override' in fills ? { fill: fills.override } : {}), ...(fills && 'overrideOutline' in fills ? { outline: fills.overrideOutline } : {}) } };
   return Buffer.concat([
@@ -228,6 +228,47 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
   }
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [0, 4 << 16], Buffer.from('AB')), 1700).colorRuns, null);
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
+});
+
+test('simple artistic alignment is bounded to known center/right layout cases', () => {
+  const artistic = options => {
+    const source = Buffer.from(synthetic(1700, '84667', '0', 'Other', options).subarray(0, -2));
+    source.writeUInt32LE(0xffffffff, 0);
+    return Buffer.concat([source.subarray(0, 109), source.subarray(129, 137), Buffer.alloc(1), source.subarray(137)]);
+  };
+  const center = artistic({ paragraph: { justify: '2', leftMargin: '0', RTL: '0' } });
+  assert.equal(decodeTxsm(center, 1700).artisticAlignment, 'center');
+  assert.equal(decodeTxsm(center, 2700).artisticAlignment, null);
+  const unknownFlags = Buffer.from(center);
+  const marker = Buffer.concat([u32(2), u16(1), u16(0), u16(0)]);
+  const at = unknownFlags.indexOf(marker);
+  assert.ok(at > 0);
+  unknownFlags.writeUInt16LE(2, at + 8);
+  assert.equal(decodeTxsm(unknownFlags, 1700).artisticAlignment, null);
+  assert.equal(decodeTxsm(artistic({ paragraph: { justify: 3 } }), 1700).artisticAlignment, 'right');
+  for (const paragraph of [{ justify: '1' }, { justify: '4' }, { justify: '2', RTL: '1' },
+    { justify: '2', firstLineIndent: '1' }, { justify: '3', restOfLinesIndent: '127000' }, { justify: '2', leftMargin: 'invalid' }]) {
+    assert.equal(decodeTxsm(artistic({ paragraph }), 1700).artisticAlignment, null);
+  }
+  assert.equal(decodeTxsm(artistic({ paragraph: { justify: '2' }, overrideParagraph: { justify: '3' } }), 1700).artisticAlignment, null);
+  assert.equal(decodeTxsm(synthetic(1700).subarray(0, -2), 1700).artisticAlignment, null, 'paragraph frame is not artistic text');
+  const tail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  const source = artistic({ paragraph: { justify: '2' } });
+  const replaceTail = (descs, raw) => Buffer.concat([source.subarray(0, source.length - tail.length), u32(descs.length),
+    ...descs.map(d => Buffer.concat([u32(d), u32(0)])), u32(raw.length), raw, Buffer.alloc(1)]);
+  assert.equal(decodeTxsm(replaceTail([0, 2 << 16], Buffer.from('A\t')), 1700).artisticAlignment, null);
+  assert.equal(decodeTxsm(replaceTail([1, (2 << 16) | 1], Buffer.from('אב', 'utf16le')), 1700).artisticAlignment, null);
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const sourceObject = [...doc.objects()].find(o => o.loda?.typeCode === 4);
+  const loda = sourceObject.loda.raw;
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('loda', loda), leafNode('txsm', center)], 'obj')], 'CDRT'));
+  const object = /** @type {any} */ (doc)._lowerObject(walkRiff(riff).children[0],
+    { payloadFor: chunk => chunk.name === 'loda' ? loda : center, refFor: () => null }, new Set());
+  doc.pages[0].layers[0].objects.push(object);
+  assert.equal(object._textArtisticAlignment.alignment, 'center');
+  assert.match(doc.toSVG(), /text-anchor="middle"[^>]*>.*A/);
+  object.text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-anchor="middle"[^>]*>edited/);
 });
 
 test('simple underline follows descriptors independently and rejects unsupported values', () => {

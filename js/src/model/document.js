@@ -208,6 +208,8 @@ export class CdrObject {
     this._textStrokeRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, runs: {text: string, underline: boolean}[]}|null} */
     this._textUnderlineRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, content: string, alignment: 'center'|'right'}|null} */
+    this._textArtisticAlignment = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2631,6 +2633,8 @@ export class CdrDocument {
     let textStrokeRuns = null;
     /** @type {{text: string, underline: boolean}[]|null} */
     let textUnderlineRuns = null;
+    /** @type {'center'|'right'|null} */
+    let textArtisticAlignment = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2659,6 +2663,7 @@ export class CdrDocument {
             textColorRuns = chunk.truncated ? null : decoded.colorRuns;
             textStrokeRuns = chunk.truncated ? null : decoded.strokeRuns;
             textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
+            textArtisticAlignment = chunk.truncated ? null : decoded.artisticAlignment;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2732,6 +2737,9 @@ export class CdrDocument {
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
         baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
       if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
+      if (textArtisticAlignment && object.loda?.typeCode === 4) {
+        object._textArtisticAlignment = { text: object.text, content: object.text.content, alignment: textArtisticAlignment };
+      }
       if (textUnderlineRuns) object._textUnderlineRuns = { text: object.text, runs: textUnderlineRuns };
       if (textStrokeRuns && !(textStrokeRuns.length === 1 && textStrokeRuns[0].stroke.widthMm === 0 && !object.stroke)) {
         object._textStrokeRuns = { text: object.text, strokeSnapshot: JSON.stringify(object.stroke), runs: textStrokeRuns };

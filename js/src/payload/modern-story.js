@@ -71,7 +71,7 @@ export function solidTextStroke(value) {
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -118,6 +118,16 @@ export function readModernStory(bytes, version) {
       return Number.isSafeInteger(n) && n <= 65535 ? n >= 1024 : null;
     };
     const baseStyle = readStyle();
+    // Artistic text only: the transformed origin is an alignment point in the
+    // observed simple LTR subset. Frames, indentation and complex paragraph
+    // overrides remain unaligned until their layout is independently resolved.
+    const paragraph = baseStyle?.paragraph;
+    const zeroOrMissing = value => value == null || value === '0' || value === 0;
+    /** @type {'center'|'right'|null} */
+    let artisticAlignment = frame === 0xffffffff && paragraph && typeof paragraph === 'object' && !Array.isArray(paragraph) &&
+      ['RTL', 'firstLineIndent', 'restOfLinesIndent', 'leftMargin', 'rightMargin', 'hangingIndent'].every(key => zeroOrMissing(paragraph[key]))
+      ? (paragraph.justify === '2' || paragraph.justify === 2 ? 'center' : paragraph.justify === '3' || paragraph.justify === 3 ? 'right' : null)
+      : null;
     const baseSize = sizeOf(baseStyle);
     const baseBold = boolOf(baseStyle?.character?.latin?.weight, 'weight');
     const baseItalic = boolOf(baseStyle?.character?.latin?.italic, 'italic');
@@ -166,6 +176,7 @@ export function readModernStory(bytes, version) {
       }
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
       const override = flags1 || (flags2 & 4) ? readStyle() : null;
+      if (override && Object.hasOwn(override, 'paragraph')) artisticAlignment = null;
       const latin = override?.character?.latin;
       const overrideSize = latin?.size;
       runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
@@ -198,6 +209,9 @@ export function readModernStory(bytes, version) {
     if (p !== textStart + length) return null;
     const text = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true }).decode(utf16);
     if (!text || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(text)) return null;
+    // Avoid inferring text direction for scripts or bidi controls we do not
+    // lay out. Tabs likewise require tab-stop layout, not an SVG anchor.
+    if (/[^\x20-\x7e\u00a0-\u024f\u2010-\u2027\u2030-\u205e\r\n]/u.test(text)) artisticAlignment = null;
     // Descriptor keys index run records; preserve non-monotonic and repeated
     // runs. Reject unknown sizes and boundaries that split a surrogate pair.
     /** @type {{text: string, fontSizePt: number}[]|null} */
@@ -325,7 +339,7 @@ export function readModernStory(bytes, version) {
       underlineRuns.push({ text: text.slice(underlineStart), underline: previousUnderline });
       if (underlineRuns.length === 1 && !previousUnderline) underlineRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns };
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, artisticAlignment };
   } catch {
     return null;
   }

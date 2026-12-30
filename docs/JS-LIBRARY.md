@@ -359,8 +359,14 @@ to the object-wide stroke. Other properties remain object-wide. Runs are not
 applied after changing the object's text; changing its size, bold, italic,
 family, fill or stroke suppresses the affected stale run data independently. Paragraph reflow,
 exact line spacing and other layout remain
-unsupported. These counts do not detect all text-layout limitations. For supported single-frame, single-paragraph modern
-stories the model reads ASCII and UTF-16LE units from character descriptors.
+unsupported. For a restricted subset of modern artistic text (not paragraph
+frames), center/right alignment is rendered around the object's transformed
+origin with SVG `text-anchor`. This excludes tabs, RTL/unsupported scripts,
+nonzero indents and paragraph overrides; wrapping, line spacing and other
+alignment cases remain unresolved. Editing the text suppresses the saved
+alignment candidate. These counts do not detect all text-layout limitations.
+For supported single-frame, single-paragraph modern stories the model reads
+ASCII and UTF-16LE units from character descriptors.
 Other cases still fall back to heuristic extraction and can corrupt mixed-width
 text. `decodeTxsm(bytes, coreVersion)` enables this structured subset when a
 known CoreVersion is supplied; without it the old fallback is used.

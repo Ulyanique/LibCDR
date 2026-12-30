@@ -792,6 +792,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
     caps: number; join: number; miterLimit: number; behindFill: boolean } }[] | null;
   /** Simple underline segments, when all descriptor values resolve. */
   underlineRuns: { text: string; underline: boolean }[] | null;
+  /** Restricted candidate alignment for simple artistic text, not a paragraph frame layout. */
+  artisticAlignment: 'center' | 'right' | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {
