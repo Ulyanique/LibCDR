@@ -53,7 +53,7 @@ import { readModernStory } from './modern-story.js';
  *
  * @param {Uint8Array} bytes
  * @param {number|null} [coreVersion] CoreVersion for structured modern decoding
- * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: import('./modern-story.js').TextRunColor}[]|null, strokeRuns: {text: string, stroke: import('./modern-story.js').TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null}}
+ * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: import('./modern-story.js').TextRunColor}[]|null, strokeRuns: {text: string, stroke: import('./modern-story.js').TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}}
  */
 export function decodeTxsm(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
@@ -64,7 +64,8 @@ export function decodeTxsm(bytes, coreVersion = null) {
   return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes),
     sizeRuns: modern?.sizeRuns ?? null, styleRuns: modern?.styleRuns ?? null,
     familyRuns: modern?.familyRuns ?? null, colorRuns: modern?.colorRuns ?? null, strokeRuns: modern?.strokeRuns ?? null,
-    underlineRuns: modern?.underlineRuns ?? null, artisticAlignment: modern?.artisticAlignment ?? null };
+    underlineRuns: modern?.underlineRuns ?? null, artisticAlignment: modern?.artisticAlignment ?? null,
+    artisticLineSpacingMm: modern?.artisticLineSpacingMm ?? null };
 }
 
 /**

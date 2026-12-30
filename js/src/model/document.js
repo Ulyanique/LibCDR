@@ -210,6 +210,8 @@ export class CdrObject {
     this._textUnderlineRuns = null;
     /** @type {{text: NonNullable<CdrObject['text']>, content: string, alignment: 'center'|'right'}|null} */
     this._textArtisticAlignment = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, content: string, spacingMm: number}|null} */
+    this._textArtisticLineSpacing = null;
     /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
      * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
     this.textSourceIssues = init.textSourceIssues ?? [];
@@ -2635,6 +2637,8 @@ export class CdrDocument {
     let textUnderlineRuns = null;
     /** @type {'center'|'right'|null} */
     let textArtisticAlignment = null;
+    /** @type {number|null} */
+    let textArtisticLineSpacingMm = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
@@ -2664,6 +2668,7 @@ export class CdrDocument {
             textStrokeRuns = chunk.truncated ? null : decoded.strokeRuns;
             textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
             textArtisticAlignment = chunk.truncated ? null : decoded.artisticAlignment;
+            textArtisticLineSpacingMm = chunk.truncated ? null : decoded.artisticLineSpacingMm;
             object.kind = 'text';
             object.name = decoded.text;
             if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
@@ -2739,6 +2744,9 @@ export class CdrDocument {
       if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
       if (textArtisticAlignment && object.loda?.typeCode === 4) {
         object._textArtisticAlignment = { text: object.text, content: object.text.content, alignment: textArtisticAlignment };
+      }
+      if (textArtisticLineSpacingMm !== null && object.loda?.typeCode === 4) {
+        object._textArtisticLineSpacing = { text: object.text, content: object.text.content, spacingMm: textArtisticLineSpacingMm };
       }
       if (textUnderlineRuns) object._textUnderlineRuns = { text: object.text, runs: textUnderlineRuns };
       if (textStrokeRuns && !(textStrokeRuns.length === 1 && textStrokeRuns[0].stroke.widthMm === 0 && !object.stroke)) {

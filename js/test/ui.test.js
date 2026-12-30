@@ -529,7 +529,7 @@ test('ui: provisional typography is reported for the real req06 X7 sample', asyn
   assert.match(byId(document, 'diagnostics').textContent ?? '', /стиль по spnd 5/);
   assert.match(byId(document, 'facts').textContent ?? '', /Текст: неполное оформление\s*5/);
   assert.match(byId(document, 'notice').textContent ?? '', /SVG частично воспроизводит размеры, начертания, шрифты, простое подчёркивание, сплошные непрозрачные цвета и простые обводки фрагментов/);
-  assert.match(byId(document, 'notice').textContent ?? '', /центрирование и выравнивание вправо поддерживаются только для части художественного текста/);
+  assert.match(byId(document, 'notice').textContent ?? '', /центрирование, выравнивание вправо и абсолютный межстрочный интервал поддерживаются только для части художественного текста/);
   assert.match(byId(document, 'notice').textContent ?? '', /другие подчёркивания, зачёркивание и надчёркивание/);
   assert.match(byId(document, 'notice').textContent ?? '', /Плашечные краски заменяются приближёнными составными цветами/);
   assert.match(byId(document, 'notice').textContent ?? '', /Часть текстов читается по дескрипторам, остальные — эвристически/);

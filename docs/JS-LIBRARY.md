@@ -362,9 +362,10 @@ exact line spacing and other layout remain
 unsupported. For a restricted subset of modern artistic text (not paragraph
 frames), center/right alignment is rendered around the object's transformed
 origin with SVG `text-anchor`. This excludes tabs, RTL/unsupported scripts,
-nonzero indents and paragraph overrides; wrapping, line spacing and other
-alignment cases remain unresolved. Editing the text suppresses the saved
-alignment candidate. These counts do not detect all text-layout limitations.
+nonzero indents and paragraph overrides. A separate restricted artistic-text
+case supports absolute baseline spacing from `spacingMethod=1`; all other line
+spacing modes and wrapping remain unresolved. Editing the text suppresses the
+saved alignment and spacing candidates. These counts do not detect all text-layout limitations.
 For supported single-frame, single-paragraph modern stories the model reads
 ASCII and UTF-16LE units from character descriptors.
 Other cases still fall back to heuristic extraction and can corrupt mixed-width

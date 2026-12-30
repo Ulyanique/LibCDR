@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Render a restricted absolute line-spacing mode for artistic text; other
+  paragraph and line-spacing layouts remain unsupported.
 - Align a restricted subset of centered and right-aligned artistic text around
   its transformed origin; paragraph frame layout remains unsupported.
 - Render simple per-run text underline values independently; other decoration

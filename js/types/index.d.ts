@@ -794,6 +794,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
   underlineRuns: { text: string; underline: boolean }[] | null;
   /** Restricted candidate alignment for simple artistic text, not a paragraph frame layout. */
   artisticAlignment: 'center' | 'right' | null;
+  /** Restricted absolute baseline spacing for simple artistic text, in local mm. */
+  artisticLineSpacingMm: number | null;
 };
 export declare function decodeLoda(bytes: Uint8Array): DecodedLoda;
 export declare function extractFillDescriptor(bytes: Uint8Array): {

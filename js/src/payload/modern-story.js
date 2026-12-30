@@ -71,7 +71,7 @@ export function solidTextStroke(value) {
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -128,6 +128,12 @@ export function readModernStory(bytes, version) {
       ['RTL', 'firstLineIndent', 'restOfLinesIndent', 'leftMargin', 'rightMargin', 'hangingIndent'].every(key => zeroOrMissing(paragraph[key]))
       ? (paragraph.justify === '2' || paragraph.justify === 2 ? 'center' : paragraph.justify === '3' || paragraph.justify === 3 ? 'right' : null)
       : null;
+    const lineRaw = paragraph?.interLineSpacing;
+    /** @type {number|null} */
+    let artisticLineSpacingMm = frame === 0xffffffff && (paragraph?.spacingMethod === '1' || paragraph?.spacingMethod === 1) &&
+      (typeof lineRaw === 'string' || typeof lineRaw === 'number') && /^\d+$/.test(String(lineRaw)) &&
+      Number.isSafeInteger(Number(lineRaw)) && Number(lineRaw) > 0 && Number(lineRaw) <= 10000000
+      ? Number(lineRaw) / 10000 : null;
     const baseSize = sizeOf(baseStyle);
     const baseBold = boolOf(baseStyle?.character?.latin?.weight, 'weight');
     const baseItalic = boolOf(baseStyle?.character?.latin?.italic, 'italic');
@@ -176,7 +182,7 @@ export function readModernStory(bytes, version) {
       }
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
       const override = flags1 || (flags2 & 4) ? readStyle() : null;
-      if (override && Object.hasOwn(override, 'paragraph')) artisticAlignment = null;
+      if (override && Object.hasOwn(override, 'paragraph')) { artisticAlignment = null; artisticLineSpacingMm = null; }
       const latin = override?.character?.latin;
       const overrideSize = latin?.size;
       runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
@@ -212,6 +218,9 @@ export function readModernStory(bytes, version) {
     // Avoid inferring text direction for scripts or bidi controls we do not
     // lay out. Tabs likewise require tab-stop layout, not an SVG anchor.
     if (/[^\x20-\x7e\u00a0-\u024f\u2010-\u2027\u2030-\u205e\r\n]/u.test(text)) artisticAlignment = null;
+    // Only ordinary nonempty single-break lines are corroborated. Blank lines,
+    // CRLF and tabs need separate paragraph/tab-stop semantics.
+    if (!/[\r\n]/u.test(text) || /^[\r\n]/u.test(text) || /[\r\n]$/u.test(text) || /[\r\n]{2}|\t/u.test(text)) artisticLineSpacingMm = null;
     // Descriptor keys index run records; preserve non-monotonic and repeated
     // runs. Reject unknown sizes and boundaries that split a surrogate pair.
     /** @type {{text: string, fontSizePt: number}[]|null} */
@@ -220,7 +229,7 @@ export function readModernStory(bytes, version) {
     for (let i = 0; i < count; i++) {
       const key = (view.getUint32(descriptors + i * 8, true) >>> 16) & 0xfe;
       const size = runSizes[key / 2];
-      if (size == null) { sizeRuns = null; break; }
+      if (size == null) { sizeRuns = null; artisticLineSpacingMm = null; break; }
       if (size !== previous) {
         if (i && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff &&
             text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff) { sizeRuns = null; break; }
@@ -339,7 +348,7 @@ export function readModernStory(bytes, version) {
       underlineRuns.push({ text: text.slice(underlineStart), underline: previousUnderline });
       if (underlineRuns.length === 1 && !previousUnderline) underlineRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, artisticAlignment };
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, artisticAlignment, artisticLineSpacingMm };
   } catch {
     return null;
   }

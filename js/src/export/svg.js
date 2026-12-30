@@ -389,14 +389,16 @@ function renderText(object, options, out) {
   const fill = object.fill ? colorToCss(object.fill, options.inkTargets, options.cmykTransform) : '#000000';
   const sizeMm = text.fontSizePt ? (text.fontSizePt * 25.4) / 72 : (12 * 25.4) / 72;
   const family = fontStack(text.fontFamily);
-  // A CDR text block stores newlines as-is; SVG needs a tspan per line, and
-  // 1.2em is the leading a text engine would use without an explicit one.
+  const spacing = object._textArtisticLineSpacing;
+  const lineAdvance = spacing && object.loda?.typeCode === 4 && spacing.text === text && spacing.content === text.content &&
+    Number.isFinite(spacing.spacingMm) && spacing.spacingMm > 0 && spacing.spacingMm <= 1000 ? fmt(spacing.spacingMm, 4) : '1.2em';
+  // Unsupported line-spacing modes still use the preview's 1.2em fallback.
   const lines = String(text.content ?? '').split(/\r\n|\r|\n/);
   let body = lines
     .map((line, index) =>
       index === 0
         ? escapeXml(line)
-        : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
+        : `<tspan x="0" dy="${lineAdvance}">${escapeXml(line)}</tspan>`,
     )
     .join('');
   const styleRuns = object._textStyleRuns;
@@ -422,7 +424,7 @@ function renderText(object, options, out) {
   if (strokeRuns) activeRuns = mergeTextRuns(text.content, activeRuns, strokeRuns);
   const underlineRuns = activeUnderlineRuns(object);
   if (underlineRuns) activeRuns = mergeTextRuns(text.content, activeRuns, underlineRuns);
-  if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns, options);
+  if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns, options, lineAdvance);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
   const alignment = object._textArtisticAlignment;
@@ -529,9 +531,10 @@ function mergeTextRuns(text, styles, overlay) {
  * @param {string} text
  * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]} runs
  * @param {SvgOptions} options
+ * @param {string} lineAdvance
  * @returns {string}
  */
-function renderTextSizeRuns(text, runs, options) {
+function renderTextSizeRuns(text, runs, options, lineAdvance) {
   const lines = [];
   let lineStart = 0, runIndex = 0, runStart = 0;
   const appendLine = end => {
@@ -564,7 +567,7 @@ function renderTextSizeRuns(text, runs, options) {
     lineStart = match.index + match[0].length;
   }
   appendLine(text.length);
-  return lines.map((line, i) => i ? `<tspan x="0" dy="1.2em">${line}</tspan>` : line).join('');
+  return lines.map((line, i) => i ? `<tspan x="0" dy="${lineAdvance}">${line}</tspan>` : line).join('');
 }
 
 /**

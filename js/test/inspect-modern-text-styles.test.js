@@ -230,6 +230,41 @@ test('opaque RGB text colors follow descriptors and reject unsupported or ambigu
   assert.equal(decodeTxsm(payload({ base: blue, override: red }, [1, (2 << 16) | 1], Buffer.from([0x3d, 0xd8, 0, 0xde])), 1700).colorRuns, null);
 });
 
+test('absolute artistic line spacing is bounded and independent from run styling', () => {
+  const oldTail = Buffer.concat([u32(2), u32(0), u32(0), u32(2 << 16), u32(0), u32(2), Buffer.from('AB'), Buffer.alloc(1)]);
+  const build = (paragraph, text = 'A\rB', extra = {}) => {
+    const src = Buffer.from(synthetic(1700, '84667', '0', 'Other', { paragraph, ...extra }).subarray(0, -2));
+    src.writeUInt32LE(0xffffffff, 0);
+    const artistic = Buffer.concat([src.subarray(0, 109), src.subarray(129, 137), Buffer.alloc(1), src.subarray(137, src.length - oldTail.length)]);
+    const descriptors = Array.from(text, (_, i) => Buffer.concat([u32(i === text.length - 1 ? 2 << 16 : 0), u32(0)]));
+    return Buffer.concat([artistic, u32(descriptors.length), ...descriptors, u32(Buffer.byteLength(text)), Buffer.from(text), Buffer.alloc(1)]);
+  };
+  const valid = build({ spacingMethod: '1', interLineSpacing: '60068' });
+  const result = decodeTxsm(valid, 1700);
+  assert.equal(result.artisticLineSpacingMm, 6.0068);
+  assert.ok(result.styleRuns, 'independent size and face runs remain available');
+  assert.equal(decodeTxsm(build({ spacingMethod: 1, interLineSpacing: 29986 }), 1700).artisticLineSpacingMm, 2.9986);
+  for (const p of [{ spacingMethod: '0', interLineSpacing: '60068' }, { interLineSpacing: '60068' },
+    { spacingMethod: '2', interLineSpacing: '60068' }, { spacingMethod: '1', interLineSpacing: '0' },
+    { spacingMethod: '1', interLineSpacing: '-1' }, { spacingMethod: '1', interLineSpacing: '1.2' },
+    { spacingMethod: '1', interLineSpacing: '10000001' }]) assert.equal(decodeTxsm(build(p), 1700).artisticLineSpacingMm, null);
+  for (const text of ['AB', '\rA', 'A\r', 'A\r\nB', 'A\r\rB', 'A\t\rB']) {
+    assert.equal(decodeTxsm(build({ spacingMethod: '1', interLineSpacing: '60068' }, text), 1700).artisticLineSpacingMm, null);
+  }
+  assert.equal(decodeTxsm(build({ spacingMethod: '1', interLineSpacing: '60068' }, 'A\rB', { overrideParagraph: {} }), 1700).artisticLineSpacingMm, null);
+  assert.equal(decodeTxsm(valid, 2700).artisticLineSpacingMm, null);
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const loda = [...doc.objects()].find(o => o.loda?.typeCode === 4).loda.raw;
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('loda', loda), leafNode('txsm', valid)], 'obj')], 'CDRT'));
+  const object = /** @type {any} */ (doc)._lowerObject(walkRiff(riff).children[0],
+    { payloadFor: chunk => chunk.name === 'loda' ? loda : valid, refFor: () => null }, new Set());
+  doc.pages[0].layers[0].objects.push(object);
+  assert.equal(object._textArtisticLineSpacing.spacingMm, 6.0068);
+  assert.match(doc.toSVG(), /<tspan x="0" dy="6\.0068">/);
+  object.text.content = 'edited\rtext';
+  assert.doesNotMatch(doc.toSVG(), /dy="6\.0068"/);
+});
+
 test('simple artistic alignment is bounded to known center/right layout cases', () => {
   const artistic = options => {
     const source = Buffer.from(synthetic(1700, '84667', '0', 'Other', options).subarray(0, -2));

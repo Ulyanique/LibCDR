@@ -353,6 +353,26 @@ test('svg: underline spans merge with colour and lines without leaking to adjace
   assert.doesNotMatch(doc.toSVG(), /text-decoration="underline"/);
 });
 
+test('svg: absolute text leading works with and without runs and invalidates on edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'one\rtwo\rthree';
+  object._textArtisticLineSpacing = { text, content: text.content, spacingMm: 6.0068 };
+  let svg = doc.toSVG();
+  assert.match(svg, /one<tspan x="0" dy="6\.0068">two<\/tspan><tspan x="0" dy="6\.0068">three<\/tspan>/);
+  object._textUnderlineRuns = { text, runs: [{ text: 'one\rtwo', underline: true }, { text: '\rthree', underline: false }] };
+  svg = doc.toSVG();
+  assert.match(svg, /<tspan x="0" dy="6\.0068"><tspan text-decoration="underline">two<\/tspan><\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="6\.0068"><tspan>three<\/tspan>/);
+  object._textArtisticLineSpacing.spacingMm = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|dy="6\.0068"/);
+  assert.match(doc.toSVG(), /dy="1\.2em"/);
+  object._textArtisticLineSpacing.spacingMm = 6.0068;
+  text.content = 'edited\rtext';
+  assert.doesNotMatch(doc.toSVG(), /dy="6\.0068"/);
+});
+
 test('svg: artistic anchor applies to each line and invalidates on text edits', () => {
   const doc = open('re19_text_hello_only');
   const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
