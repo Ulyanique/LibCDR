@@ -661,3 +661,38 @@ test('CLI rejects unknown version and reports X6 records with hash and CRC', () 
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /known CoreVersion/);
 });
+
+test('source paragraph alignment reads explicit values without claiming frame layout', () => {
+  const frame = options => synthetic(1700, '84667', '0', 'Other', options).subarray(0, -2);
+  for (const [raw, expected] of [[1, 'left'], ['2', 'center'], [3, 'right'], ['4', 'justify'], [5, 'force-justify']]) {
+    const bytes = frame({ paragraph: { justify: raw } });
+    assert.equal(decodeTxsm(bytes, 1700).sourceParagraphAlignment, expected);
+    assert.equal(decodeTxsm(bytes, 1700).artisticAlignment, null);
+    assert.equal(decodeTxsm(bytes, 2700).sourceParagraphAlignment, null);
+  }
+  for (const raw of [0, '0', '02', -1, 6, {}, true, null]) {
+    assert.equal(decodeTxsm(frame({ paragraph: { justify: raw } }), 1700).sourceParagraphAlignment, null);
+  }
+  assert.equal(decodeTxsm(frame({ paragraph: { justify: '2' }, overrideParagraph: {} }), 1700).sourceParagraphAlignment, null);
+  const bytes = frame({ paragraph: { justify: '2', RTL: '1', leftMargin: '100' } });
+  assert.equal(decodeTxsm(bytes, 1700).sourceParagraphAlignment, 'center', 'source is not a computed position');
+  const doc = CdrDocument.open(readFileSync(`${dir}/req06_text_sizes_v17.cdr`));
+  const original = [...doc.objects()].find(o => o.loda?.typeCode === 6);
+  const loda = original.loda.raw;
+  const riff = serializeRiff(listNode('RIFF', [listNode('LIST', [leafNode('loda', loda), leafNode('txsm', bytes)], 'obj')], 'CDRT'));
+  const lower = (truncated = false) => {
+    const node = walkRiff(riff).children[0];
+    if (truncated) node.children.find(chunk => chunk.name === 'txsm').truncated = true;
+    return /** @type {any} */ (doc)._lowerObject(node,
+      { payloadFor: chunk => chunk.name === 'loda' ? loda : bytes, refFor: () => null }, new Set());
+  };
+  assert.equal(lower(true).text.sourceParagraphAlignment, null);
+  const object = lower();
+  assert.equal(object.text.sourceParagraphAlignment, 'center');
+  doc.pages[0].layers[0].objects.push(object);
+  const svg = doc.toSVG();
+  object.text.sourceParagraphAlignment = 'right';
+  assert.equal(doc.toSVG(), svg, 'source metadata is not a layout editor');
+  object.text.content = 'edited';
+  assert.equal(object.text.sourceParagraphAlignment, 'right', 'source property does not claim to reflect edits');
+});

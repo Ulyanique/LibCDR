@@ -800,6 +800,8 @@ export declare function decodeTxsm(bytes: Uint8Array, coreVersion?: number | nul
     caps: number; join: number; miterLimit: number; behindFill: boolean } }[] | null;
   /** Simple underline segments, when all descriptor values resolve. */
   underlineRuns: { text: string; underline: boolean }[] | null;
+  /** Explicit source alignment; no defaults, inheritance, overrides or frame layout are resolved. */
+  sourceParagraphAlignment: 'left' | 'center' | 'right' | 'justify' | 'force-justify' | null;
   /** Restricted candidate alignment for simple artistic text, not a paragraph frame layout. */
   artisticAlignment: 'center' | 'right' | null;
   /** Restricted absolute baseline spacing for simple artistic text, in local mm. */
@@ -1182,6 +1184,8 @@ export declare class CdrObject {
     documentSizeFallback?: boolean;
     spnd: number | null;
     txtjField: number | null;
+    /** Original explicit paragraph property, not an editable or laid-out value. */
+    sourceParagraphAlignment?: 'left' | 'center' | 'right' | 'justify' | 'force-justify' | null;
   } | null;
   /** Object-scoped txsm records not fully examined. Offsets refer to RIFF chunk headers.
    * `empty` may be an intentional empty story, and `skipped` follows a story already decoded. */

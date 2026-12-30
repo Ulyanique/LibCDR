@@ -194,7 +194,7 @@ export class CdrObject {
     this.opacity = init.opacity ?? null;
     /** @type {{kind:'gradient'|'other', fillType:number, source:'inline-json', rendered:false, raw:object}|null} */
     this.transparency = init.transparency ?? null;
-    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, sourceParagraphAlignment?: 'left'|'center'|'right'|'justify'|'force-justify'|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
     /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, runs: {text: string, fontSizePt: number}[]}|null} */
     this._textSizeRuns = null;
@@ -2646,6 +2646,8 @@ export class CdrDocument {
     let textUnderlineRuns = null;
     /** @type {'center'|'right'|null} */
     let textArtisticAlignment = null;
+    /** @type {'left'|'center'|'right'|'justify'|'force-justify'|null} */
+    let sourceParagraphAlignment = null;
     /** @type {number|null} */
     let textArtisticLineSpacingMm = null;
     let fontSizePt = null;
@@ -2677,6 +2679,7 @@ export class CdrDocument {
             textStrokeRuns = chunk.truncated ? null : decoded.strokeRuns;
             textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
             textArtisticAlignment = chunk.truncated ? null : decoded.artisticAlignment;
+            sourceParagraphAlignment = chunk.truncated ? null : decoded.sourceParagraphAlignment;
             textArtisticLineSpacingMm = chunk.truncated ? null : decoded.artisticLineSpacingMm;
             object.kind = 'text';
             object.name = decoded.text;
@@ -2746,6 +2749,7 @@ export class CdrDocument {
         ...(documentSize !== null ? { documentSizeFallback: true } : {}),
         spnd,
         txtjField,
+        sourceParagraphAlignment,
       };
       if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
       if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,

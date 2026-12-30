@@ -71,7 +71,7 @@ export function solidTextStroke(value) {
 /**
  * @param {Uint8Array} bytes
  * @param {number|null|undefined} version CoreVersion, not the internal text version
- * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}|null}
+ * @returns {{offset: number, length: number, text: string, encoding: 'ascii'|'utf16le'|'mixed', sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: TextRunColor}[]|null, strokeRuns: {text: string, stroke: TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, sourceParagraphAlignment: 'left'|'center'|'right'|'justify'|'force-justify'|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}|null}
  */
 export function readModernStory(bytes, version) {
   if (!Number.isInteger(version) || version < 1600 || version > 2600) return null;
@@ -122,6 +122,18 @@ export function readModernStory(bytes, version) {
     // observed simple LTR subset. Frames, indentation and complex paragraph
     // overrides remain unaligned until their layout is independently resolved.
     const paragraph = baseStyle?.paragraph;
+    // Explicit source property only. Defaults, style inheritance and paragraph
+    // overrides are not resolved; this must not be used as frame layout.
+    /** @type {'left'|'center'|'right'|'justify'|'force-justify'|null} */
+    let sourceParagraphAlignment = null;
+    if (paragraph && typeof paragraph === 'object' && !Array.isArray(paragraph)) {
+      const value = paragraph.justify;
+      if (value === 1 || value === '1') sourceParagraphAlignment = 'left';
+      else if (value === 2 || value === '2') sourceParagraphAlignment = 'center';
+      else if (value === 3 || value === '3') sourceParagraphAlignment = 'right';
+      else if (value === 4 || value === '4') sourceParagraphAlignment = 'justify';
+      else if (value === 5 || value === '5') sourceParagraphAlignment = 'force-justify';
+    }
     const zeroOrMissing = value => value == null || value === '0' || value === 0;
     /** @type {'center'|'right'|null} */
     let artisticAlignment = frame === 0xffffffff && paragraph && typeof paragraph === 'object' && !Array.isArray(paragraph) &&
@@ -182,7 +194,7 @@ export function readModernStory(bytes, version) {
       }
       if (flags2 & 4) { const length = u32(); if (length > 524288) return null; skip(length * 2); }
       const override = flags1 || (flags2 & 4) ? readStyle() : null;
-      if (override && Object.hasOwn(override, 'paragraph')) { artisticAlignment = null; artisticLineSpacingMm = null; }
+      if (override && Object.hasOwn(override, 'paragraph')) { sourceParagraphAlignment = null; artisticAlignment = null; artisticLineSpacingMm = null; }
       const latin = override?.character?.latin;
       const overrideSize = latin?.size;
       runSizes.push(overrideSize == null ? baseSize : sizeOf(override));
@@ -348,7 +360,7 @@ export function readModernStory(bytes, version) {
       underlineRuns.push({ text: text.slice(underlineStart), underline: previousUnderline });
       if (underlineRuns.length === 1 && !previousUnderline) underlineRuns = null;
     }
-    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, artisticAlignment, artisticLineSpacingMm };
+    return { offset, length, text, encoding: single && wide ? 'mixed' : wide ? 'utf16le' : 'ascii', sizeRuns, styleRuns, familyRuns, colorRuns, strokeRuns, underlineRuns, sourceParagraphAlignment, artisticAlignment, artisticLineSpacingMm };
   } catch {
     return null;
   }
