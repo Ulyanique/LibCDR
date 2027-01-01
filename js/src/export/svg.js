@@ -16,7 +16,7 @@
  * @module export/svg
  */
 
-import { cmykToCss, cmykToRgb, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
+import { approximateSpotCmyk, cmykToCss, cmykToRgb, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
 import { bitmapThumbnail } from '../bitmap/bitmaps.js';
 import { encodePng } from '../bitmap/png.js';
 import { base64Encode } from '../bitmap/base64.js';
@@ -834,8 +834,8 @@ function gradientStops(gradient, targets, transform) {
       .filter((stop) => stop.color)
       .map((stop) => [Math.max(0, Math.min(1, stop.offset)), colorToCss(stop.color, targets, transform)]);
   }
-  const from = gradient.from;
-  const to = gradient.to;
+  let from = gradient.from;
+  let to = gradient.to;
   if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
   if (from.space !== 'cmyk' || to.space !== 'cmyk') {
     return [
@@ -843,6 +843,10 @@ function gradientStops(gradient, targets, transform) {
       [1, colorToCss(to, targets, transform)],
     ];
   }
+  // Tint the process alternates before interpolating; the interpolated colour
+  // is not itself tagged as a spot and must not be tinted a second time.
+  from = approximateSpotCmyk(from);
+  to = approximateSpotCmyk(to);
   /** @type {[number, string][]} */
   const stops = [];
   const count = 10;
@@ -1030,6 +1034,7 @@ function colorToRgb(color, targets, transform) {
   if (!color) return [0, 0, 0];
   if (color.space === 'rgb') return [color.r, color.g, color.b];
   if (color.space === 'cmyk') {
+    color = approximateSpotCmyk(color);
     if (transform) {
       const { r, g, b } = transform(color);
       return /** @type {[number, number, number]} */ (
@@ -1098,6 +1103,7 @@ function strokeAttrs(stroke) {
 function colorToCss(color, targets, transform) {
   if (!color) return 'none';
   if (color.space === 'cmyk') {
+    color = approximateSpotCmyk(color);
     if (transform) {
       const { r, g, b } = transform(color);
       return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;

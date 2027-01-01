@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Approximate non-100% spot tint in SVG by scaling stored CMYK alternate
+  channels, including outlines, gradients and pattern tiles. RGB alternates,
+  colour-managed spot inks and non-uniform text runs remain limitations.
 - Opt-in, experimental clipping for a restricted subset of X7 container fills,
   with a viewer toggle and reproducible preview comparison; default SVG remains
   unchanged and the approximation can reduce visual fidelity.

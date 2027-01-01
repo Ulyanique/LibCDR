@@ -6,6 +6,7 @@
  */
 
 import { bitmapToPng, cmykToCss, inkTargetsFor, BinaryError } from '../js/src/index.js';
+import { approximateSpotCmyk } from '../js/src/payload/common.js';
 import {
   openDocument,
   describe,
@@ -755,7 +756,7 @@ async function loadCdr(file) {
   }
   if (info.diagnostics?.spotColors?.objects) {
     const spot = info.diagnostics.spotColors;
-    notes.push(`Плашечные цвета: ${spot.objects} объектов. Вместо краски используется приближённый составной цвет; оттенок пока не применяется${spot.tinted ? ` (${spot.tinted} ${plural(spot.tinted, 'объект', 'объекта', 'объектов')} с оттенком не 100 %)` : ''}${spot.missingAlternate ? `; у ${spot.missingAlternate} ${plural(spot.missingAlternate, 'объекта', 'объектов', 'объектов')} альтернативный цвет не распознан` : ''}.`);
+    notes.push(`Плашечные цвета: ${spot.objects} объектов. Вместо краски используется приближённый составной цвет; для CMYK-альтернатив оттенок приближённо применяется, для RGB-альтернатив не применяется${spot.tinted ? ` (${spot.tinted} ${plural(spot.tinted, 'объект', 'объекта', 'объектов')} с оттенком не 100 %)` : ''}${spot.missingAlternate ? `; у ${spot.missingAlternate} ${plural(spot.missingAlternate, 'объекта', 'объектов', 'объектов')} альтернативный цвет не распознан` : ''}.`);
   }
   if (info.diagnosticsError !== null) {
     notes.push(`Не удалось выполнить диагностику разбора: ${info.diagnosticsError}. Полнота отображения неизвестна.`);
@@ -1311,7 +1312,7 @@ function previewInk(color, targets) {
   const pct = (value) => Math.round(((value ?? 0) / 255) * 100);
   const process = `C${pct(color.c)} M${pct(color.m)} Y${pct(color.y)} K${pct(color.k)}`;
   const label = color.spot ? `${color.spot.name} ${color.spot.tint}% (альтернатива ${process})` : process;
-  return { css: cmykToCss(color, targets), label };
+  return { css: cmykToCss(approximateSpotCmyk(color), targets), label };
 }
 
 /** Position the highlight over the selected object's box. */

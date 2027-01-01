@@ -686,7 +686,7 @@ test('ui: spot colours are flagged as approximate', async () => {
     drop(window, new File([page('re02_rect.cdr')], 'spot.cdr', { type: 'application/zip' }));
     await until(() => !byId(document, 'notice').hidden && /Плашечные цвета/.test(byId(document, 'notice').textContent ?? ''), 'spot warning');
     assert.match(byId(document, 'facts').textContent ?? '', /Плашечные цвета/);
-    assert.match(byId(document, 'notice').textContent ?? '', /оттенок пока не применяется/);
+    assert.match(byId(document, 'notice').textContent ?? '', /для CMYK-альтернатив оттенок приближённо применяется/);
     assert.match(byId(document, 'notice').textContent ?? '', /1 объект с оттенком не 100 %/);
   } finally {
     CdrDocument.open = originalOpen;

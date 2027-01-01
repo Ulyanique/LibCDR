@@ -49,10 +49,25 @@ export const ptToUnits = (pt) => pt * UNITS_PER_POINT;
  * @typedef {object} SpotColorInfo
  * @property {string} palette
  * @property {number} index
- * @property {number} tint percentage as stored, not applied to the alternate
+ * @property {number} tint percentage as stored; source alternate channels remain unchanged
  * @property {string} paletteId
  * @property {string} name
  */
+
+/**
+ * Approximate a tinted spot by scaling its stored CMYK process alternate.
+ * This is a preview approximation, not a spot-ink or paper simulation. Never
+ * mutate the source colour, and do not guess RGB alternates or invalid tints.
+ * @param {CmykColor} color
+ * @returns {CmykColor}
+ */
+export function approximateSpotCmyk(color) {
+  const tint = color.spot?.tint;
+  if (!Number.isFinite(tint) || tint < 0 || tint >= 100) return color;
+  const amount = tint / 100;
+  return { ...color, c: color.c * amount, m: color.m * amount,
+    y: color.y * amount, k: color.k * amount };
+}
 
 /**
  * @param {number} c
@@ -540,7 +555,8 @@ export function parseColorString(text) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
   // The first embedded process colour is an alternate, not the identity of
-  // the spot ink. Keep both; as in libcdr, the stored tint is not yet applied.
+  // the spot ink. Keep both without changing the stored alternate channels;
+  // renderers may apply a separately identified preview approximation.
   // Do not search for a random nested process colour if the spot header is
   // malformed: it could give an unrelated or misleading colour.
   if (/^SPOT,/i.test(trimmed)) {

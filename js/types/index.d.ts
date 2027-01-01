@@ -1315,7 +1315,7 @@ export interface DocumentDiagnostics {
     style: { resolved: number; empty: number; unresolved: number; missing: number[] };
   };
   unknownChunks: { name: string; path: string; count: number; size: number }[];
-  /** Objects with inline spot colours; rendering uses process alternates, without applying tint. */
+  /** Inline spot objects; CMYK-alternate tint is approximate, RGB-alternate tint is not applied. */
   spotColors: { objects: number; tinted: number; missingAlternate: number };
   /** Lower-bound count of parsed full-tint spot text objects and segments, including stale source data after edits. */
   textSpotColors: { objects: number; segments: number };

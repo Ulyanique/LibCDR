@@ -1025,7 +1025,8 @@ export class CdrDocument {
       },
       unknownChunks: [],
       // Spot identities survive in inline JSON, but rendering uses an
-      // approximate process alternate and does not yet apply spot tint.
+      // approximate process alternate. The SVG renderer approximates tint only
+      // for CMYK alternatives; the original channels remain unchanged.
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
       // Lower-bound inventory of decoded full-tint spot text runs, not all spots.
       textSpotColors: { objects: 0, segments: 0 },
