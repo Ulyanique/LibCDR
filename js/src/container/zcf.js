@@ -22,10 +22,10 @@
  * @module container/zcf
  */
 
-import { BinaryError, UnsupportedFormatError } from '../errors.js';
+import { BinaryError, EditError, ResourceLimitError, UnsupportedFormatError } from '../errors.js';
 import { ZipArchive } from '../zip/reader.js';
 import { fourccAt } from '../binary/reader.js';
-import { writeArchive } from '../zip/writer.js';
+import { isZipRoundTripExact, writeArchive } from '../zip/writer.js';
 import { RiffFile } from '../riff.js';
 import { decodeX7Riff, buildX7Riff } from './x7.js';
 import { parseDataFileList, dataFilePath } from '../indirection.js';
@@ -63,9 +63,16 @@ export class CdrArchive {
   /**
    * @param {Uint8Array} bytes
    * @param {ZipArchive|null} zip `null` for a bare RIFF document
-   * @param {{strictMimetype?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    */
   constructor(bytes, zip, options = {}) {
+    for (const name of ['maxCpngFrameBytes', 'maxCpngTotalBytes']) {
+      const value = options[name];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new RangeError(`${name} must be a non-negative safe integer`);
+      }
+    }
+    this._cpngLimits = { maxCpngFrameBytes: options.maxCpngFrameBytes, maxCpngTotalBytes: options.maxCpngTotalBytes };
     /** @type {Uint8Array} original archive bytes */
     this.bytes = bytes;
     /** @type {ZipArchive|null} */
@@ -114,13 +121,16 @@ export class CdrArchive {
    * Parse a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, verifyZipCrc?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
    * @returns {CdrArchive}
    */
   static open(input, options = {}) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (isRawRiffDocument(bytes)) return new CdrArchive(bytes, null, options);
-    const zip = ZipArchive.parse(bytes);
+    const zip = ZipArchive.parse(bytes, options);
+    // Verify outside best-effort sidecar parsing, which can suppress read errors.
+    // This is opt-in: every entry is decompressed, including unused resources.
+    if (options.verifyZipCrc) zip.verifyCrc();
     return new CdrArchive(bytes, zip, options);
   }
 
@@ -173,6 +183,9 @@ export class CdrArchive {
    * @returns {Uint8Array}
    */
   read(path) {
+    this.zip?.entry(path)?._requireReadable();
+    const stream = this._streamOverrides.get(path);
+    if (stream) return stream;
     const override = this._entryOverrides.get(path);
     if (override) return override;
     if (!this.zip) throw new BinaryError(`raw RIFF document has no entries: '${path}'`);
@@ -194,6 +207,7 @@ export class CdrArchive {
    * @param {Uint8Array|string} payload
    */
   replaceEntry(path, payload) {
+    this.zip?.entry(path)?._requireReadable();
     const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
     this._entryOverrides.set(path, bytes);
     this._streamOverrides.delete(path);
@@ -275,8 +289,9 @@ export class CdrArchive {
     /** @type {import('./x7.js').X7RiffPayload|null} */
     let payload = null;
     try {
-      payload = decodeX7Riff(this.bytes);
+      payload = decodeX7Riff(this.bytes, this._cpngLimits);
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       this._layoutWarnings.push(`raw RIFF body could not be inflated: ${error.message}`);
     }
     if (payload?.sizeTable) {
@@ -308,8 +323,9 @@ export class CdrArchive {
     /** @type {import('./x7.js').X7RiffPayload|null} */
     let payload = null;
     try {
-      payload = decodeX7Riff(bytes);
+      payload = decodeX7Riff(bytes, this._cpngLimits);
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       this._layoutWarnings.push(`X7 container could not be inflated: ${error.message}`);
     }
     if (payload?.sizeTable) {
@@ -381,7 +397,9 @@ export class CdrArchive {
    * @returns {Uint8Array|undefined}
    */
   streamByPath(path) {
+    this.zip?.entry(path)?._requireReadable();
     if (this._streamOverrides.has(path)) return this._streamOverrides.get(path);
+    if (this._entryOverrides.has(path)) return this._entryOverrides.get(path);
     if (!this.zip?.has(path)) return undefined;
     return this.zip.read(path);
   }
@@ -397,12 +415,42 @@ export class CdrArchive {
         'raw RIFF (CDRB) documents keep their payloads inline; editing them is not supported',
       );
     }
+    this.zip.entry(path)?._requireReadable();
     const existing = this._streamOverrides.get(path);
     if (existing) return existing;
     if (!this.zip.has(path)) throw new BinaryError(`stream not found: '${path}'`);
-    const copy = Uint8Array.from(this.zip.read(path));
+    // A whole-entry replacement may already be pending. Copy that version,
+    // not the original ZIP entry, so a later patch cannot discard it.
+    const copy = Uint8Array.from(this.read(path));
     this._streamOverrides.set(path, copy);
     return copy;
+  }
+
+  /**
+   * Commit already prepared fixed-size copies together, after validating every
+   * destination. Existing mutable buffers retain identity for callers.
+   * @internal
+   * @param {Map<string, Uint8Array>} copies
+   */
+  _commitStreamCopies(copies) {
+    if (!copies.size) return;
+    if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents keep their payloads inline; editing them is not supported');
+    for (const [path, bytes] of copies) {
+      if (!this.zip.has(path)) throw new BinaryError(`stream not found: '${path}'`);
+      const current = this.streamByPath(path);
+      if (!current || current.length !== bytes.length) throw new BinaryError(`stream size changed while editing: '${path}'`);
+    }
+    for (const [path, bytes] of copies) {
+      const existing = this._streamOverrides.get(path);
+      if (existing) existing.set(bytes);
+      else this._streamOverrides.set(path, bytes);
+    }
+  }
+
+  /** Whether the RIFF index or stream-id mapping has pending byte edits. @internal */
+  _hasPendingReferenceIndexEdit() {
+    const paths = [this.rootPath, DATA_FILE_LIST];
+    return paths.some(path => Boolean(path && (this._entryOverrides.has(path) || this._streamOverrides.has(path) || this.zip?.entry(path)?.isModified)));
   }
 
   /** Convert a stream id into an archive path, or `null`. */
@@ -429,9 +477,10 @@ export class CdrArchive {
     return out;
   }
 
-  /** True when the archive (or a stream) has pending edits. */
+  /** True when the archive, a stream, or an exposed ZIP entry has pending edits. */
   get isModified() {
-    return this._entryOverrides.size > 0 || this._streamOverrides.size > 0;
+    return this._entryOverrides.size > 0 || this._streamOverrides.size > 0 ||
+      Boolean(this.zip?.entries.some(entry => entry.isModified));
   }
 
   /**
@@ -446,6 +495,13 @@ export class CdrArchive {
     return this;
   }
 
+  /** Check the original, not the mutable entry objects. @internal */
+  _originalZipRoundTripExact() {
+    if (!this.zip) return false;
+    const original = ZipArchive.parse(this.bytes, { maxZipEntries: this.zip.entries.length });
+    return isZipRoundTripExact(original, this.bytes);
+  }
+
   /**
    * Serialize the archive.
    *
@@ -458,18 +514,44 @@ export class CdrArchive {
   toBytes(options = {}) {
     if (!this.isModified) return this.bytes;
     if (!this.zip) throw new UnsupportedFormatError('raw RIFF (CDRB) documents cannot be rewritten');
-    this.flush();
-    // Apply overrides to a shallow copy of the entry list.
-    const entriesByName = new Map(this.zip.entries.map((e) => [e.name, e]));
-    for (const [path, bytes] of this._entryOverrides) {
-      const entry = entriesByName.get(path);
-      if (!entry) throw new BinaryError(`cannot write unknown entry '${path}'`);
-      entry.setData(bytes);
+    if (this.zip.hasDuplicateNames()) throw new EditError('cannot rewrite ZIP with duplicate entry names; readers may select different entries');
+    if (this.zip.encryptionFlagSummary().entries) throw new EditError('cannot rewrite ZIP with encryption-related flags; entry handling is unsupported');
+    if (this.zip.hasHeaderIssues()) throw new EditError('cannot rewrite ZIP with conflicting entry headers or sizes');
+    // Test the original ZIP rather than the mutable entry objects: setData()
+    // changes their metadata. The current writer normalizes some structures
+    // (e.g. ZIP64, data descriptors, prefixes and trailing bytes); refuse to
+    // silently discard any that were present before the intentional edits.
+    if (!this._originalZipRoundTripExact()) {
+      throw new EditError('cannot rewrite ZIP without changing original container bytes outside the requested edits');
     }
-    return writeArchive(this.zip, {
+    // Prepare replacement entries without mutating the exposed ZIP entries or
+    // flushing pending stream buffers. A failed compressor or invalid entry
+    // must leave callers' existing buffers and pending state untouched.
+    const overrides = new Map([...this._entryOverrides, ...this._streamOverrides]);
+    const stagedEntries = [...this.zip.entries];
+    const indexes = new Map(stagedEntries.map((entry, index) => [entry.name, index]));
+    for (const [path, bytes] of overrides) {
+      const index = indexes.get(path);
+      if (index === undefined) throw new BinaryError(`cannot write unknown entry '${path}'`);
+      const original = stagedEntries[index];
+      const staged = /** @type {import('../zip/reader.js').ZipEntry} */ (
+        Object.assign(Object.create(Object.getPrototypeOf(original)), original)
+      );
+      staged.replacement = bytes;
+      stagedEntries[index] = staged;
+    }
+    const stagedZip = new ZipArchive(this.zip.bytes, stagedEntries, {
+      comment: this.zip.comment,
+      startOffset: this.zip.centralDirectoryOffset,
+      eocdOffset: this.zip.eocdOffset,
+    });
+    const result = writeArchive(stagedZip, {
       compression: options.compression ?? 'preserve',
       deflateRaw: options.deflateRaw,
     });
+    this.flush();
+    for (const [path, bytes] of this._entryOverrides) this.zip.entry(path).setData(bytes);
+    return result;
   }
 
   /** Container summary for `info`. */

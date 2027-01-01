@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CdrArchive,
   CdrDocument,
+  RiffFile,
   buildShapeDocument,
   rgbToCmyk255,
   serializeRiff,
@@ -119,6 +120,31 @@ test('build: riff writer re-serializes every modern corpus stream byte-identical
     checked += 1;
   }
   assert.ok(checked >= 45, `expected most of the corpus, checked ${checked}`);
+});
+
+test('build: whole-file RIFF serialization refuses unparsed data but preserves odd padding', () => {
+  const clean = serializeRiff(listNode('RIFF', [leafNode('odd ', Uint8Array.of(0x42))], 'CDRT'));
+  clean[clean.length - 1] = 0xa5;
+  assert.deepEqual(serializeRiffFile(RiffFile.parse(clean)), clean, 'nonzero pad is preserved when layout is unchanged');
+
+  const extra = new Uint8Array(clean.length + 2);
+  extra.set(clean);
+  extra.set([0xde, 0xad], clean.length);
+  assert.throws(() => serializeRiffFile(RiffFile.parse(extra)), /cannot serialize RIFF file without changing source bytes/);
+  const shortTail = new Uint8Array(clean.length + 2);
+  shortTail.set(clean);
+  shortTail.set([0xde, 0xad], clean.length);
+  new DataView(shortTail.buffer).setUint32(4, shortTail.length - 8, true);
+  assert.throws(() => serializeRiffFile(RiffFile.parse(shortTail)), /cannot serialize RIFF file without changing source bytes/);
+});
+
+test('build: indexed X7 body is not silently serialized as a conventional RIFF tree', () => {
+  const bytes = file('req06_text_sizes/req06_text_sizes_v15.cdr');
+  const doc = CdrDocument.open(bytes);
+  assert.deepEqual(doc.write(), bytes);
+  assert.throws(() => serializeRiffFile(doc.archive.riff()), /cannot serialize RIFF file without changing source bytes/);
+  assert.throws(() => buildShapeDocument(bytes, [{ kind: 'rectangle', box: { x: 0, y: 0, width: 10, height: 10 }, fill: [1, 2, 3] }]),
+    /cannot rebuild template RIFF without changing source bytes/);
 });
 
 test('build: riff writer measures added and removed children', () => {
@@ -313,6 +339,26 @@ test('build: buildShapeDocument places rectangles and ellipses', () => {
   assert.match(svg, /<rect[^>]+width="60"/);
   assert.match(svg, /<ellipse[^>]+rx="20"/);
   assert.match(svg, new RegExp(`fill="${cmykToCss(objects[0].fill)}"`));
+});
+
+test('build: refuses to rebuild templates with unparsed bytes or nonzero RIFF padding', () => {
+  const shapes = [{ kind: /** @type {const} */ ('rectangle'), box: { x: 0, y: 0, width: 10, height: 10 }, fill: /** @type {[number, number, number]} */ ([1, 2, 3]) }];
+  for (const mode of ['after-root', 'inside-root', 'nonzero-pad']) {
+    const archive = CdrArchive.open(file('re10_two_shapes.cdr'));
+    const root = archive.read(archive.rootPath);
+    const suffix = mode === 'nonzero-pad'
+      ? serializeRiff(listNode('RIFF', [leafNode('zzzz', Uint8Array.of(1))], 'CDRT')).subarray(12)
+      : Uint8Array.of(0xde, 0xad);
+    const modified = new Uint8Array(root.length + suffix.length);
+    modified.set(root);
+    modified.set(suffix, root.length);
+    if (mode !== 'after-root') new DataView(modified.buffer).setUint32(4, modified.length - 8, true);
+    if (mode === 'nonzero-pad') modified[modified.length - 1] = 0xa5;
+    archive.replaceEntry(archive.rootPath, modified);
+    const source = archive.toBytes();
+    assert.deepEqual(CdrDocument.open(source).write(), source, 'unmodified document still writes the original bytes');
+    assert.throws(() => buildShapeDocument(source, shapes), /cannot rebuild template RIFF without changing source bytes/, mode);
+  }
 });
 
 test('build: buildShapeDocument keeps the template page setup and layers', () => {

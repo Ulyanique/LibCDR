@@ -63,7 +63,7 @@
 import { inflateZlib } from '../zip/inflate.js';
 import { fourccAt, u32 } from '../binary/reader.js';
 import { RiffFile } from '../riff.js';
-import { BinaryError } from '../errors.js';
+import { BinaryError, ResourceLimitError } from '../errors.js';
 
 /** FourCC of a compressed frame chunk. */
 const CPNG = 'CPng';
@@ -95,9 +95,17 @@ const ZLIB_HEADER = [0x78, 0x9c];
  * Decompress an X7 `riffData.cdr` buffer.
  *
  * @param {Uint8Array} bytes
+ * @param {{maxCpngFrameBytes?: number, maxCpngTotalBytes?: number}} [options]
  * @returns {X7RiffPayload}
  */
-export function decodeX7Riff(bytes) {
+export function decodeX7Riff(bytes, options = {}) {
+  for (const name of ['maxCpngFrameBytes', 'maxCpngTotalBytes']) {
+    const value = options[name];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      throw new RangeError(`${name} must be a non-negative safe integer`);
+    }
+  }
+  const budget = { frame: options.maxCpngFrameBytes ?? Infinity, total: options.maxCpngTotalBytes ?? Infinity, used: 0 };
   /** @type {string[]} */
   const warnings = [];
   /** @type {(X7RiffBlock & {data: Uint8Array})[]} */
@@ -106,7 +114,7 @@ export function decodeX7Riff(bytes) {
   const parts = [];
 
   for (const group of findCmprGroups(bytes)) {
-    for (const block of decodeGroup(bytes, group, warnings)) {
+    for (const block of decodeGroup(bytes, group, warnings, budget)) {
       blocks.push(block);
       parts.push(block.data);
     }
@@ -303,9 +311,10 @@ function findCmprGroups(bytes) {
  * @param {Uint8Array} bytes
  * @param {{start: number, end: number}} group
  * @param {string[]} warnings
+ * @param {{frame: number, total: number, used: number}} budget
  * @returns {(X7RiffBlock & {data: Uint8Array})[]}
  */
-function decodeGroup(bytes, group, warnings) {
+function decodeGroup(bytes, group, warnings, budget) {
   const firstFrame = findCpng(bytes, group.start, group.end);
   if (firstFrame < 0) return [];
 
@@ -325,7 +334,9 @@ function decodeGroup(bytes, group, warnings) {
     if (bytes[frameStart] !== ZLIB_HEADER[0] || bytes[frameStart + 1] !== ZLIB_HEADER[1]) {
       warnings.push(`CPng frame at ${cursor} does not start with a zlib header; skipped`);
     } else {
-      const data = inflateFrame(bytes, frameStart, pair?.uncompressedSize ?? 0, warnings);
+      const maxSize = Math.min(budget.frame, budget.total - budget.used);
+      const data = inflateFrame(bytes, frameStart, pair?.uncompressedSize ?? 0, warnings, maxSize);
+      if (data) budget.used += data.length;
       if (data && data.length > 0) {
         out.push({
           offset: frameStart,
@@ -370,13 +381,16 @@ function findCpng(bytes, from, end) {
  * @param {number} start
  * @param {number} expectedLength
  * @param {string[]} warnings
+ * @param {number} maxSize
  * @returns {Uint8Array|null}
  */
-function inflateFrame(bytes, start, expectedLength, warnings) {
+function inflateFrame(bytes, start, expectedLength, warnings, maxSize) {
   try {
     const data = inflateZlib(bytes.subarray(start), {
       verify: false,
-      sizeHint: expectedLength > 0 ? expectedLength : 1 << 16,
+      // The table is untrusted, and can claim gigabytes for a tiny frame.
+      sizeHint: Math.min(expectedLength > 0 ? expectedLength : 1 << 16, 1 << 16),
+      maxSize,
     });
     if (expectedLength > 0 && data.length !== expectedLength) {
       warnings.push(
@@ -385,6 +399,9 @@ function inflateFrame(bytes, start, expectedLength, warnings) {
     }
     return data;
   } catch (error) {
+    if (error instanceof ResourceLimitError) {
+      throw new ResourceLimitError(`CPng frame at ${start} exceeds maxCpngFrameBytes or maxCpngTotalBytes`, { cause: error });
+    }
     warnings.push(`X7 frame at ${start} could not be inflated: ${error.message}`);
     return null;
   }

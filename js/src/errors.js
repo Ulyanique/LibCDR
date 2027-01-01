@@ -51,6 +51,9 @@ export class CdrError extends Error {
 /** Malformed binary input (bad magic, out of bounds, truncated record). */
 export class BinaryError extends CdrError {}
 
+/** A configured decompression or resource limit was exceeded. */
+export class ResourceLimitError extends BinaryError {}
+
 /** The file is not a CorelDRAW ZCF archive we can handle. */
 export class UnsupportedFormatError extends CdrError {}
 

@@ -158,6 +158,244 @@ test('svg: text is counter-flipped and carries font-size in points', () => {
   assert.match(text[1], /Hello/);
 });
 
+test('svg: size runs preserve escaped text and CRLF split across runs; edits suppress stale runs', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'A&\r\nB<>\n\nC';
+  object._textSizeRuns = { text, baseSize: text.fontSizePt, runs: [
+    { text: 'A&\r', fontSizePt: 12 }, { text: '\nB<>\n\nC', fontSizePt: 24 },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /<tspan font-size="4\.2333">A&amp;<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan font-size="8\.4667">B&lt;&gt;<\/tspan><\/tspan><tspan x="0" dy="1\.2em"><\/tspan><tspan x="0" dy="1\.2em"><tspan font-size="8\.4667">C<\/tspan><\/tspan>/);
+  assertBalanced(svg);
+  text.content = 'changed';
+  assert.doesNotMatch(doc.toSVG(), /<tspan font-size="4\.2333">A&amp;/);
+  text.content = 'A&\r\nB<>\n\nC';
+  text.fontSizePt = 33;
+  assert.doesNotMatch(doc.toSVG(), /<tspan font-size="4\.2333">A&amp;/);
+});
+
+test('svg: same-size face runs override the parent, and changed faces invalidate them', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'A&B'; text.bold = true; text.italic = true;
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: true, baseItalic: true, runs: [
+    { text: 'A&', fontSizePt: 12, bold: false, italic: false },
+    { text: 'B', fontSizePt: 12, bold: true, italic: false },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /font-weight="normal" font-style="normal">A&amp;/);
+  assert.match(svg, /font-weight="bold" font-style="normal">B/);
+  assertBalanced(svg);
+  text.bold = false;
+  assert.doesNotMatch(doc.toSVG(), /font-weight="normal" font-style="normal">A&amp;/);
+  text.bold = true; text.italic = false;
+  assert.doesNotMatch(doc.toSVG(), /font-weight="normal" font-style="normal">A&amp;/);
+});
+
+test('svg: merge independent font-family and face runs, embed run fonts and suppress stale families', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'AB&C';
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: text.bold, baseItalic: text.italic, runs: [
+    { text: 'AB', fontSizePt: 12, bold: false, italic: false },
+    { text: '&C', fontSizePt: 24, bold: true, italic: true },
+  ] };
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'A', fontFamily: 'First Font' }, { text: 'B&C', fontFamily: 'Second Font' },
+  ] };
+  const fontData = new Map([['First Font', Uint8Array.of(0, 1, 0, 0)], ['Second Font', Uint8Array.of(0, 1, 0, 1)]]);
+  const svg = doc.toSVG({ fontData });
+  assert.match(svg, /@font-face \{ font-family: &apos;First Font&apos;/);
+  assert.match(svg, /@font-face \{ font-family: &apos;Second Font&apos;/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" font-family="&apos;First Font&apos;, sans-serif">A/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" font-family="&apos;Second Font&apos;, sans-serif">B/);
+  assert.match(svg, /font-size="8\.4667" font-weight="bold" font-style="italic" font-family="&apos;Second Font&apos;, sans-serif">&amp;C/);
+  assertBalanced(svg);
+  text.fontFamily = 'Changed';
+  const changed = doc.toSVG({ fontData });
+  assert.doesNotMatch(changed, /font-family="&apos;First Font&apos;, sans-serif">A/);
+  assert.doesNotMatch(changed, /@font-face \{ font-family: &apos;Second Font&apos;/);
+  assert.match(changed, /font-size="8\.4667" font-weight="bold" font-style="italic">&amp;C/, 'other run properties survive a family edit');
+  text.fontFamily = object._textFamilyRuns.baseFamily;
+  text.content = 'modified';
+  assert.doesNotMatch(doc.toSVG({ fontData }), /@font-face \{ font-family: &apos;Second Font&apos;/);
+});
+
+test('svg: font-only runs and embedded master-page fonts survive without size runs', () => {
+  const doc = open('re19_text_hello_only');
+  const layer = doc.pages.flatMap(p => p.layers).find(l => l.objects.some(o => o.text));
+  const index = layer.objects.findIndex(o => o.text);
+  const [object] = layer.objects.splice(index, 1);
+  const text = object.text;
+  text.content = 'AB';
+  object._textSizeRuns = null; object._textStyleRuns = null;
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'A', fontFamily: 'Master One' }, { text: 'B', fontFamily: 'Master Two' },
+  ] };
+  assert.ok(doc.masterPage?.layers.length);
+  doc.masterPage.layers[0].objects.push(object);
+  const fontData = new Map([['Master One', Uint8Array.of(0, 1, 0, 0)], ['Master Two', Uint8Array.of(0, 1, 0, 1)]]);
+  assert.doesNotMatch(doc.toSVG({ fontData }), /Master One/);
+  const svg = doc.toSVG({ fontData, includeMasterPage: true });
+  assert.match(svg, /@font-face \{ font-family: &apos;Master One&apos;/);
+  assert.match(svg, /<tspan font-family="&apos;Master One&apos;, sans-serif">A<\/tspan>/);
+  assert.match(svg, /<tspan font-family="&apos;Master Two&apos;, sans-serif">B<\/tspan>/);
+  assertBalanced(svg);
+});
+
+test('svg: RGB color runs merge with other boundaries and edits invalidate only colors', () => {
+  const doc = open('re19_text_hello_only');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  text.content = 'AB&C';
+  object.fill = { space: 'rgb', r: 0, g: 0, b: 102 };
+  object._textStyleRuns = { text, baseSize: text.fontSizePt, baseBold: text.bold, baseItalic: text.italic, runs: [
+    { text: 'AB', fontSizePt: 12, bold: false, italic: false },
+    { text: '&C', fontSizePt: 24, bold: true, italic: true },
+  ] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 0, g: 0, b: 102 } },
+    { text: 'B&C', color: { space: 'rgb', r: 255, g: 0, b: 0 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" fill="#000066">A/);
+  assert.match(svg, /font-size="4\.2333" font-weight="normal" font-style="normal" fill="#ff0000">B/);
+  assert.match(svg, /font-size="8\.4667" font-weight="bold" font-style="italic" fill="#ff0000">&amp;C/);
+  assertBalanced(svg);
+  object._textFamilyRuns = { text, baseFamily: text.fontFamily, runs: [
+    { text: 'AB&', fontFamily: 'First Font' }, { text: 'C', fontFamily: 'Second Font' },
+  ] };
+  const combined = doc.toSVG();
+  assert.match(combined, /font-family="&apos;First Font&apos;, sans-serif" fill="#ff0000">&amp;/);
+  assert.match(combined, /font-family="&apos;Second Font&apos;, sans-serif" fill="#ff0000">C/);
+  object._textFamilyRuns = null;
+  object.fill.r = 5;
+  const changed = doc.toSVG();
+  assert.doesNotMatch(changed, /fill="#ff0000">B/);
+  assert.match(changed, /font-size="8\.4667" font-weight="bold" font-style="italic">&amp;C/, 'independent face runs remain usable');
+  object.fill.r = 0;
+  text.content = 'changed';
+  assert.doesNotMatch(doc.toSVG(), /fill="#ff0000">B/);
+  text.content = 'AB&C';
+  object.fill = { space: 'rgb', r: 1, g: 2, b: 3 };
+  assert.doesNotMatch(doc.toSVG(), /fill="#ff0000">B/);
+  /** @type {any} */ (object.fill).self = object.fill;
+  assert.doesNotThrow(() => doc.toSVG(), 'a cyclic user-edited fill only disables the run snapshot');
+});
+
+test('svg: spot text uses the configured CMYK transform and is reported separately', () => {
+  const doc = open('re19_text_hello_only');
+  const layer = doc.pages.flatMap(p => p.layers).find(l => l.objects.some(o => o.text));
+  const object = layer.objects.find(o => o.text);
+  const text = object.text;
+  text.content = 'AB';
+  const spot = { space: /** @type {const} */ ('cmyk'), c: 0, m: 97, y: 242, k: 0,
+    spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 0, g: 0, b: 0 } }, { text: 'B', color: spot },
+  ] };
+  let calls = 0;
+  const svg = doc.toSVG({ cmykTransform: color => { if (color.spot?.name === 'PANTONE 137 C') calls++; return { r: 17, g: 34, b: 51 }; } });
+  assert.ok(calls > 0);
+  assert.match(svg, /<tspan fill="#112233">B<\/tspan>/);
+  assert.deepEqual(doc.diagnostics().textSpotColors, { objects: 1, segments: 1 });
+  assert.deepEqual(doc.diagnostics().master.textSpotColors, { objects: 0, segments: 0 });
+  layer.objects.splice(layer.objects.indexOf(object), 1);
+  doc.masterPage.layers[0].objects.push(object);
+  assert.deepEqual(doc.diagnostics().textSpotColors, { objects: 0, segments: 0 });
+  assert.deepEqual(doc.diagnostics().master.textSpotColors, { objects: 1, segments: 1 });
+});
+
+test('svg: stroke runs merge with color and line breaks, and reject stale or malformed edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'A\rB';
+  object.stroke = { color: { space: 'rgb', r: 1, g: 2, b: 3 }, widthMm: 2, widthPt: 5 };
+  const stroke = { widthMm: 0.8467, color: { space: /** @type {const} */ ('rgb'), r: 255, g: 255, b: 255 }, caps: 1, join: 1, miterLimit: 45, behindFill: true };
+  const none = { widthMm: 0, color: null, caps: 0, join: 0, miterLimit: 4, behindFill: false };
+  object._textStrokeRuns = { text, strokeSnapshot: JSON.stringify(object.stroke), runs: [{ text: 'A\r', stroke }, { text: 'B', stroke: none }] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A', color: { space: 'rgb', r: 255, g: 0, b: 0 } }, { text: '\rB', color: { space: 'rgb', r: 0, g: 0, b: 255 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /fill="#ff0000" stroke="#ffffff" stroke-width="0\.8467"[^>]*>A<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan fill="#0000ff" stroke="none">B<\/tspan>/);
+  stroke.caps = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick/);
+  assert.doesNotMatch(doc.toSVG(), /stroke="#ffffff"/);
+  assert.match(doc.toSVG(), /fill="#ff0000"/);
+  /** @type {any} */ (object.stroke).self = object.stroke;
+  assert.doesNotThrow(() => doc.toSVG());
+});
+
+test('svg: underline spans merge with colour and lines without leaking to adjacent text', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'A\rB&C';
+  object._textUnderlineRuns = { text, runs: [{ text: 'A\rB', underline: true }, { text: '&C', underline: false }] };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [
+    { text: 'A\r', color: { space: 'rgb', r: 255, g: 0, b: 0 } }, { text: 'B&C', color: { space: 'rgb', r: 0, g: 0, b: 255 } },
+  ] };
+  const svg = doc.toSVG();
+  assert.match(svg, /fill="#ff0000" text-decoration="underline">A<\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="1\.2em"><tspan fill="#0000ff" text-decoration="underline">B<\/tspan><tspan fill="#0000ff">&amp;C<\/tspan>/);
+  object._textUnderlineRuns.runs[0].underline = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|text-decoration="underline"/);
+  assert.match(doc.toSVG(), /fill="#ff0000"/);
+  text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-decoration="underline"/);
+});
+
+test('svg: absolute text leading works with and without runs and invalidates on edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'one\rtwo\rthree';
+  object._textArtisticLineSpacing = { text, content: text.content, spacingMm: 6.0068 };
+  let svg = doc.toSVG();
+  assert.match(svg, /one<tspan x="0" dy="6\.0068">two<\/tspan><tspan x="0" dy="6\.0068">three<\/tspan>/);
+  object._textUnderlineRuns = { text, runs: [{ text: 'one\rtwo', underline: true }, { text: '\rthree', underline: false }] };
+  svg = doc.toSVG();
+  assert.match(svg, /<tspan x="0" dy="6\.0068"><tspan text-decoration="underline">two<\/tspan><\/tspan>/);
+  assert.match(svg, /<tspan x="0" dy="6\.0068"><tspan>three<\/tspan>/);
+  object._textArtisticLineSpacing.spacingMm = /** @type {any} */ ('1" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|dy="6\.0068"/);
+  assert.match(doc.toSVG(), /dy="1\.2em"/);
+  object._textArtisticLineSpacing.spacingMm = 6.0068;
+  text.content = 'edited\rtext';
+  assert.doesNotMatch(doc.toSVG(), /dy="6\.0068"/);
+});
+
+test('svg: artistic anchor applies to each line and invalidates on text edits', () => {
+  const doc = open('re19_text_hello_only');
+  const object = doc.pages.flatMap(p => p.layers).flatMap(l => l.objects).find(o => o.text);
+  const text = object.text;
+  text.content = 'one\rtwo';
+  object._textArtisticAlignment = { text, content: text.content, alignment: 'right' };
+  const svg = doc.toSVG();
+  assert.match(svg, /text-anchor="end"[^>]*>one<tspan x="0" dy="1\.2em">two<\/tspan>/);
+  object._textArtisticAlignment.alignment = 'center';
+  assert.match(doc.toSVG(), /text-anchor="middle"[^>]*>one/);
+  object._textArtisticAlignment.alignment = /** @type {any} */ ('right" onclick="alert(1)');
+  assert.doesNotMatch(doc.toSVG(), /onclick|text-anchor="(?:middle|end)"/);
+  object._textArtisticAlignment.alignment = 'center';
+  text.content = 'edited';
+  assert.doesNotMatch(doc.toSVG(), /text-anchor="middle"[^>]*>edited/);
+  object.text = { ...text, content: 'one\rtwo' };
+  assert.doesNotMatch(doc.toSVG(), /text-anchor="middle"[^>]*>one/);
+});
+
+test('svg: CSS font family quoting escapes quotes, backslashes and control characters', () => {
+  assert.equal(fontStack("A'B\\C\nD"), "'A\\'B\\\\C\\a D', sans-serif");
+});
+
 test('svg: text carries a metric-compatible font stack and real line breaks', () => {
   // The corpus names Arial only; a machine without it must land on a face that
   // keeps the line lengths rather than on the browser's serif default.
@@ -193,6 +431,18 @@ test('svg: multi-page export and page selection', () => {
   const secondOnly = doc.toSVG({ pageIndex: 2 });
   assert.match(secondOnly, /<rect /);
   assert.throws(() => doc.toSVG({ pageIndex: 5 }), /page 5 not found/);
+});
+
+test('svg: a selected page uses its own model size, not the document default', () => {
+  const doc = open('re25_page2');
+  doc.pages[1].size = { width: 150, height: 300 };
+  const svg = doc.toSVG({ pageIndex: 2, background: '#ffffff' });
+  assert.match(svg, /width="150mm" height="300mm" viewBox="0 0 150 300"/);
+  assert.match(svg, /<rect x="0" y="0" width="150" height="300" fill="#ffffff"\/>/);
+  assert.match(svg, /translate\(75 150\) scale\(1 -1\)/);
+  assert.match(doc.toSVG({ pageIndex: 1 }), /width="210mm" height="297mm"/);
+  assert.match(doc.toSVG(), /width="210mm" height="297mm"/, 'a composite retains the shared frame');
+  assert.match(doc.toSVG({ pageIndex: 2, origin: 'bottom-left' }), /translate\(0 300\) scale\(1 -1\)/);
 });
 
 test('svg: content frame widens the viewBox past the sheet', () => {

@@ -11,8 +11,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 
-import { decodeX7Riff, findBitmapsStream, parseBitmaps } from '../src/index.js';
+import { CdrDocument, ResourceLimitError, decodeX7Riff, findBitmapsStream, parseBitmaps } from '../src/index.js';
 
 const u32le = (value) => {
   const bytes = new Uint8Array(4);
@@ -83,6 +84,38 @@ function bitmapsStream() {
   hv.setUint32(12, 40 + record.length + 16 - 8, true); // totalBytes (body after the size word)
   return cat(header, record, new Uint8Array(16));
 }
+
+test('x7 container: CPng budgets bound actual output across groups and reject forged size hints', () => {
+  const bytes = cat(fourcc('RIFF'), u32le(0), fourcc('CDRF'),
+    cmprGroup(frame(new Uint8Array(60))), cmprGroup(frame(new Uint8Array(50))));
+  const payload = decodeX7Riff(bytes, { maxCpngFrameBytes: 60, maxCpngTotalBytes: 110 });
+  assert.equal(payload.inflated.length, 110);
+  assert.throws(() => decodeX7Riff(bytes, { maxCpngFrameBytes: 59 }), ResourceLimitError);
+  assert.throws(() => decodeX7Riff(bytes, { maxCpngTotalBytes: 109 }), ResourceLimitError);
+  assert.throws(() => decodeX7Riff(bytes, { maxCpngTotalBytes: 0 }), ResourceLimitError);
+  assert.throws(() => decodeX7Riff(bytes, { maxCpngFrameBytes: -1 }), /maxCpngFrameBytes/);
+
+  // Inflate hints come from an untrusted table; a huge hint must not cause a
+  // huge allocation or a false rejection when the actual output fits.
+  const forged = bytes.slice();
+  new DataView(forged.buffer).setUint32(28, 0xfffffffe, true);
+  assert.equal(decodeX7Riff(forged, { maxCpngFrameBytes: 60, maxCpngTotalBytes: 110 }).inflated.length, 110);
+});
+
+test('x7 container: limit failures propagate through CdrDocument.open', () => {
+  const name = 'Лист А4 210x297 вертикальный чёрный круг 100x100 мм в центре CMYK 0-0-0-100 версия файла 15.cdr';
+  const x7 = new Uint8Array(readFileSync(new URL(`../../samples/${name}`, import.meta.url)));
+  assert.throws(() => CdrDocument.open(x7, { maxCpngFrameBytes: 100 }), ResourceLimitError);
+  assert.throws(() => CdrDocument.open(x7, { maxCpngTotalBytes: 100 }), ResourceLimitError);
+  assert.ok(CdrDocument.open(x7, { maxCpngTotalBytes: 30910 }).pages.length > 0);
+
+  // A bare RIFF uses the same CPng decoder without a ZIP wrapper.
+  const group = cmprGroup(frame(new Uint8Array(100)));
+  const raw = cat(fourcc('RIFF'), u32le(group.length + 4), fourcc('CDRB'), group);
+  assert.throws(() => CdrDocument.open(raw, { maxCpngFrameBytes: 50 }), ResourceLimitError);
+  assert.throws(() => CdrDocument.open(raw, { maxCpngTotalBytes: 50 }), ResourceLimitError);
+  assert.throws(() => CdrDocument.open(raw, { maxCpngTotalBytes: -1 }), /maxCpngTotalBytes/);
+});
 
 test('x7 container: the body is found beside an X5 bitmap-table frame', () => {
   const { body, sizes } = buildIndexedBody(list('doc ', [

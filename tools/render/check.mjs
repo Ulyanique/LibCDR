@@ -287,10 +287,12 @@ async function main() {
   let jsonPath = null;
   /** @type {string|null} */
   let pngDir = null;
+  let experimentalContainerClips = false;
   for (let at = 0; at < argv.length; at += 1) {
     const arg = argv[at];
     if (arg === '--json') jsonPath = argv[++at] ?? null;
     else if (arg === '--png') pngDir = argv[++at] ?? null;
+    else if (arg === '--experimental-container-clips') experimentalContainerClips = true;
     else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
     else inputs.push(arg);
   }
@@ -317,12 +319,13 @@ async function main() {
       const bytes = await readFile(file);
       const started = Date.now();
       const report = await page.evaluate(
-        async (base64) => /** @type {any} */ (globalThis).__harness.inspect(base64),
-        bytes.toString('base64'),
+        async (base64, experimentalContainerClips) => /** @type {any} */ (globalThis).__harness.inspect(base64, { experimentalContainerClips }),
+        bytes.toString('base64'), experimentalContainerClips,
       );
       const row = formatRow(basename(file), report);
       results.push({
         ...row,
+        experimentalContainerClips,
         ms: Date.now() - started,
         warnings: report.warnings,
         summary: report.summary,

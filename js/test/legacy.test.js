@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CdrArchive, CdrDocument, RiffFile, decodeOutl, decodeFild, decodeTrfd, decodeLoda } from '../src/index.js';
 import { previewPng } from '../../web/fidelity.js';
+import { inspectPreviewDimensions } from '../../tools/inspect-page-loda.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const samples = path.resolve(here, '../../samples');
@@ -148,6 +149,8 @@ test('legacy: bare RIFF documents expose Corel’s DISP thumbnail', () => {
   const preview = previewPng(doc, 1);
   assert.ok(preview, 'a preview is found');
   assert.equal(preview.name, 'DISP');
+  assert.deepEqual(inspectPreviewDimensions(doc, 1), { status: 'available', name: 'DISP', widthPx: 4, heightPx: 4, scope: 'drawing-crop-or-unknown' });
+  assert.deepEqual(inspectPreviewDimensions(doc, 2), { status: 'missing-or-unreadable' });
   const png = Buffer.from(preview.bytes);
   assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   assert.equal(previewPng(doc, 2), null, 'DISP only holds the first page');

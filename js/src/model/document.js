@@ -16,7 +16,7 @@
  * @module model/document
  */
 
-import { EditError } from '../errors.js';
+import { EditError, ResourceLimitError } from '../errors.js';
 import { CdrArchive } from '../container/zcf.js';
 import { collectIndirections, payloadOf } from '../indirection.js';
 import { decodeBbox, decodeObbx, encodeBbox } from '../payload/bbox.js';
@@ -36,6 +36,7 @@ import {
   rectSizeMm,
 } from '../payload/loda.js';
 import { decodeStlt, decodeStltTextStyles, decodeObjectStyleTable } from '../payload/stlt.js';
+import { inspectPageLoda } from '../payload/page-loda.js';
 import { iccCmykTransform } from '../color/icc.js';
 import { decodeTxsm } from '../payload/txsm.js';
 import { decodeSpline } from '../payload/spline.js';
@@ -57,7 +58,6 @@ import {
   extractUtf16StringsAnyParity,
   parseColorString,
   ptToUnits,
-  unitsToPt,
 } from '../payload/common.js';
 import { u32 } from '../binary/reader.js';
 import { pageSizeMm } from '../xml.js';
@@ -115,6 +115,7 @@ const PAGE_CONSUMED = new Set(['flgs', 'spid', 'bbox', 'obbx']);
  */
 
 /** @typedef {{resolved: number, empty: number, unresolved: number, unsupported: number, missing: number[]}} StyleSummary */
+/** @typedef {{unavailable: number, invalid: number, empty: number, skipped: number, truncated: number}} TextSourceIssueCounts */
 
 /** @returns {StyleResolution} */
 function newStyleResolution() {
@@ -159,6 +160,12 @@ export class CdrObject {
      * @type {boolean}
      */
     this.salvaged = init.salvaged ?? false;
+    /** @type {'clpt'|'vect'|null} Source container for a provisionally placed subtree. */
+    this.unplacedVectorContainer = null;
+    /** @type {number|null} Immediate spnd of the root of a provisional container. */
+    this.unplacedVectorId = null;
+    /** @type {{status:'resolved', resourceId:number, sourceObjectId:number}|{status:'unresolved', resourceId:number, reason:string}|null} */
+    this.containerFillLink = null;
     /** @type {string|null} */
     this.name = init.name ?? null;
     /** @type {{x: number, y: number, width: number, height: number}|null} millimetres */
@@ -193,8 +200,27 @@ export class CdrObject {
     this.opacity = init.opacity ?? null;
     /** @type {{kind:'gradient'|'other', fillType:number, source:'inline-json', rendered:false, raw:object}|null} */
     this.transparency = init.transparency ?? null;
-    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null}|null} */
+    /** @type {{content: string, fontFamily: string|null, fontSizePt: number|null, bold: boolean, italic: boolean, spnd: number|null, txtjField: number|null, sourceFrame?: import('../payload/modern-story.js').SourceTextFrame|null, sourceParagraphAlignment?: 'left'|'center'|'right'|'justify'|'force-justify'|null, inferredSpndStyle?: boolean, documentSizeFallback?: boolean}|null} */
     this.text = init.text ?? null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, runs: {text: string, fontSizePt: number}[]}|null} */
+    this._textSizeRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseSize: number|null, baseBold: boolean, baseItalic: boolean, runs: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]}|null} */
+    this._textStyleRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, baseFamily: string|null, runs: {text: string, fontFamily: string}[]}|null} */
+    this._textFamilyRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, fillSnapshot: string, runs: {text: string, color: import('../payload/modern-story.js').TextRunColor}[]}|null} */
+    this._textColorRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, strokeSnapshot: string, runs: {text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]}|null} */
+    this._textStrokeRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, runs: {text: string, underline: boolean}[]}|null} */
+    this._textUnderlineRuns = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, content: string, alignment: 'center'|'right'}|null} */
+    this._textArtisticAlignment = null;
+    /** @type {{text: NonNullable<CdrObject['text']>, content: string, spacingMm: number}|null} */
+    this._textArtisticLineSpacing = null;
+    /** Object-scoped txsm records not fully examined; offsets are RIFF chunk offsets. Empty text is not necessarily an error.
+     * @type {{chunkOffset: number, reason: 'unavailable'|'invalid'|'empty'|'skipped'|'truncated'}[]} */
+    this.textSourceIssues = init.textSourceIssues ?? [];
     /** @type {CdrObject[]} */
     this.children = init.children ?? [];
     /** @type {number|null} raw `flgs` */
@@ -275,6 +301,25 @@ export class CdrObject {
         { x: 0, y: v1 },
       ];
     }
+    // Synthesized shapes have local millimetre dimensions rather than a raw
+    // size section. Preserve an outline for bbox updates after transforms.
+    if (geometry?.type === 'rectangle' && [geometry.localX, geometry.localY, geometry.localWidth, geometry.localHeight].every(Number.isFinite)) {
+      const x = geometry.localX * UNITS_PER_MM;
+      const y = geometry.localY * UNITS_PER_MM;
+      const w = geometry.localWidth * UNITS_PER_MM;
+      const h = geometry.localHeight * UNITS_PER_MM;
+      return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+    }
+    if (geometry?.type === 'ellipse' && !geometry.raw && [geometry.localX, geometry.localY, geometry.localRx, geometry.localRy].every(Number.isFinite)) {
+      const cx = (geometry.localX + geometry.localRx) * UNITS_PER_MM;
+      const cy = (geometry.localY + geometry.localRy) * UNITS_PER_MM;
+      const rx = geometry.localRx * UNITS_PER_MM;
+      const ry = geometry.localRy * UNITS_PER_MM;
+      return Array.from({ length: 72 }, (_, i) => {
+        const angle = i * Math.PI * 2 / 72;
+        return { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) };
+      });
+    }
     if (geometry?.type === 'ellipse' && geometry.raw) {
       const a = geometry.raw.a;
       const b = geometry.raw.b;
@@ -299,6 +344,9 @@ export class CdrObject {
    * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
    */
   aabbWithMatrix(matrix) {
+    if (this.geometry?.type === 'path' && this.geometry.commands?.length) {
+      return curveExtents(this.geometry.commands, matrix);
+    }
     const points = this.localOutline();
     if (!points.length) return null;
     let x1 = Infinity;
@@ -320,6 +368,9 @@ export class CdrObject {
   toJSON() {
     return {
       id: this.id,
+      ...(this.unplacedVectorContainer ? { unplacedVectorContainer: this.unplacedVectorContainer } : {}),
+      ...(this.unplacedVectorId !== null ? { unplacedVectorId: this.unplacedVectorId } : {}),
+      ...(this.containerFillLink ? { containerFillLink: this.containerFillLink } : {}),
       kind: this.kind,
       name: this.name,
       bbox: this.bbox,
@@ -346,6 +397,7 @@ export class CdrObject {
         : null,
       stroke: this.stroke,
       text: this.text,
+      ...(this.textSourceIssues.length ? { textSourceIssues: this.textSourceIssues } : {}),
       flags: this.flags,
       usdn: this.usdn,
       spriteId: this.spriteId,
@@ -444,13 +496,23 @@ const DEFAULT_OPEN_OPTIONS = {
   enrich: true,
 };
 
+// Private provenance of objects and their original retained references. Public
+// object models are mutable, so a matching descriptor alone cannot establish
+// that a caller supplied an object from this document or its own reference.
+/** @type {WeakMap<CdrDocument, WeakMap<CdrObject, {refs: Record<string, object|null>, children: CdrObject[]}>>} */
+const EDIT_PROVENANCE = new WeakMap();
+
 /** A CorelDRAW document. */
 export class CdrDocument {
   /**
    * @param {CdrArchive} archive
-   * @param {{strictMimetype?: boolean, enrich?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, enrich?: boolean, maxBitmapPixels?: number}} [options]
    */
   constructor(archive, options = {}) {
+    EDIT_PROVENANCE.set(this, new WeakMap());
+    if (options.maxBitmapPixels !== undefined && (!Number.isSafeInteger(options.maxBitmapPixels) || options.maxBitmapPixels < 0)) {
+      throw new RangeError('maxBitmapPixels must be a non-negative safe integer');
+    }
     /** @type {CdrArchive} */
     this.archive = archive;
     /** @type {Record<string, any>} */
@@ -527,6 +589,10 @@ export class CdrDocument {
      * @type {Set<number>}
      */
     this._lowered = new Set();
+    /** RIFF text source offsets examined or explicitly skipped while lowering objects. @type {Set<number>} */
+    this._objectTextSourceOffsets = new Set();
+    /** Model page classification by RIFF page offset; not proof of original ownership. @type {Map<number, 'page'|'master'>} */
+    this._riffPageScopes = new Map();
     /**
      * How the document's appearance **style references** resolved. X7 objects
      * carry no colour of their own: each one names a `fild` / `outl` record and
@@ -546,6 +612,27 @@ export class CdrDocument {
     this._embeddedFonts = null;
     this._options = { ...DEFAULT_OPEN_OPTIONS, ...options };
 
+    if (archive.zip) {
+      const encryptionFlags = archive.zip.encryptionFlagSummary();
+      if (encryptionFlags.entries) {
+        this.warnings.push(`ZIP contains ${encryptionFlags.entries} encryption-flagged entry/entries; decoding is unsupported and modified writes are refused`);
+      }
+      const headerIssues = archive.zip.headerIssueSummary();
+      if (headerIssues.entries) {
+        this.warnings.push(`ZIP contains ${headerIssues.entries} entries with conflicting headers or sizes; their payloads and modified writes are unavailable`);
+      }
+      const duplicateNames = archive.zip.duplicateNameSummary();
+      if (duplicateNames.groups) {
+        this.warnings.push(`ZIP contains ${duplicateNames.groups} duplicate entry name(s); this reader selects the last, and object edits and modified writes are refused`);
+      }
+      try {
+        if (!archive._originalZipRoundTripExact()) {
+          this.warnings.push('ZIP container cannot be rewritten byte-exactly before edits; modified writes will be refused');
+        }
+      } catch {
+        this.warnings.push('ZIP container rewrite safety could not be verified');
+      }
+    }
     if (this._options.enrich !== false) {
       this._enrich();
     }
@@ -555,7 +642,7 @@ export class CdrDocument {
    * Open a `.cdr` file from bytes.
    *
    * @param {Uint8Array|ArrayBuffer} input
-   * @param {{strictMimetype?: boolean, enrich?: boolean}} [options]
+   * @param {{strictMimetype?: boolean, verifyZipCrc?: boolean, enrich?: boolean, maxZipEntryBytes?: number, maxZipTotalBytes?: number, maxZipEntries?: number, maxCpngFrameBytes?: number, maxCpngTotalBytes?: number, maxBitmapPixels?: number}} [options]
    * @returns {CdrDocument}
    */
   static open(input, options = {}) {
@@ -584,13 +671,15 @@ export class CdrDocument {
    * viewer can still show that content instead of an empty sheet.
    *
    * @param {number} [pageIndex] 1-based page index
+   * @param {{includeUnplacedVectors?: boolean}} [options]
    * @returns {{x: number, y: number, width: number, height: number}|null}
    */
-  contentBox(pageIndex = null) {
+  contentBox(pageIndex = null, options = {}) {
     /** @type {{x: number, y: number, width: number, height: number}|null} */
     let box = null;
     /** @param {CdrObject} object */
     const visit = (object) => {
+      if (options.includeUnplacedVectors === false && object.unplacedVectorContainer) return;
       if (object.kind !== 'group' && object.kind !== 'guide' && object.bbox) {
         if (object.geometry || object.bitmap || object.text) {
           if (!box) {
@@ -623,12 +712,13 @@ export class CdrDocument {
    * page would show a blank sheet for a file that is full of content.
    *
    * @param {number} pageIndex 1-based page index
+   * @param {{includeUnplacedVectors?: boolean}} [options]
    * @returns {'page'|'content'}
    */
-  pageFrame(pageIndex) {
+  pageFrame(pageIndex, options = {}) {
     const page = this.pages.find((candidate) => candidate.index === pageIndex);
     if (!page?.size) return 'page';
-    const box = this.contentBox(pageIndex);
+    const box = this.contentBox(pageIndex, options);
     if (!box) return 'page';
     const intersects =
       box.x < page.size.width / 2 &&
@@ -666,7 +756,7 @@ export class CdrDocument {
       this._bitmaps = [];
       return this._bitmaps;
     }
-    const parsed = parseBitmaps(bytes);
+    const parsed = parseBitmaps(bytes, { maxPixels: this._options.maxBitmapPixels });
     if (parsed.warnings.length) this.warnings.push(...parsed.warnings);
     this._bitmaps = parsed.bitmaps;
     return this._bitmaps;
@@ -688,11 +778,14 @@ export class CdrDocument {
     if (this._embeddedFonts) return this._embeddedFonts;
     /** @type {string[]} */
     let families = [];
-    try {
-      const table = this.archive.read('font/fontTable.dat');
-      if (table) families = embeddedFontNames(table);
-    } catch {
-      /* an unreadable table just means no names to report */
+    if (this.archive.has('font/fontTable.dat')) {
+      try {
+        const table = this.archive.read('font/fontTable.dat');
+        if (table) families = embeddedFontNames(table);
+      } catch (error) {
+        if (error instanceof ResourceLimitError) throw error;
+        this._warnOnce(`embedded font table could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     const embeddings = (this.archive.entries ?? [])
       .filter((entry) => /^embed\/embedding\d+$/i.test(entry.name ?? ''))
@@ -704,14 +797,23 @@ export class CdrDocument {
           if (decoded) {
             info.format = decoded.format;
             info.family = decoded.family;
+            if (!decoded.family) this._warnOnce(`embedded font '${entry.name}' has no recognised family; SVG embedding may be unavailable`);
+          } else {
+            this._warnOnce(`embedded font '${entry.name}' could not be decoded`);
           }
-        } catch {
-          /* a payload that does not decode keeps its nulls */
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          this._warnOnce(`embedded font '${entry.name}' could not be read: ${error instanceof Error ? error.message : String(error)}`);
         }
         return info;
       });
     this._embeddedFonts = { families, embeddings };
     return this._embeddedFonts;
+  }
+
+  /** Record a recoverable parsing warning once, even across repeated reads. @private */
+  _warnOnce(message) {
+    if (!this.warnings.includes(message)) this.warnings.push(message);
   }
 
   /**
@@ -725,8 +827,12 @@ export class CdrDocument {
   embeddedFontBytes(entry) {
     try {
       const payload = this.archive.read(entry);
-      return payload ? extractEmbeddedFontData(payload) : null;
-    } catch {
+      const font = payload ? extractEmbeddedFontData(payload) : null;
+      if (!font) this._warnOnce(`embedded font '${entry}' could not be decoded`);
+      return font;
+    } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
+      this._warnOnce(`embedded font '${entry}' could not be read: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -768,6 +874,78 @@ export class CdrDocument {
   }
 
   /**
+   * Compare provisional page-level size arguments to current model sizes.
+   * Records remain unknown and never alter page sizes or rendering. A raw-RIFF
+   * page may deliberately use a frame around artwork instead of a paper size.
+   * @private
+   */
+  _pageSizeCandidates() {
+    /** @type {{page: number, modelMm: {width: number, height: number}, candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]} */
+    const conflicts = [];
+    const result = { inspected: 0, candidates: 0, unresolved: 0, conflicts };
+    if (!this.rootRiff || (this.version?.coreVersion ?? 0) < 600) return result;
+    for (const page of this.pages) {
+      for (const entry of /** @type {any[]} */ (page.unknown)) {
+        // Only the observed page descriptor; do not assume other nested loda
+        // records have page-level semantics.
+        if (entry?.name !== 'loda' || entry.path !== 'lgob/loda') continue;
+        result.inspected++;
+        let bytes;
+        try {
+          bytes = entry.stream ? this.archive.streamByPath(entry.stream) : this.rootRiff.bytes;
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          result.unresolved++;
+          continue;
+        }
+        if (!bytes || !Number.isSafeInteger(entry.offset) || !Number.isSafeInteger(entry.size) ||
+            entry.offset < 0 || entry.size < 0 || entry.offset > bytes.length || entry.size > bytes.length - entry.offset) {
+          result.unresolved++;
+          continue;
+        }
+        const parsed = inspectPageLoda(bytes.subarray(entry.offset, entry.offset + entry.size));
+        if (parsed.status === 'unresolved') { result.unresolved++; continue; }
+        if (parsed.status !== 'candidate') continue;
+        result.candidates++;
+        const modelMm = page.size ?? this.pageSizeMm();
+        if (Math.abs(modelMm.width - parsed.widthMm) <= 0.01 && Math.abs(modelMm.height - parsed.heightMm) <= 0.01) continue;
+        conflicts.push({ page: page.index, modelMm: { ...modelMm },
+          candidateMm: { width: parsed.widthMm, height: parsed.heightMm },
+          stream: entry.stream ?? null, offset: entry.offset, rawRiff: this.archive.layout === 'raw-riff' });
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Inventory txsm leaves which no lowered object's own-scope walk examined.
+   * Page scopes reflect the model's existing classification, not proven ownership.
+   * Unknown layouts may have a RIFF tree without an object/page lowering pass.
+   * @private
+   * @returns {{available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
+   *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}}
+   */
+  _unassignedTextSources() {
+    /** @type {{available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
+     *   examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean}} */
+    const result = { available: Boolean(this.rootRiff?.root), riffWarnings: this.rootRiff?.warnings.length ?? 0,
+      page: 0, master: 0, outside: 0, unknown: 0, examples: [], truncated: false };
+    if (!this.rootRiff?.root) return result;
+    for (const chunk of this.rootRiff.root.walk()) {
+      if (chunk.isList || chunk.name !== 'txsm' || this._objectTextSourceOffsets.has(chunk.offset)) continue;
+      let parentPage = chunk.parent;
+      while (parentPage && !(parentPage.isList && parentPage.form === 'page')) parentPage = parentPage.parent;
+      const scope = parentPage ? (this._riffPageScopes.get(parentPage.offset) ?? 'unknown') : 'outside';
+      result[scope] += 1;
+      if (result.examples.length < 20) {
+        result.examples.push({ chunkOffset: chunk.offset, pageOffset: parentPage?.offset ?? null,
+          parentForm: chunk.parent?.form ?? null, scope });
+      } else result.truncated = true;
+    }
+    return result;
+  }
+
+  /**
    * What the parser found and what it could not name.
    *
    * A viewer shows a page; when a page looks empty, the useful question is
@@ -778,18 +956,39 @@ export class CdrDocument {
    * which is the shopping list for the next decoder.
    *
    * Guides (`kind: 'guide'`, chunk type 22) and the master page are reported
-   * separately: they are drawing furniture Corel never prints, and counting
-   * them as "unsupported" would make every file look broken.
+   * separately. A master page can contain both drawing furniture and drawable
+   * content; whether that content belongs on a particular page is not inferred.
    *
    * @returns {{pages: number, layers: number, objects: number, drawable: number,
-   *   groups: number, unsupported: number, salvaged: number, types: Record<string, number>,
+   *   groups: number, unsupported: number, salvaged: number, unplacedVectorObjects: number, types: Record<string, number>,
+   *   containerFills: {resolved: number, unresolved: number, nested: number, rendered: false},
    *   kinds: Record<string, number>, guides: number, outsidePage: number,
    *   contentBox: {x: number, y: number, width: number, height: number}|null,
-   *   master: {objects: number, drawable: number, chunks: number},
+   *   master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
+   *     unknownChunks: {name: string, path: string, count: number, size: number}[],
+   *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+   *     textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *     textSpotColors: {objects: number, segments: number}},
    *   styles: {fill: StyleSummary, outline: StyleSummary, style: StyleSummary},
    *   spotColors: {objects: number, tinted: number, missingAlternate: number},
+   *   textSpotColors: {objects: number, segments: number},
    *   transparencyEffects: {gradient: number, other: number},
-   *   unknownChunks: {name: string, path: string, count: number, size: number}[]}}
+   *   geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
+   *   textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+   *   textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number},
+   *   textDecoding: {textObjects: number, sourceIssues: TextSourceIssueCounts},
+   *   textLinks: {checked: false, svgExports: false},
+   *   unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
+   *     examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
+   *   zipDuplicateEntries: {available: boolean, groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean},
+   *   zipEncryptionFlags: {available: boolean, entries: number, examples: {name: string, flags: number, localFlags: number, nameTruncated: boolean}[], truncated: boolean},
+   *   zipHeaderIssues: {available: boolean, entries: number, localSizeComparisonSkipped: number, examples: {name: string, issues: string[], nameTruncated: boolean}[], truncated: boolean},
+   *   pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
+   *     conflicts: {page: number, modelMm: {width: number, height: number},
+   *       candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
+   *   embeddedFonts: {families: number, embeddings: number},
+   *   unknownChunks: {name: string, path: string, count: number, size: number}[],
+   *   warnings: string[]}}
    *
    * `styles` counts how every `fillId` / `outlineId` reference resolved:
    * `resolved` (a colour or a width came back), `empty` (the record exists and
@@ -806,11 +1005,19 @@ export class CdrDocument {
       unsupported: 0,
       guides: 0,
       salvaged: 0,
+      unplacedVectorObjects: 0,
+      containerFills: { resolved: 0, unresolved: 0, nested: 0, rendered: /** @type {const} */ (false) },
+      warnings: [...this.warnings],
       types: {},
       kinds: {},
       outsidePage: 0,
       contentBox: null,
-      master: { objects: 0, drawable: 0, chunks: 0 },
+      master: { objects: 0, drawable: 0, unsupported: 0, guides: 0, chunks: 0,
+        unknownChunks: /** @type {{name: string, path: string, count: number, size: number}[]} */ ([]),
+        textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
+        textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, paragraphFrameStyleJsonParsed: 0, paragraphFrameStyleJsonUnresolved: 0, uniformStyleObjects: 0 },
+        textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
+        textSpotColors: { objects: 0, segments: 0 } },
       styles: {
         fill: summarizeStyles(this._styles.fill),
         outline: summarizeStyles(this._styles.outline),
@@ -818,26 +1025,53 @@ export class CdrDocument {
       },
       unknownChunks: [],
       // Spot identities survive in inline JSON, but rendering uses an
-      // approximate process alternate and does not yet apply spot tint.
+      // approximate process alternate. The SVG renderer approximates tint only
+      // for CMYK alternatives; the original channels remain unchanged.
       spotColors: { objects: 0, tinted: 0, missingAlternate: 0 },
+      // Lower-bound inventory of decoded full-tint spot text runs, not all spots.
+      textSpotColors: { objects: 0, segments: 0 },
       transparencyEffects: { gradient: 0, other: 0 },
+      geometryFallbacks: { shifted: 0, stretched: 0, synthesized: 0 },
+      textFallbacks: { spndStyle: 0, documentSize: 0, missingSize: 0 },
+      textLayout: { paragraphFrames: 0, paragraphFrameSizeDecoded: 0, paragraphFrameSizeUnresolved: 0, paragraphFrameStyleJsonParsed: 0, paragraphFrameStyleJsonUnresolved: 0, uniformStyleObjects: 0 },
+      textDecoding: { textObjects: 0, sourceIssues: { unavailable: 0, invalid: 0, empty: 0, skipped: 0, truncated: 0 } },
+      // This is a document-wide capability limitation, not detection of links.
+      textLinks: { checked: /** @type {const} */ (false), svgExports: /** @type {const} */ (false) },
+      unassignedTextSources: this._unassignedTextSources(),
+      zipDuplicateEntries: this.archive.zip
+        ? { available: true, ...this.archive.zip.duplicateNameSummary() }
+        : { available: false, groups: 0, extraEntries: 0, examples: [], truncated: false },
+      zipEncryptionFlags: this.archive.zip
+        ? { available: true, ...this.archive.zip.encryptionFlagSummary() }
+        : { available: false, entries: 0, examples: [], truncated: false },
+      zipHeaderIssues: this.archive.zip
+        ? { available: true, ...this.archive.zip.headerIssueSummary() }
+        : { available: false, entries: 0, localSizeComparisonSkipped: 0, examples: [], truncated: false },
+      pageSizeCandidates: this._pageSizeCandidates(),
       embeddedFonts: { families: 0, embeddings: 0 },
     };
     const embedded = this.embeddedFonts();
     report.embeddedFonts = { families: embedded.families.length, embeddings: embedded.embeddings.length };
+    // Font decoding is lazy and may have added warnings during this call.
+    report.warnings = [...this.warnings];
     /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
     const chunks = new Map();
-    /** @param {any[]} unknown */
-    const noteChunks = (unknown) => {
+    /** @type {Map<string, {name: string, path: string, count: number, size: number}>} */
+    const masterChunks = new Map();
+    /**
+     * @param {any[]} unknown
+     * @param {Map<string, {name: string, path: string, count: number, size: number}>} [target]
+     */
+    const noteChunks = (unknown, target = chunks) => {
       for (const entry of unknown ?? []) {
         if (!entry?.name) continue;
         const key = `${entry.path}|${entry.name}`;
-        const seen = chunks.get(key);
+        const seen = target.get(key);
         if (seen) {
           seen.count += 1;
           seen.size += entry.size ?? 0;
         } else {
-          chunks.set(key, {
+          target.set(key, {
             name: entry.name,
             path: entry.path ?? entry.name,
             count: 1,
@@ -846,12 +1080,50 @@ export class CdrDocument {
         }
       }
     };
+    /** @param {CdrObject} object @param {{objects: number, segments: number}} target */
+    const noteTextSpots = (object, target) => {
+      const runs = object._textColorRuns?.runs;
+      const segments = Array.isArray(runs) ? runs.filter(run => run?.color?.spot).length : 0;
+      if (segments) { target.objects++; target.segments += segments; }
+    };
+    /** @param {CdrObject} object */
+    const noteContainerFill = object => {
+      if (!object.loda?.containerFill) return;
+      if (object.containerFillLink?.status === 'resolved') report.containerFills.resolved++;
+      else report.containerFills.unresolved++;
+      if (object.unplacedVectorContainer) report.containerFills.nested++;
+    };
     /** @param {any} object */
     const visit = (object) => {
+      noteContainerFill(object);
       report.objects += 1;
       report.kinds[object.kind ?? 'unknown'] = (report.kinds[object.kind ?? 'unknown'] ?? 0) + 1;
       if (object.kind === 'group') report.groups += 1;
       if (object.salvaged) report.salvaged += 1;
+      if (object.unplacedVectorContainer) report.unplacedVectorObjects += 1;
+      if (object.geometry?.fittedOrigin) report.geometryFallbacks.shifted += 1;
+      if (object.geometry?.fittedToBox) report.geometryFallbacks.stretched += 1;
+      if (object.geometry?.synthesized) report.geometryFallbacks.synthesized += 1;
+      for (const issue of object.textSourceIssues ?? []) {
+        if (Object.hasOwn(report.textDecoding.sourceIssues, issue.reason)) report.textDecoding.sourceIssues[issue.reason] += 1;
+      }
+      if (object.text?.inferredSpndStyle) report.textFallbacks.spndStyle += 1;
+      if (object.text?.documentSizeFallback) report.textFallbacks.documentSize += 1;
+      if (object.text && !object.text.fontSizePt) report.textFallbacks.missingSize += 1;
+      // Type 6 is paragraph text. The SVG exporter does not reflow or align
+      // its content within the Corel text frame, even when text is decoded.
+      if (object.text) {
+        noteTextSpots(object, report.textSpotColors);
+        report.textLayout.uniformStyleObjects += 1;
+        report.textDecoding.textObjects += 1;
+        if (object.loda?.typeCode === 6) {
+          report.textLayout.paragraphFrames += 1;
+          if (object.loda.paragraphFrame?.status === 'decoded') report.textLayout.paragraphFrameSizeDecoded += 1;
+          else report.textLayout.paragraphFrameSizeUnresolved += 1;
+          if (object.text.sourceFrame?.style.status === 'parsed') report.textLayout.paragraphFrameStyleJsonParsed += 1;
+          else report.textLayout.paragraphFrameStyleJsonUnresolved += 1;
+        }
+      }
       if (object.transparency?.kind === 'gradient') report.transparencyEffects.gradient += 1;
       else if (object.transparency?.kind === 'other') report.transparencyEffects.other += 1;
       // Inspect the original descriptors, including spot inks whose alternate
@@ -901,21 +1173,47 @@ export class CdrDocument {
       noteChunks(page.unknown);
     }
     if (this.masterPage) {
-      // The master page's chunks are counted, not listed: its guides are not
-      // drawing content, and naming them as "not understood" on a blank file
-      // would point the next decoder at paper furniture.
+      // Keep master uncertainties separate: some records may be guides or
+      // page furniture, but others may be real content we do not understand.
+      /** @param {any[]} unknown */
+      const noteMasterChunks = (unknown) => {
+        report.master.chunks += (unknown ?? []).length;
+        noteChunks(unknown, masterChunks);
+      };
       /** @param {any} object */
       const visitMaster = (object) => {
+        noteContainerFill(object);
         report.master.objects += 1;
-        if (object.geometry || object.bitmap || object.text) report.master.drawable += 1;
-        report.master.chunks += (object.unknown ?? []).length;
+        const hasShape = Boolean(object.geometry || object.bitmap || object.text);
+        if (object.kind === 'guide') report.master.guides += 1;
+        else if (hasShape) report.master.drawable += 1;
+        else if (object.kind !== 'group' || (object.children ?? []).length === 0) report.master.unsupported += 1;
+        for (const issue of object.textSourceIssues ?? []) {
+          if (Object.hasOwn(report.master.textDecoding.sourceIssues, issue.reason)) report.master.textDecoding.sourceIssues[issue.reason] += 1;
+        }
+        if (object.text?.inferredSpndStyle) report.master.textFallbacks.spndStyle += 1;
+        if (object.text?.documentSizeFallback) report.master.textFallbacks.documentSize += 1;
+        if (object.text && !object.text.fontSizePt) report.master.textFallbacks.missingSize += 1;
+        if (object.text) {
+          noteTextSpots(object, report.master.textSpotColors);
+          report.master.textLayout.uniformStyleObjects += 1;
+          report.master.textDecoding.textObjects += 1;
+          if (object.loda?.typeCode === 6) {
+            report.master.textLayout.paragraphFrames += 1;
+            if (object.loda.paragraphFrame?.status === 'decoded') report.master.textLayout.paragraphFrameSizeDecoded += 1;
+            else report.master.textLayout.paragraphFrameSizeUnresolved += 1;
+            if (object.text.sourceFrame?.style.status === 'parsed') report.master.textLayout.paragraphFrameStyleJsonParsed += 1;
+            else report.master.textLayout.paragraphFrameStyleJsonUnresolved += 1;
+          }
+        }
+        noteMasterChunks(object.unknown);
         for (const child of object.children ?? []) visitMaster(child);
       };
       for (const layer of this.masterPage.layers) {
-        report.master.chunks += (layer.unknown ?? []).length;
+        noteMasterChunks(layer.unknown);
         for (const object of layer.objects) visitMaster(object);
       }
-      report.master.chunks += (this.masterPage.unknown ?? []).length;
+      noteMasterChunks(this.masterPage.unknown);
     }
     // Drawable objects that fall outside their sheet entirely (the whole
     // drawing can live on the pasteboard in modern files): decoded and
@@ -946,6 +1244,9 @@ export class CdrDocument {
     }
     report.contentBox = this.contentBox();
     report.unknownChunks = [...chunks.values()].sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+    );
+    report.master.unknownChunks = [...masterChunks.values()].sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name),
     );
     return report;
@@ -1045,11 +1346,122 @@ export class CdrDocument {
   // ────────────────────────────────────────────────────────────────────────────
 
   /**
+   * Refuse edits whose known RIFF descriptor ranges may be shared. All 16-byte
+   * leaf records are candidates, so this can conservatively reject false
+   * positives and cannot prove that opaque records do not contain references.
+   * @private
+   * @param {{stream: string, offset: number, size: number, chunkOffset?: number}[]} refs
+   */
+  _assertExclusivePayloads(refs) {
+    if (!refs.length) return;
+    if (this.archive.zip?.hasDuplicateNames()) {
+      throw new EditError('cannot edit object in ZIP with duplicate entry names; readers may select different entries');
+    }
+    if (this.archive.zip?.encryptionFlagSummary().entries) {
+      throw new EditError('cannot edit object in ZIP with encryption-related flags; entry handling is unsupported');
+    }
+    if (this.archive.zip?.hasHeaderIssues()) {
+      throw new EditError('cannot edit object in ZIP with conflicting entry headers or sizes');
+    }
+    if (!this.rootRiff || this.rootRiff.warnings.length || this.archive._hasPendingReferenceIndexEdit()) {
+      throw new EditError('cannot verify payload ownership: RIFF index or stream mapping is unavailable, has warnings, or has pending edits');
+    }
+    const targetStreams = new Set(refs.map(ref => ref.stream));
+    /** @type {Map<string, {start: number, end: number, chunkOffset: number, name: string}[]>} */
+    const byStream = new Map();
+    for (const entry of this._indirections.values()) {
+      const path = entry.target.path;
+      if (!path || !targetStreams.has(path) || entry.record.isImmediate || entry.record.size === 0) continue;
+      const list = byStream.get(path) ?? [];
+      list.push({ start: entry.record.offset, end: entry.record.offset + entry.record.size,
+        chunkOffset: entry.chunk.offset, name: entry.chunkId });
+      byStream.set(path, list);
+    }
+    // Prefix maxima allow each overlap query to skip its own descriptor in
+    // O(log n), even when many ranges are nested or share the same start.
+    /** @type {Map<string, {start: number, first: any, second: any}[]>} */
+    const indexes = new Map();
+    for (const [path, list] of byStream) {
+      list.sort((a, b) => a.start - b.start || a.chunkOffset - b.chunkOffset);
+      let first = null, second = null;
+      indexes.set(path, list.map(item => {
+        if (!first || item.end > first.end) { second = first; first = item; }
+        else if (!second || item.end > second.end) second = item;
+        return { start: item.start, first, second };
+      }));
+    }
+    for (const ref of refs) {
+      const own = this._indirections.get(ref.chunkOffset);
+      if (!own || own.record.isImmediate || own.target.path !== ref.stream ||
+          own.record.offset !== ref.offset || own.record.size !== ref.size) {
+        throw new EditError('cannot verify payload ownership: reference does not match its original RIFF descriptor');
+      }
+      if (!ref.size) continue;
+      const index = indexes.get(ref.stream) ?? [];
+      let lo = 0, hi = index.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (index[mid].start < ref.offset + ref.size) lo = mid + 1;
+        else hi = mid;
+      }
+      if (!lo) continue;
+      const best = index[lo - 1];
+      const other = best.first?.chunkOffset === ref.chunkOffset ? best.second : best.first;
+      if (other && other.end > ref.offset) {
+        throw new EditError(`payload may overlap '${other.name}' at RIFF @${other.chunkOffset} in '${ref.stream}'; editing refused`);
+      }
+    }
+  }
+
+  /**
+   * Check the object identity and retained references captured when it was
+   * lowered. RIFF overlap checks remain necessary; this does not prove that
+   * opaque data cannot reference the payload.
+   * @private
+   * @param {CdrObject} object
+   * @param {string[]} keys
+   * @param {boolean} [checkChildren]
+   */
+  _assertEditableObject(object, keys, checkChildren = false) {
+    const original = object && EDIT_PROVENANCE.get(this)?.get(object);
+    if (!original) throw new EditError('object does not belong to this document');
+    for (const key of keys) {
+      const expected = original.refs[key];
+      const actual = object.refs?.[key];
+      if (!expected && !actual) continue;
+      if (!expected || !actual || ['stream', 'offset', 'size', 'chunkOffset', 'descriptorOffset'].some(field => expected[field] !== actual[field])) {
+        throw new EditError(`object ${key} payload reference changed since parsing`);
+      }
+    }
+    if (checkChildren && (!Array.isArray(object.children) || object.children.length !== original.children.length ||
+      object.children.some((child, index) => child !== original.children[index]))) {
+      throw new EditError('object children changed since parsing; recursive translation refused');
+    }
+  }
+
+  /** @private @param {CdrObject} object @param {import('../payload/trfd.js').AffineMatrix} matrix */
+  _assertCurrentMatrix(object, matrix) {
+    const previous = object.transform?.matrix;
+    if (!previous || ['xx', 'xy', 'tx', 'yx', 'yy', 'ty'].some(key => previous[key] !== matrix[key])) {
+      throw new EditError('transform matrix changed outside the object editor; write and reopen the document');
+    }
+  }
+
+  /** @private @param {CdrObject} object @param {{x: number, y: number, width: number, height: number}} box */
+  _assertCurrentBox(object, box) {
+    const previous = object.bbox;
+    if (!previous || ['x', 'y', 'width', 'height'].some(key => previous[key] !== box[key])) {
+      throw new EditError('bounding box changed outside the object editor; write and reopen the document');
+    }
+  }
+
+  /**
    * Translate an object (and, for groups, its children) by millimetres.
    *
-   * Patches the object's `trfd` matrix (`tx`/`ty`) and its `bbox` corners in the
-   * page stream, keeping every other byte intact — the same surgical approach
-   * validated in Rust on `re02 → re11`.
+   * Prepares the object's and descendants' `trfd`/`bbox` changes on copies,
+   * verifies them and commits only after all target payloads pass validation.
+   * Overlap among target payloads is rejected. Other objects or unparsed data
+   * may still reference the same bytes; this does not establish ownership.
    *
    * @param {CdrObject} object
    * @param {number} dxMm
@@ -1059,32 +1471,88 @@ export class CdrDocument {
   translateObjectMm(object, dxMm, dyMm) {
     const dxUnits = Math.round(dxMm * UNITS_PER_MM);
     const dyUnits = Math.round(dyMm * UNITS_PER_MM);
+    if (!Number.isSafeInteger(dxUnits) || !Number.isSafeInteger(dyUnits)) {
+      throw new EditError('translation must be finite and within safe integer units');
+    }
+    /** @type {Map<string, Uint8Array>} */
+    const copies = new Map();
+    /** @type {{stream: string, start: number, end: number}[]} */
+    const ranges = [];
+    /** @type {{stream: string, offset: number, size: number, chunkOffset?: number}[]} */
+    const targetRefs = [];
+    /** @type {{target: CdrObject, transform?: any, bbox?: any}[]} */
+    const updates = [];
+    /** @param {{stream: string, offset: number, size: number}} ref */
+    const viewFor = (ref) => {
+      if (typeof ref.stream !== 'string' || !Number.isSafeInteger(ref.offset) || !Number.isSafeInteger(ref.size) || ref.offset < 0 || ref.size < 0) {
+        throw new EditError('invalid payload reference for translation');
+      }
+      let stream = copies.get(ref.stream);
+      if (!stream) {
+        const original = this.archive.streamByPath(ref.stream);
+        if (!original) throw new EditError(`stream not found: '${ref.stream}'`);
+        stream = Uint8Array.from(original);
+        copies.set(ref.stream, stream);
+      }
+      if (ref.offset > stream.length || ref.size > stream.length - ref.offset) {
+        throw new EditError(`payload out of bounds in '${ref.stream}'`);
+      }
+      if (ref.size) ranges.push({ stream: ref.stream, start: ref.offset, end: ref.offset + ref.size });
+      targetRefs.push(ref);
+      return stream.subarray(ref.offset, ref.offset + ref.size);
+    };
     /** @param {CdrObject} target */
-    const apply = (target) => {
+    const prepare = (target) => {
+      this._assertEditableObject(target, ['trfd', 'bbox'], true);
+      /** @type {{target: CdrObject, transform?: any, bbox?: any}} */
+      const update = { target };
       const trfdRef = target.refs.trfd;
       if (trfdRef) {
-        const stream = this.archive.mutableStream(trfdRef.stream);
-        const view = stream.subarray(trfdRef.offset, trfdRef.offset + trfdRef.size);
+        const view = viewFor(trfdRef);
         const { matrix } = decodeTrfd(view);
-        if (matrix) {
-          patchTrfdMatrix(view, { tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits });
-          target.transform = {
-            matrix: { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits },
-            ...transformProperties({ ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits }),
-          };
+        if (!matrix) throw new EditError('trfd has no matrix to translate');
+        this._assertCurrentMatrix(target, matrix);
+        const next = { ...matrix, tx: matrix.tx + dxUnits, ty: matrix.ty + dyUnits };
+        if (!Number.isFinite(next.tx) || !Number.isFinite(next.ty)) throw new EditError('translated matrix is not finite');
+        patchTrfdMatrix(view, { tx: next.tx, ty: next.ty });
+        const decoded = decodeTrfd(view).matrix;
+        if (!decoded || Object.keys(next).some(key => decoded[key] !== next[key])) {
+          throw new EditError('trfd translation could not be verified');
         }
+        update.transform = { matrix: next, ...transformProperties(next) };
       }
       const bboxRef = target.refs.bbox;
       if (bboxRef) {
-        const stream = this.archive.mutableStream(bboxRef.stream);
-        const view = stream.subarray(bboxRef.offset, bboxRef.offset + bboxRef.size);
+        const view = viewFor(bboxRef);
+        const currentBox = decodeBbox(view);
+        this._assertCurrentBox(target, currentBox);
+        const { quad } = currentBox;
+        const coordinates = [quad.x1 + dxUnits, quad.y1 + dyUnits, quad.x2 + dxUnits, quad.y2 + dyUnits];
+        if (coordinates.some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
+          throw new EditError('translated bbox exceeds signed 32-bit coordinates');
+        }
         patchBboxTranslate(view, dxUnits, dyUnits);
         const decoded = decodeBbox(view);
-        target.bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
+        update.bbox = { x: decoded.x, y: decoded.y, width: decoded.width, height: decoded.height };
       }
-      for (const child of target.children) apply(child);
+      updates.push(update);
+      for (const child of target.children) prepare(child);
     };
-    apply(object);
+    prepare(object);
+    ranges.sort((a, b) => a.stream < b.stream ? -1 : a.stream > b.stream ? 1 : a.start - b.start || a.end - b.end);
+    for (let i = 1; i < ranges.length; i++) {
+      const previous = ranges[i - 1];
+      const current = ranges[i];
+      if (current.stream === previous.stream && current.start < previous.end && current.end > current.start) {
+        throw new EditError(`overlapping payloads in '${current.stream}' during translation`);
+      }
+    }
+    this._assertExclusivePayloads(targetRefs);
+    this.archive._commitStreamCopies(copies);
+    for (const update of updates) {
+      if (update.transform) update.target.transform = update.transform;
+      if (update.bbox) update.target.bbox = update.bbox;
+    }
     return object;
   }
 
@@ -1106,34 +1574,21 @@ export class CdrDocument {
    *        `center` in page units (defaults to the bbox centre).
    */
   rotateObjectDeg(object, degrees, options = {}) {
-    const ref = object.refs.trfd;
-    if (!ref) throw new EditError('object has no retained trfd payload');
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const { matrix } = decodeTrfd(view);
-    if (!matrix) throw new EditError('trfd has no matrix');
-
-    const center = options.center ?? this._bboxCenterUnits(object);
-    const radians = (degrees * Math.PI) / 180;
-    const cos = Math.cos(radians);
-    const sin = Math.sin(radians);
-    // R_c · M with R_c = translate(c) · R(θ) · translate(-c).
-    const next = {
-      xx: cos * matrix.xx + -sin * matrix.yx,
-      xy: cos * matrix.xy + -sin * matrix.yy,
-      tx: center.x + cos * (matrix.tx - center.x) - sin * (matrix.ty - center.y),
-      yx: sin * matrix.xx + cos * matrix.yx,
-      yy: sin * matrix.xy + cos * matrix.yy,
-      ty: center.y + sin * (matrix.tx - center.x) + cos * (matrix.ty - center.y),
-    };
-    patchTrfdMatrix(view, next);
-    object.transform = { matrix: next, ...transformProperties(next) };
-
-    if (options.updateBbox !== false && object.refs.bbox) {
-      const aabb = object.aabbWithMatrix(next);
-      if (aabb) this._writeBbox(object, aabb);
-    }
-    return object;
+    if (!Number.isFinite(degrees)) throw new EditError('rotation must be finite');
+    return this._stageMatrixTransform(object, options, (matrix, center) => {
+      const radians = (degrees * Math.PI) / 180;
+      const cos = Math.cos(radians);
+      const sin = Math.sin(radians);
+      // R_c · M with R_c = translate(c) · R(θ) · translate(-c).
+      return {
+        xx: cos * matrix.xx + -sin * matrix.yx,
+        xy: cos * matrix.xy + -sin * matrix.yy,
+        tx: center.x + cos * (matrix.tx - center.x) - sin * (matrix.ty - center.y),
+        yx: sin * matrix.xx + cos * matrix.yx,
+        yy: sin * matrix.xy + cos * matrix.yy,
+        ty: center.y + sin * (matrix.tx - center.x) + cos * (matrix.ty - center.y),
+      };
+    });
   }
 
   /**
@@ -1145,27 +1600,99 @@ export class CdrDocument {
    * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} [options]
    */
   scaleObject(object, sx, sy, options = {}) {
-    const ref = object.refs.trfd;
-    if (!ref) throw new EditError('object has no retained trfd payload');
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const { matrix } = decodeTrfd(view);
-    if (!matrix) throw new EditError('trfd has no matrix');
-    const center = options.center ?? this._bboxCenterUnits(object);
-    const next = {
+    if (!Number.isFinite(sx) || !Number.isFinite(sy)) throw new EditError('scale factors must be finite');
+    return this._stageMatrixTransform(object, options, (matrix, center) => ({
       xx: sx * matrix.xx,
       xy: sx * matrix.xy,
       tx: center.x + sx * (matrix.tx - center.x),
       yx: sy * matrix.yx,
       yy: sy * matrix.yy,
       ty: center.y + sy * (matrix.ty - center.y),
+    }));
+  }
+
+  /**
+   * Prepare a matrix and optional box on copies, then commit both together.
+   * @private
+   * @param {CdrObject} object
+   * @param {{center?: {x: number, y: number}, updateBbox?: boolean}} options
+   * @param {(matrix: import('../payload/trfd.js').AffineMatrix, center: {x: number, y: number}) => import('../payload/trfd.js').AffineMatrix} compute
+   * @returns {CdrObject}
+   */
+  _stageMatrixTransform(object, options, compute) {
+    const needsBox = options.updateBbox !== false || options.center == null;
+    this._assertEditableObject(object, needsBox ? ['trfd', 'bbox'] : ['trfd']);
+    const ref = object.refs.trfd;
+    if (!ref) throw new EditError('object has no retained trfd payload');
+    const center = options.center ?? this._bboxCenterUnits(object);
+    if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) throw new EditError('transform center must be finite');
+    /** @type {Map<string, Uint8Array>} */
+    const copies = new Map();
+    /** @type {{stream: string, start: number, end: number}[]} */
+    const ranges = [];
+    /** @type {{stream: string, offset: number, size: number, chunkOffset?: number}[]} */
+    const targetRefs = [];
+    /** @param {{stream: string, offset: number, size: number}} source */
+    const viewFor = (source) => {
+      if (typeof source.stream !== 'string' || !Number.isSafeInteger(source.offset) || !Number.isSafeInteger(source.size) || source.offset < 0 || source.size < 0) {
+        throw new EditError('invalid payload reference for transform');
+      }
+      let stream = copies.get(source.stream);
+      if (!stream) {
+        const original = this.archive.streamByPath(source.stream);
+        if (!original) throw new EditError(`stream not found: '${source.stream}'`);
+        stream = Uint8Array.from(original);
+        copies.set(source.stream, stream);
+      }
+      if (source.offset > stream.length || source.size > stream.length - source.offset) {
+        throw new EditError(`payload out of bounds in '${source.stream}'`);
+      }
+      const start = source.offset;
+      const end = start + source.size;
+      if (source.size && ranges.some(range => range.stream === source.stream && start < range.end && range.start < end)) {
+        throw new EditError(`overlapping payloads in '${source.stream}' during transform`);
+      }
+      if (source.size) ranges.push({ stream: source.stream, start, end });
+      targetRefs.push(source);
+      return stream.subarray(start, end);
     };
-    patchTrfdMatrix(view, next);
-    object.transform = { matrix: next, ...transformProperties(next) };
-    if (options.updateBbox !== false && object.refs.bbox) {
-      const aabb = object.aabbWithMatrix(next);
-      if (aabb) this._writeBbox(object, aabb);
+    const view = viewFor(ref);
+    const { matrix } = decodeTrfd(view);
+    if (!matrix) throw new EditError('trfd has no matrix');
+    this._assertCurrentMatrix(object, matrix);
+    let boxView = null;
+    if (needsBox && object.refs.bbox) {
+      boxView = options.updateBbox === false ? this._payloadView(object.refs.bbox) : viewFor(object.refs.bbox);
+      this._assertCurrentBox(object, decodeBbox(boxView));
     }
+    const next = compute(matrix, center);
+    if (!Object.values(next).every(Number.isFinite)) throw new EditError('transformed matrix is not finite');
+    patchTrfdMatrix(view, next);
+    const verified = decodeTrfd(view).matrix;
+    if (!verified || Object.keys(next).some(key => verified[key] !== next[key])) {
+      throw new EditError('trfd transform could not be verified');
+    }
+    /** @type {{x: number, y: number, width: number, height: number}|null} */
+    let nextBox = null;
+    if (options.updateBbox !== false && boxView) {
+      const aabb = object.aabbWithMatrix(next);
+      if (!aabb) throw new EditError('cannot update bbox without a decoded outline; use updateBbox: false to leave it unchanged');
+      const quad = { x1: Math.round(aabb.x1), y1: Math.round(aabb.y1), x2: Math.round(aabb.x2), y2: Math.round(aabb.y2) };
+      if (Object.values(quad).some(value => !Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647)) {
+        throw new EditError('transformed bbox exceeds signed 32-bit coordinates');
+      }
+      boxView.set(encodeBbox(quad), 0);
+      nextBox = {
+        x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
+        y: Math.min(quad.y1, quad.y2) / UNITS_PER_MM,
+        width: Math.abs(quad.x2 - quad.x1) / UNITS_PER_MM,
+        height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
+      };
+    }
+    this._assertExclusivePayloads(targetRefs);
+    this.archive._commitStreamCopies(copies);
+    object.transform = { matrix: next, ...transformProperties(next) };
+    if (nextBox) object.bbox = nextBox;
     return object;
   }
 
@@ -1187,32 +1714,6 @@ export class CdrDocument {
   }
 
   /**
-   * Write an axis-aligned box (page units) into the object's retained `bbox`.
-   *
-   * @param {CdrObject} object
-   * @param {{x1: number, y1: number, x2: number, y2: number}} aabb
-   */
-  _writeBbox(object, aabb) {
-    const ref = object.refs.bbox;
-    if (!ref) return;
-    const stream = this.archive.mutableStream(ref.stream);
-    const view = stream.subarray(ref.offset, ref.offset + ref.size);
-    const quad = {
-      x1: Math.round(aabb.x1),
-      y1: Math.round(aabb.y1),
-      x2: Math.round(aabb.x2),
-      y2: Math.round(aabb.y2),
-    };
-    view.set(encodeBbox(quad), 0);
-    object.bbox = {
-      x: Math.min(quad.x1, quad.x2) / UNITS_PER_MM,
-      y: Math.min(quad.y1, quad.y2) / UNITS_PER_MM,
-      width: Math.abs(quad.x2 - quad.x1) / UNITS_PER_MM,
-      height: Math.abs(quad.y2 - quad.y1) / UNITS_PER_MM,
-    };
-  }
-
-  /**
    * Set an object's solid fill.
    *
    * The fill is written into the inline appearance JSON of the object's `loda`
@@ -1225,12 +1726,16 @@ export class CdrDocument {
    * @param {{model?: 'cmyk100'|'cmyk255'}} [options]
    */
   setObjectFill(object, channels, options = {}) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
-    patchLodaFill(payload, [channels.c, channels.m, channels.y, channels.k], options);
+    this._assertCurrentInlineAppearance(object, payload);
+    patchLodaFill(payload, [channels?.c, channels?.m, channels?.y, channels?.k], options);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
+    if (!decoded.fill) throw new EditError('cannot set an inactive or unsupported solid fill by changing its colour alone');
     this._commitPayload(ref, payload);
-    object.fill = { space: 'cmyk', ...channels };
-    object.loda = decodeLoda(this._payloadView(ref));
+    object.fill = decoded.fill;
+    object.loda = decoded;
     return object;
   }
 
@@ -1245,42 +1750,80 @@ export class CdrDocument {
    * @param {number} widthPt
    */
   setObjectOutlineWidth(object, widthPt) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
+    this._assertCurrentInlineAppearance(object, payload);
+    if (!Number.isFinite(widthPt) || widthPt < 0) throw new EditError('outline width must be a finite nonnegative number');
     const raw = Math.round(ptToUnits(widthPt));
     patchLodaOutlineWidth(payload, raw);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
+    if (raw !== 0 && (!decoded.outline || decoded.outline.widthRaw !== raw)) {
+      throw new EditError('outline width could not be verified');
+    }
     this._commitPayload(ref, payload);
-    object.loda = decodeLoda(this._payloadView(ref));
-    object.stroke = {
-      color: object.stroke?.color ?? null,
-      widthPt: unitsToPt(raw),
-      widthMm: (raw / 254_000) * 25.4,
-    };
+    object.loda = decoded;
+    object.stroke = decoded.outline ? {
+      color: decoded.outline.color,
+      widthPt: decoded.outline.widthPt,
+      widthMm: decoded.outline.widthPt !== null ? (decoded.outline.widthPt * 25.4) / 72 : null,
+      caps: decoded.outline.caps,
+      join: decoded.outline.join,
+      miterLimit: decoded.outline.miterLimit,
+      behindFill: decoded.outline.behindFill,
+    } : null;
     return object;
   }
 
   /**
    * Set an object's outline colour (0..255 CMYK channels).
    *
-   * When the new digits do not fit the old slot, the payload is appended to the
-   * stream and the `root.dat` indirection descriptor is repointed — offsets of
-   * every other payload stay untouched.
+   * Channel digits are patched in place; a replacement that changes the
+   * length of the original slot is rejected with `EditError`.
    *
    * @param {CdrObject} object
    * @param {{c: number, m: number, y: number, k: number}} channels
    * @param {{keepColorModel?: boolean}} [options]
    */
   setObjectOutlineColor(object, channels, options = {}) {
+    this._assertEditableObject(object, ['loda']);
     const ref = this._requireLodaRef(object);
     const payload = this._payloadCopy(ref);
-    patchLodaOutlineColor(payload, [channels.c, channels.m, channels.y, channels.k]);
+    this._assertCurrentInlineAppearance(object, payload);
+    patchLodaOutlineColor(payload, [channels?.c, channels?.m, channels?.y, channels?.k]);
+    const decoded = decodeLoda(payload, this.version?.coreVersion ?? null);
+    if (!decoded.outline?.color) throw new EditError('cannot set colour of an inactive or unsupported outline');
     this._commitPayload(ref, payload);
-    object.loda = decodeLoda(this._payloadView(ref));
+    object.loda = decoded;
     object.stroke = {
-      ...(object.stroke ?? { widthPt: null, widthMm: null }),
-      color: { space: 'cmyk', ...channels },
+      color: decoded.outline.color,
+      widthPt: decoded.outline.widthPt,
+      widthMm: decoded.outline.widthPt !== null ? (decoded.outline.widthPt * 25.4) / 72 : null,
+      caps: decoded.outline.caps,
+      join: decoded.outline.join,
+      miterLimit: decoded.outline.miterLimit,
+      behindFill: decoded.outline.behindFill,
     };
     return object;
+  }
+
+  /**
+   * An archive-level replacement can change an unrelated appearance field
+   * without updating the object model. Do not patch one field and leave the
+   * others stale. This is a semantic JSON comparison, not byte-level payload
+   * provenance or a check for unrelated binary geometry changes.
+   * @private
+   * @param {CdrObject} object
+   * @param {Uint8Array} payload
+   */
+  _assertCurrentInlineAppearance(object, payload) {
+    const inline = extractInlineJson(payload);
+    let previous;
+    try { previous = JSON.stringify(object.loda?.inlineJson ?? null); }
+    catch { throw new EditError('object inline appearance model cannot be verified'); }
+    if (!inline || JSON.stringify(inline.json) !== previous) {
+      throw new EditError('inline appearance changed outside the object editor; write and reopen the document');
+    }
   }
 
   /**
@@ -1297,9 +1840,12 @@ export class CdrDocument {
    * @returns {Uint8Array}
    */
   _payloadView(ref) {
+    if (typeof ref.stream !== 'string' || !Number.isSafeInteger(ref.offset) || !Number.isSafeInteger(ref.size) || ref.offset < 0 || ref.size < 0) {
+      throw new EditError('invalid payload reference');
+    }
     const stream = this.archive.streamByPath(ref.stream);
     if (!stream) throw new EditError(`stream not found: '${ref.stream}'`);
-    if (ref.offset + ref.size > stream.length) {
+    if (ref.offset > stream.length || ref.size > stream.length - ref.offset) {
       throw new EditError(`payload out of bounds in '${ref.stream}'`);
     }
     return stream.subarray(ref.offset, ref.offset + ref.size);
@@ -1323,6 +1869,7 @@ export class CdrDocument {
           'CDR payloads are fixed-size — see docs/JS-LIBRARY.md#5-editing-limits',
       );
     }
+    this._assertExclusivePayloads([ref]);
     this.archive.mutableStream(ref.stream).set(payload, ref.offset);
   }
 
@@ -1418,8 +1965,10 @@ export class CdrDocument {
     for (const pageChunk of pageChunks) {
       const streamName = this._primaryPageStream(pageChunk);
       const isMaster = streamName === 'masterPage.dat' || this._pageChunkIsMaster(pageChunk);
+      this._riffPageScopes.set(pageChunk.offset, isMaster ? 'master' : 'page');
       const page = isMaster ? null : this._pageForStream(streamName);
       const layers = this._lowerLayers(pageChunk, { payloadFor, refFor });
+      const unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
 
       if (isMaster) {
         this.masterPage = new CdrPage({
@@ -1428,12 +1977,13 @@ export class CdrDocument {
           name: 'Master page',
           size: this.pageSizeMm(),
           layers,
+          unknown,
           stream: streamName,
         });
       } else if (page) {
         page.stream = streamName;
         page.layers = layers;
-        page.unknown = this._collectUnknown(pageChunk, payloadFor, refFor, PAGE_CONSUMED);
+        page.unknown = unknown;
       } else {
         this.pages.push(
           new CdrPage({
@@ -1442,6 +1992,7 @@ export class CdrDocument {
             name: `Page ${this.pages.length + 1}`,
             size: this.pageSizeMm(),
             layers,
+            unknown,
             stream: streamName,
           }),
         );
@@ -1450,6 +2001,10 @@ export class CdrDocument {
     if (this.pages.length === 0) this._enrichPagesFromMetadata();
     this._framePagesToDrawing();
     this._salvageLeftovers(riff, { payloadFor, refFor });
+    this._resolveContainerFillReferences();
+    // With a configured limit, validate the raster stream even if no decoded
+    // object referenced it; do not open a document that violates the budget.
+    if (this._options.maxBitmapPixels !== undefined) this.bitmaps();
   }
 
   /**
@@ -1534,7 +2089,22 @@ export class CdrDocument {
     for (const node of roots) {
       if (this._lowered.has(node.offset)) continue;
       const lowered = this._lowerObject(node, helpers, this._lowered, true);
-      if (lowered) objects.push(lowered);
+      /** @type {'clpt'|'vect'|null} */
+      let container = null;
+      let inPage = false;
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.isList && parent.form === 'page') inPage = true;
+        if (!container && parent.isList && (parent.form === 'clpt' || parent.form === 'vect')) container = parent.form;
+      }
+      if (lowered) {
+        if (container && !inPage) {
+          for (const object of lowered.walk()) object.unplacedVectorContainer = container;
+          const ids = node.children.filter(child => child.name === 'spnd' && !child.truncated);
+          const entry = ids.length === 1 ? this._indirections.get(ids[0].offset) : null;
+          if (entry?.record.isImmediate && entry.record.offset) lowered.unplacedVectorId = entry.record.offset >>> 0;
+        }
+        objects.push(lowered);
+      }
     }
     if (objects.length === 0) return;
 
@@ -1566,6 +2136,48 @@ export class CdrDocument {
     this.warnings.push(
       `${objects.length} object(s) were found outside the page list and placed on page 1`,
     );
+    // libcdr treats these containers as vector content, rather than ordinary
+    // page objects. Until references and ownership are understood, keep the
+    // existing salvage behavior but make its potentially incorrect placement
+    // explicit instead of presenting it as confirmed page content.
+    const vectorContainers = new Set();
+    for (const node of roots) {
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.isList && (parent.form === 'clpt' || parent.form === 'vect')) {
+          vectorContainers.add(parent.form);
+        }
+      }
+    }
+    if (vectorContainers.size) {
+      this.warnings.push(
+        `Unplaced objects include content from ${[...vectorContainers].sort().join(', ')} vector containers; placement on page 1 is provisional and may be incorrect`,
+      );
+    }
+  }
+
+  /** Resolve only unique source roots; the reference does not yet imply correct layout. @private */
+  _resolveContainerFillReferences() {
+    /** @type {Map<number, CdrObject[]>} */
+    const roots = new Map();
+    const pages = [...(this.masterPage ? [this.masterPage] : []), ...this.pages];
+    for (const page of pages) for (const layer of page.layers) for (const object of layer.objects) {
+      if (object.unplacedVectorId === null || object.unplacedVectorContainer !== 'clpt') continue;
+      const group = roots.get(object.unplacedVectorId) ?? [];
+      group.push(object);
+      roots.set(object.unplacedVectorId, group);
+    }
+    for (const page of pages) for (const layer of page.layers) for (const root of layer.objects) for (const object of root.walk()) {
+      object.containerFillLink = null;
+      const fill = object.loda?.containerFill;
+      if (!fill || fill.status !== 'decoded') continue;
+      const candidates = roots.get(fill.resourceId) ?? [];
+      if (candidates.length === 1) {
+        object.containerFillLink = { status: 'resolved', resourceId: fill.resourceId, sourceObjectId: candidates[0].id };
+      } else {
+        object.containerFillLink = { status: 'unresolved', resourceId: fill.resourceId,
+          reason: candidates.length ? 'ambiguous-resource-id' : 'missing-resource-id' };
+      }
+    }
   }
 
   /**
@@ -1717,6 +2329,9 @@ export class CdrDocument {
         let bitmap = null;
         const dib = entry.presentation ? extractOlePresentationBitmap(entry.presentation) : null;
         if (dib) {
+          if (this._options.maxBitmapPixels !== undefined && dib.width * dib.height > this._options.maxBitmapPixels) {
+            throw new ResourceLimitError(`OLE presentation ${storage}: ${dib.width}×${dib.height} exceeds maxBitmapPixels ${this._options.maxBitmapPixels}`);
+          }
           let pixels = dib.pixels;
           if (dib.topDown) {
             // CdrBitmap rows are bottom-up; flip a top-down DIB once here.
@@ -2066,7 +2681,9 @@ export class CdrDocument {
         const payload = helpers.payloadFor(chunk);
         if (!payload) continue;
         try {
-          const loda = decodeLoda(payload);
+          const loda = decodeLoda(payload, this.version?.coreVersion ?? null);
+          if (chunk.truncated && loda.typeCode === 6) loda.paragraphFrame = { status: 'unresolved', reason: 'truncated-loda' };
+          if (chunk.truncated && loda.containerFill) loda.containerFill = { status: 'unresolved', reason: 'truncated-loda' };
           object.loda = loda;
           const ref = helpers.refFor(chunk);
           if (ref) object.refs.loda = ref;
@@ -2087,26 +2704,67 @@ export class CdrDocument {
     // or directly under `LIST obj` (verified on `re19`), so the object's own
     // chunk set is used — nested child objects of a group are excluded.
     let textContent = null;
+    /** @type {{text: string, fontSizePt: number}[]|null} */
+    let textSizeRuns = null;
+    /** @type {{text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null} */
+    let textStyleRuns = null;
+    /** @type {{text: string, fontFamily: string}[]|null} */
+    let textFamilyRuns = null;
+    /** @type {{text: string, color: import('../payload/modern-story.js').TextRunColor}[]|null} */
+    let textColorRuns = null;
+    /** @type {{text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]|null} */
+    let textStrokeRuns = null;
+    /** @type {{text: string, underline: boolean}[]|null} */
+    let textUnderlineRuns = null;
+    /** @type {'center'|'right'|null} */
+    let textArtisticAlignment = null;
+    /** @type {'left'|'center'|'right'|'justify'|'force-justify'|null} */
+    let sourceParagraphAlignment = null;
+    /** @type {import('../payload/modern-story.js').SourceTextFrame|null} */
+    let sourceFrame = null;
+    /** @type {number|null} */
+    let textArtisticLineSpacingMm = null;
     let fontSizePt = null;
     let spnd = null;
     let txtjField = null;
     /** @type {import('../payload/txsm.js').TxsmCharacterStyle|null} */
     let characterStyle = null;
     for (const chunk of ownChunks) {
-      if (chunk.name === 'txsm' && textContent === null) {
+      if (chunk.name === 'txsm') {
+        if (!chunk.isList) this._objectTextSourceOffsets.add(chunk.offset);
+        if (textContent !== null) {
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'skipped' });
+          continue;
+        }
         const payload = helpers.payloadFor(chunk);
-        if (payload) {
-          try {
-            const decoded = decodeTxsm(payload);
-            characterStyle = decoded.character ?? characterStyle;
-            if (decoded.text) {
-              textContent = decoded.text;
-              object.kind = 'text';
-              object.name = decoded.text;
-            }
-          } catch {
-            /* ignore */
+        if (!payload) {
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'unavailable' });
+          continue;
+        }
+        try {
+          const decoded = decodeTxsm(payload, this.version?.coreVersion ?? null);
+          characterStyle = decoded.character ?? characterStyle;
+          if (decoded.text) {
+            textContent = decoded.text;
+            textSizeRuns = chunk.truncated ? null : decoded.sizeRuns;
+            textStyleRuns = chunk.truncated ? null : decoded.styleRuns;
+            textFamilyRuns = chunk.truncated ? null : decoded.familyRuns;
+            textColorRuns = chunk.truncated ? null : decoded.colorRuns;
+            textStrokeRuns = chunk.truncated ? null : decoded.strokeRuns;
+            textUnderlineRuns = chunk.truncated ? null : decoded.underlineRuns;
+            textArtisticAlignment = chunk.truncated ? null : decoded.artisticAlignment;
+            sourceParagraphAlignment = chunk.truncated ? null : decoded.sourceParagraphAlignment;
+            sourceFrame = chunk.truncated ? null : decoded.sourceFrame;
+            textArtisticLineSpacingMm = chunk.truncated ? null : decoded.artisticLineSpacingMm;
+            object.kind = 'text';
+            object.name = decoded.text;
+            if (chunk.truncated) object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: 'truncated' });
+          } else {
+            object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: chunk.truncated ? 'truncated' : 'empty' });
           }
+        } catch (error) {
+          if (error instanceof ResourceLimitError) throw error;
+          object.textSourceIssues.push({ chunkOffset: chunk.offset, reason: chunk.truncated ? 'truncated' : 'invalid' });
         }
       } else if (chunk.name === 'stlt' && fontSizePt === null) {
         const payload = helpers.payloadFor(chunk);
@@ -2143,9 +2801,11 @@ export class CdrDocument {
       }
     }
     if (textContent !== null) {
-      // Writers without a `txsm` JSON character style (req06 v15) keep
-      // typography only in the document `stlt` records, keyed by `spnd`.
+      // This positional association is a heuristic calibrated on req06 v15;
+      // `spnd` is not proven to be a general text-style key.
       const spndStyle = characterStyle ? null : this._textStyleForSpnd(spnd);
+      const documentSize = characterStyle?.fontSizePt == null && spndStyle?.fontSizePt == null && fontSizePt == null
+        ? this._documentFontSizePt() : null;
       object.text = {
         content: textContent,
         // The `txsm` character style is the object's own typography; the
@@ -2157,12 +2817,38 @@ export class CdrDocument {
           this.resources.fonts.find((f) => f.family)?.family ??
           null,
         fontSizePt:
-          characterStyle?.fontSizePt ?? spndStyle?.fontSizePt ?? fontSizePt ?? this._documentFontSizePt(),
+          characterStyle?.fontSizePt ?? spndStyle?.fontSizePt ?? fontSizePt ?? documentSize,
         bold: characterStyle?.bold ?? spndStyle?.bold ?? false,
         italic: characterStyle?.italic ?? spndStyle?.italic ?? false,
+        ...(spndStyle ? { inferredSpndStyle: true } : {}),
+        ...(documentSize !== null ? { documentSizeFallback: true } : {}),
         spnd,
         txtjField,
+        sourceParagraphAlignment,
+        sourceFrame,
       };
+      if (textSizeRuns) object._textSizeRuns = { text: object.text, baseSize: object.text.fontSizePt, runs: textSizeRuns };
+      if (textStyleRuns) object._textStyleRuns = { text: object.text, baseSize: object.text.fontSizePt,
+        baseBold: object.text.bold, baseItalic: object.text.italic, runs: textStyleRuns };
+      if (textFamilyRuns) object._textFamilyRuns = { text: object.text, baseFamily: object.text.fontFamily, runs: textFamilyRuns };
+      if (textArtisticAlignment && object.loda?.typeCode === 4) {
+        object._textArtisticAlignment = { text: object.text, content: object.text.content, alignment: textArtisticAlignment };
+      }
+      if (textArtisticLineSpacingMm !== null && object.loda?.typeCode === 4) {
+        object._textArtisticLineSpacing = { text: object.text, content: object.text.content, spacingMm: textArtisticLineSpacingMm };
+      }
+      if (textUnderlineRuns) object._textUnderlineRuns = { text: object.text, runs: textUnderlineRuns };
+      if (textStrokeRuns && !(textStrokeRuns.length === 1 && textStrokeRuns[0].stroke.widthMm === 0 && !object.stroke)) {
+        object._textStrokeRuns = { text: object.text, strokeSnapshot: JSON.stringify(object.stroke), runs: textStrokeRuns };
+      }
+      if (textColorRuns) {
+        const fillSnapshot = JSON.stringify(object.fill);
+        // A single process colour equal to the object fill needs no SVG overlay.
+        // Keep spot metadata for diagnostics, and any differing uniform colour.
+        if (textColorRuns.length !== 1 || textColorRuns[0].color.spot || JSON.stringify(textColorRuns[0].color) !== fillSnapshot) {
+          object._textColorRuns = { text: object.text, fillSnapshot, runs: textColorRuns };
+        }
+      }
     }
 
     // Fill *tile* transform: where a pattern fill repeats inside the object.
@@ -2222,6 +2908,10 @@ export class CdrDocument {
     }
     object.unknown = this._collectUnknown(node, helpers.payloadFor, helpers.refFor, OBJECT_CONSUMED);
     if (splineDecoded) object.unknown = object.unknown.filter((entry) => entry.name !== 'ppdt');
+    EDIT_PROVENANCE.get(this).set(object, {
+      refs: Object.fromEntries(['loda', 'trfd', 'bbox'].map(key => [key, object.refs[key] ? { ...object.refs[key] } : null])),
+      children: [...object.children],
+    });
     return object;
   }
 
@@ -2447,7 +3137,7 @@ export class CdrDocument {
       }
       // The shift is computed on the page and pulled back through the matrix,
       // so a rotated object works too (its `bbox` is the extents of the turned
-      // outline, which is exactly what the sampled curve measures).
+      // outline).
       const shiftX = object.bbox.x * UNITS_PER_MM - aabb.x1;
       const shiftY = object.bbox.y * UNITS_PER_MM - aabb.y1;
       const dx = (matrix.yy * shiftX - matrix.xy * shiftY) / det;
@@ -2540,6 +3230,7 @@ export class CdrDocument {
   _geometryFitsBox(object) {
     const matrix = object.transform?.matrix;
     if (!matrix || !object.bbox) return true;
+    // Path extents exclude control points that do not lie on the curve.
     const aabb = object.aabbWithMatrix(matrix);
     if (!aabb) return true;
     const tolerance = Math.max(3, 0.02 * Math.hypot(aabb.x2 - aabb.x1, aabb.y2 - aabb.y1));
@@ -2721,6 +3412,8 @@ export class CdrDocument {
       sectionScale: { x: 1, y: 1 },
       synthesized: true,
       fromTwoPointPath: true,
+      ...(geometry.fittedOrigin ? { fittedOrigin: geometry.fittedOrigin } : {}),
+      ...(geometry.fittedToBox ? { fittedToBox: true } : {}),
     };
   }
 
@@ -3103,57 +3796,72 @@ function pickLayerName(payload) {
  * @returns {object|null}
  */
 /**
- * Extent of a path's **rendered** outline, in page units.
- *
- * The raw vertex list includes Bézier control points, which sit outside the
- * curve: on `snake_design.cdr` the control hull of a rounded shape measures
- * 6–10 % wider than Corel's own `bbox`. Sampling each cubic — instead of
- * taking the hull — is what lets a contour be compared with the box the file
- * stores for it.
+ * Geometric path extents in page units, excluding stroke. A cubic's extrema
+ * occur at its endpoints or at roots of its derivative after the transform.
+ * Unlike control-hull bounds or sampling, these also capture narrow extrema.
  *
  * @param {{op: string, x?: number, y?: number, c1x?: number, c1y?: number,
  *   c2x?: number, c2y?: number}[]} commands
  * @param {{xx: number, xy: number, tx: number, yx: number, yy: number, ty: number}} matrix
- * @param {number} [steps] samples per cubic segment
  * @returns {{x1: number, y1: number, x2: number, y2: number}|null}
  */
-function curveExtents(commands, matrix, steps = 12) {
-  let x1 = Infinity;
-  let y1 = Infinity;
-  let x2 = -Infinity;
-  let y2 = -Infinity;
-  /** @param {number} x @param {number} y */
-  const add = (x, y) => {
-    const px = matrix.xx * x + matrix.xy * y + matrix.tx;
-    const py = matrix.yx * x + matrix.yy * y + matrix.ty;
-    if (px < x1) x1 = px;
-    if (py < y1) y1 = py;
-    if (px > x2) x2 = px;
-    if (py > y2) y2 = py;
+function curveExtents(commands, matrix) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  const map = (x, y) => ({ x: matrix.xx * x + matrix.xy * y + matrix.tx,
+    y: matrix.yx * x + matrix.yy * y + matrix.ty });
+  const add = (p) => {
+    x1 = Math.min(x1, p.x); y1 = Math.min(y1, p.y);
+    x2 = Math.max(x2, p.x); y2 = Math.max(y2, p.y);
   };
-  let last = { x: 0, y: 0 };
+  // Derivative / 3: a*t² + b*t + c. Scaling the near-zero test avoids
+  // treating a nearly linear derivative as an unstable quadratic.
+  const roots = (p0, p1, p2, p3) => {
+    const a = -p0 + 3 * p1 - 3 * p2 + p3;
+    const b = 2 * (p0 - 2 * p1 + p2);
+    const c = p1 - p0;
+    const epsilon = 1e-12 * Math.max(1, Math.abs(a), Math.abs(b), Math.abs(c));
+    if (Math.abs(a) <= epsilon) return Math.abs(b) <= epsilon ? [] : [-c / b];
+    const discriminant = b * b - 4 * a * c;
+    if (discriminant < 0) return [];
+    const square = Math.sqrt(discriminant);
+    // This form avoids cancellation in one root; the other follows from c/a.
+    const q = -0.5 * (b + (b >= 0 ? square : -square));
+    return q === 0 ? [-b / (2 * a)] : [q / a, c / q];
+  };
+  let last = map(0, 0);
   for (const command of commands) {
     if (command.op === 'move' || command.op === 'line') {
-      add(command.x, command.y);
-      last = { x: command.x, y: command.y };
+      last = map(command.x, command.y);
+      add(last);
     } else if (command.op === 'cubic') {
-      for (let i = 0; i <= steps; i += 1) {
-        const t = i / steps;
+      const p0 = last;
+      const p1 = map(command.c1x, command.c1y);
+      const p2 = map(command.c2x, command.c2y);
+      const p3 = map(command.x, command.y);
+      add(p0); add(p3);
+      for (const t of [...roots(p0.x, p1.x, p2.x, p3.x), ...roots(p0.y, p1.y, p2.y, p3.y)]) {
+        if (!(t > 0 && t < 1)) continue;
         const u = 1 - t;
-        add(
-          u * u * u * last.x + 3 * u * u * t * command.c1x + 3 * u * t * t * command.c2x + t * t * t * command.x,
-          u * u * u * last.y + 3 * u * u * t * command.c1y + 3 * u * t * t * command.c2y + t * t * t * command.y,
-        );
+        add({ x: u ** 3 * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * p3.x,
+          y: u ** 3 * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * p3.y });
       }
-      last = { x: command.x, y: command.y };
+      last = p3;
     }
   }
-  if (!Number.isFinite(x1)) return null;
+  if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return null;
   return { x1, y1, x2, y2 };
 }
 
 function summarizeGeometry(geometry) {
   if (!geometry) return null;
+  // Summaries intentionally omit the full path, but must retain provenance:
+  // consumers of JSON otherwise cannot locate the approximated objects.
+  const fallback = {
+    ...(geometry.fittedOrigin ? { fittedOrigin: { ...geometry.fittedOrigin } } : {}),
+    ...(geometry.fittedToBox ? { fittedToBox: true } : {}),
+    ...(geometry.synthesized ? { synthesized: true } : {}),
+    ...(geometry.fromTwoPointPath ? { fromTwoPointPath: true } : {}),
+  };
   if (geometry.type === 'path') {
     return {
       type: 'path',
@@ -3161,13 +3869,14 @@ function summarizeGeometry(geometry) {
       closed: geometry.closed,
       hasBezier: geometry.hasBezier,
       commands: geometry.commands?.length ?? 0,
+      ...fallback,
     };
   }
   if (geometry.type === 'rectangle') {
-    return { type: 'rectangle', width: geometry.width, height: geometry.height, cornerRadius: geometry.cornerRadius };
+    return { type: 'rectangle', width: geometry.width, height: geometry.height, cornerRadius: geometry.cornerRadius, ...fallback };
   }
   if (geometry.type === 'ellipse') {
-    return { type: 'ellipse', rx: geometry.rx, ry: geometry.ry };
+    return { type: 'ellipse', rx: geometry.rx, ry: geometry.ry, ...fallback };
   }
   return geometry;
 }

@@ -2,7 +2,7 @@
 
 Status: **living document**, generated from the sample corpus in [`samples/`](../samples)
 and the two reference implementations in this repository (the Rust crates in
-[`crates/`](../crates) and the JavaScript library in [`js/`](../js)).
+[`rust/crates/`](../rust/crates) and the JavaScript library in [`js/`](../js)).
 
 This is the consolidated format study behind `@libcdr/cdr`. Every statement is
 labelled with the strength of the evidence it rests on:
@@ -432,7 +432,7 @@ of the rectangle).
 ## 7. Payload catalogue
 
 All decoders live in [`js/src/payload/`](../js/src/payload) (port of
-[`crates/cdr-dat/src/payload/`](../crates/cdr-dat/src/payload)).
+[`rust/crates/cdr-dat/src/payload/`](../rust/crates/cdr-dat/src/payload)).
 
 | Chunk | Size | Structure | Confidence |
 |-------|------|-----------|------------|
@@ -839,9 +839,10 @@ joins, everything else → butt / miter):
   can embed process-colour alternatives after their palette, index, tint and
   name. The reader preserves that spot identity on the chosen alternate and
   diagnostics report objects with spot colours, non-100% tint and missing
-  alternatives. Rendering uses an approximate alternate and **does not apply
-  tint**; accurate spot rendering remains open (libcdr also leaves tint as a
-  TODO). This diagnostic covers inline solid fill, gradient endpoints and
+  alternatives. SVG approximates a CMYK spot tint by scaling the stored CMYK
+  alternate channels before colour conversion; RGB alternate tints remain
+  unapplied. This is not accurate spot-ink or paper simulation (libcdr leaves
+  tint as a TODO). This diagnostic covers inline solid fill, gradient endpoints and
   outlines, not every binary palette or gradient stop.
 * `outline.width` is ASCII page units; `"0"` means no stroke.
 * The trailing UUID is the palette/style id, preserved verbatim.

@@ -1,6 +1,6 @@
 {
   "name": "@libcdr/cdr",
-  "version": "0.1.0",
+  "version": "0.1.0-dev.0",
   "description": "CorelDRAW (CDR / ZCF) reader, editor and lossless writer \u2014 pure JavaScript, zero dependencies",
   "type": "module",
   "main": "./src/index.js",
@@ -19,7 +19,9 @@
     "src",
     "bin",
     "types",
-    "README.md"
+    "README.md",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
   ],
   "scripts": {
     "test": "node --test",

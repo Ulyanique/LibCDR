@@ -12,8 +12,8 @@
 
 ```bash
 rustup update
-cargo test
-cargo run -p cdr -- info samples/test.cdr
+cargo test --manifest-path rust/Cargo.toml
+cargo run --manifest-path rust/Cargo.toml -p cdr -- info samples/test.cdr
 ```
 
 ## Suggested workflow for format discoveries

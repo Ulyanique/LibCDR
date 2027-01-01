@@ -8,7 +8,8 @@
  * the real size lives in the `txsm` JSON character style (Latin-1 from
  * X7-era modern writers, UTF-16LE in v16), never in the document `stlt`
  * table whose first record is a 12 pt default; writers without that
- * JSON (v15) resolve through the `stlt` records keyed by `spnd`.
+ * JSON (v15) currently use a corpus-calibrated `spnd`/`stlt` heuristic;
+ * that relationship is not established generally.
  */
 
 import test from 'node:test';
@@ -74,6 +75,13 @@ test('requested: req06 text sizes, weights and the Cyrillic string (v15-v27)', (
       assert.equal(text.bold, want.bold, `${name}: ${content} bold`);
       assert.equal(text.italic, want.italic, `${name}: ${content} italic`);
     }
+    const fallbacks = doc.diagnostics().textFallbacks;
+    assert.equal(fallbacks.spndStyle, name.endsWith('_v15.cdr') ? 5 : 0, `${name}: inferred styles are reported`);
+    assert.equal(fallbacks.documentSize, 0, `${name}: no document-size fallback`);
+    assert.equal(doc.diagnostics().textLayout.paragraphFrames, 1, `${name}: paragraph layout limitation reported`);
+    for (const text of texts.values()) {
+      assert.equal(Boolean(text.inferredSpndStyle), name.endsWith('_v15.cdr'), `${name}: per-object provenance`);
+    }
     const paragraph = [...texts.values()].find((text) => text.content.startsWith('Lorem ipsum'));
     assert.ok(paragraph, `${name}: paragraph text is present`);
     assert.ok(Math.abs((paragraph.fontSizePt ?? 0) - 14) < 0.01, `${name}: paragraph is 14 pt`);
@@ -81,5 +89,36 @@ test('requested: req06 text sizes, weights and the Cyrillic string (v15-v27)', (
     assert.match(svg, /font-weight="bold"/, name);
     assert.match(svg, /font-style="italic"/, name);
     assert.match(svg, /Привет, мир!/, name);
+  }
+});
+
+test('requested: missing font size is reported when SVG uses its 12 pt default', () => {
+  const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'req06_text_sizes/req06_text_sizes_v15.cdr')));
+  const doc = CdrDocument.open(bytes);
+  const object = [...doc.objects()].find((entry) => entry.text?.content === 'Arial 48 Italic');
+  assert.ok(object);
+  object.text.fontSizePt = null;
+  assert.equal(doc.diagnostics().textFallbacks.missingSize, 1);
+  assert.match(doc.toSVG({ pageIndex: 1 }), /font-size="4\.2333"/);
+});
+
+test('requested: document-wide text size fallback is marked separately', () => {
+  const proto = /** @type {any} */ (CdrDocument.prototype);
+  const originalSpnd = proto._textStyleForSpnd;
+  const originalSize = proto._documentFontSizePt;
+  proto._textStyleForSpnd = () => null;
+  proto._documentFontSizePt = () => 9;
+  try {
+    const bytes = new Uint8Array(readFileSync(path.join(samplesDir, 'req06_text_sizes/req06_text_sizes_v15.cdr')));
+    const doc = CdrDocument.open(bytes);
+    const marked = [...doc.objects()].filter((object) => object.text?.documentSizeFallback);
+    assert.ok(marked.length > 0);
+    assert.equal(doc.diagnostics().textFallbacks.documentSize, marked.length);
+    assert.equal(doc.diagnostics().textFallbacks.spndStyle, 0);
+    assert.equal(marked[0].text.fontSizePt, 9);
+    assert.equal(marked[0].toJSON().text.documentSizeFallback, true);
+  } finally {
+    proto._textStyleForSpnd = originalSpnd;
+    proto._documentFontSizePt = originalSize;
   }
 });

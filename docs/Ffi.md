@@ -16,16 +16,16 @@ Your language  →  libcdr_ffi (C)  →  Rust crates
 ## Build
 
 ```bash
-cargo build -p cdr-ffi --release
+cargo build --manifest-path rust/Cargo.toml -p cdr-ffi --release
 ```
 
 | OS | Artifact |
 |----|----------|
-| Windows | `target/release/cdr_ffi.dll` |
-| Linux | `target/release/libcdr_ffi.so` |
-| macOS | `target/release/libcdr_ffi.dylib` |
+| Windows | `rust/target/release/cdr_ffi.dll` |
+| Linux | `rust/target/release/libcdr_ffi.so` |
+| macOS | `rust/target/release/libcdr_ffi.dylib` |
 
-Header: [`include/cdr.h`](../include/cdr.h)
+Header: [`rust/include/cdr.h`](../rust/include/cdr.h)
 
 ## API sketch
 
@@ -42,19 +42,19 @@ Header: [`include/cdr.h`](../include/cdr.h)
 
 ## Examples
 
-Python (ctypes): `bindings/python/example_info.py`
+Python (ctypes): `rust/bindings/python/example_info.py`
 
 ```bash
-cargo build -p cdr-ffi
-python bindings/python/example_info.py samples/re02_rect.cdr
+cargo build --manifest-path rust/Cargo.toml -p cdr-ffi
+python rust/bindings/python/example_info.py samples/re02_rect.cdr
 ```
 
 Planned first-class wrappers (not required for use):
 
-- `bindings/python` → packaged `pycdr` / `cdr_rs`
-- `bindings/go` → `cgo`
-- `bindings/node` → `napi` / `ffi-napi`
-- `bindings/csharp` → P/Invoke
+- `rust/bindings/python` → packaged `pycdr` / `cdr_rs`
+- `rust/bindings/go` → `cgo`
+- `rust/bindings/node` → `napi` / `ffi-napi`
+- `rust/bindings/csharp` → P/Invoke
 
 ## Rules for bindings
 

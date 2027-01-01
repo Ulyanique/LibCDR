@@ -49,10 +49,12 @@ test('ppdt: type 38 object lowers its spline, malformed data stays unknown', () 
   const shape = [...doc.objects()].find(o => o.loda);
   const loda = shape.loda.raw.slice();
   new DataView(loda.buffer, loda.byteOffset, loda.byteLength).setUint32(16, 38, true);
-  const lower = (ppdt) => {
+  const lower = (ppdt, type = 38, extra = []) => {
+    const objectLoda = loda.slice();
+    new DataView(objectLoda.buffer, objectLoda.byteOffset, objectLoda.byteLength).setUint32(16, type, true);
     const bytes = serializeRiff(listNode('RIFF', [listNode('LIST', [
-      listNode('LIST', [leafNode('loda', loda)], 'lgob'),
-      listNode('LIST', [leafNode('ppdt', ppdt)], 'npps'),
+      listNode('LIST', [leafNode('loda', objectLoda)], 'lgob'),
+      listNode('LIST', [leafNode('ppdt', ppdt), ...extra], 'npps'),
     ], 'obj')], 'CDRT'));
     const node = walkRiff(bytes).children[0];
     return /** @type {any} */ (doc)._lowerObject(node, {
@@ -66,4 +68,17 @@ test('ppdt: type 38 object lowers its spline, malformed data stays unknown', () 
   assert.equal(good.unknown.some(c => c.name === 'ppdt'), false);
   const bad = lower(new Uint8Array(5));
   assert.equal(bad.unknown.some(c => c.name === 'ppdt'), true);
+
+  // A valid-looking ppdt also occurs on type 3 in real files. It must not
+  // replace that object's own path or be hidden from the unknown inventory.
+  const curve = payload([[0, 0], [1000, 2000], [2000, 0]]);
+  const ordinaryPath = lower(curve, 3);
+  assert.equal(ordinaryPath.loda.typeCode, 3);
+  assert.equal(ordinaryPath.unknown.filter(c => c.name === 'ppdt').length, 1);
+  const noPpdt = lower(new Uint8Array(5), 3);
+  assert.deepEqual(ordinaryPath.geometry, noPpdt.geometry);
+
+  // Ambiguous ownership: preserve both tables rather than choosing one.
+  const ambiguous = lower(curve, 38, [leafNode('ppdt', curve)]);
+  assert.equal(ambiguous.unknown.filter(c => c.name === 'ppdt').length, 2);
 });

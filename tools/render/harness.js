@@ -34,7 +34,7 @@ const WHITE = [255, 255, 255];
  * Open one document and score every page against the thumbnail Corel stored.
  *
  * @param {string} base64 `.cdr` bytes
- * @param {{maxPreviewWidth?: number, tolerance?: number}} [options]
+ * @param {{maxPreviewWidth?: number, tolerance?: number, experimentalContainerClips?: boolean}} [options]
  * @returns {Promise<{summary: object, diagnostics: object, warnings: string[],
  *   pageTexts: number, pages: PageReport[],
  *   images: {page: number, ours: string, preview: string|null, diff: string|null}[]}>}
@@ -72,7 +72,7 @@ async function inspect(base64, options = {}) {
     };
     pages.push(report);
     try {
-      const svg = doc.toSVG({ pageIndex: index });
+      const svg = doc.toSVG({ pageIndex: index, experimentalContainerClips: options.experimentalContainerClips });
       const preview = fidelity.previewPng(doc, index);
       report.preview = preview?.name ?? null;
 

@@ -5,7 +5,8 @@
  * DOM, drag & drop and downloads around them.
  */
 
-import { bitmapToPng, cmykToCss, inkTargetsFor } from '../js/src/index.js';
+import { bitmapToPng, cmykToCss, inkTargetsFor, BinaryError } from '../js/src/index.js';
+import { approximateSpotCmyk } from '../js/src/payload/common.js';
 import {
   openDocument,
   describe,
@@ -121,6 +122,8 @@ const state = {
   /** @type {string|null} object URL of the SVG a user dropped, kept for the round-trip score */
   sourceSvgUrl: null,
   page: 1,
+  includeUnplacedVectors: true,
+  experimentalContainerClips: false,
   fileName: 'drawing.cdr',
   /** @type {string|null} */
   svgText: null,
@@ -251,11 +254,19 @@ function svgImageUrl(svgText) {
   return url;
 }
 
-/**
- * @param {string} label
- * @param {string} value
- * @returns {HTMLElement}
- */
+/** @param {import('../js/src/model/document.js').TextSourceIssueCounts} issues */
+function describeTextSourceIssues(issues) {
+  const count = issues.unavailable + issues.invalid + issues.empty + issues.skipped + issues.truncated;
+  return { count, detail: `недоступны ${issues.unavailable} · ошибки разбора ${issues.invalid} · пусты или не распознаны ${issues.empty} · пропущены ${issues.skipped} · обрезаны ${issues.truncated}` };
+}
+
+/** @param {ReturnType<import('../js/src/model/document.js').CdrDocument['diagnostics']>['unassignedTextSources']} sources */
+function describeUnassignedTextSources(sources) {
+  return { count: sources.page + sources.master + sources.outside + sources.unknown,
+    detail: `страницы ${sources.page} · мастер ${sources.master} · вне страниц ${sources.outside} · область неизвестна ${sources.unknown}` };
+}
+
+/** @param {string} label @param {string} value @param {string} [tone] @returns {HTMLElement} */
 function fact(label, value, tone) {
   const wrapper = document.createElement('div');
   if (tone) wrapper.className = `is-${tone}`;
@@ -314,6 +325,8 @@ function clearResult() {
   state.pages = [];
   state.svgText = null;
   state.page = 1;
+  state.includeUnplacedVectors = true;
+  state.experimentalContainerClips = false;
   ui.result.hidden = true;
   viewer.objects = new Map();
   viewer.selection = null;
@@ -355,36 +368,16 @@ function clearResult() {
   state.sourceSvgUrl = null;
 }
 
-/* -------------------------------------------------------------- CDR → SVG */
-
-/**
- * @param {File} file
- */
-async function loadCdr(file) {
-  clearResult();
-  setStatus('Разбираем контейнер и строим граф документа…');
-  const bytes = await readFileBytes(file);
-  let doc;
-  try {
-    doc = openDocument(bytes);
-  } catch (error) {
-    setStatus(`Не удалось прочитать файл: ${messageOf(error)}`, 'error');
-    return;
-  }
-  const info = describe(doc);
-  state.doc = doc;
-  state.info = info;
-  state.fileName = file.name;
-  // Pages are exported on first use: a ten-page document with rasters would
-  // otherwise pay for all ten SVGs before the first one is on screen.
-  state.pages = doc.pages.map((page) => {
+/** Build preview frames consistently with the provisional-vector visibility option. */
+function makeCdrPageEntries(doc) {
+  return doc.pages.map((page) => {
     // A page whose drawing lives entirely on the pasteboard (modern Corel
     // files do this) would open as a blank sheet: frame the content instead
     // and size the stage by the framed area, not the sheet.
-    const frame = doc.pageFrame(page.index);
+    const frame = doc.pageFrame(page.index, { includeUnplacedVectors: state.includeUnplacedVectors });
     let sizeMm = { width: page.size?.width ?? 0, height: page.size?.height ?? 0 };
     if (frame === 'content') {
-      const box = doc.contentBox(page.index);
+      const box = doc.contentBox(page.index, { includeUnplacedVectors: state.includeUnplacedVectors });
       if (box) {
         const { width: w, height: h } = sizeMm;
         sizeMm = {
@@ -395,6 +388,35 @@ async function loadCdr(file) {
     }
     return { page: page.index, svg: null, sizeMm, frame };
   });
+}
+
+/* -------------------------------------------------------------- CDR → SVG */
+
+/**
+ * @param {File} file
+ */
+async function loadCdr(file) {
+  clearResult();
+  setStatus('Разбираем контейнер и строим граф документа…');
+  let doc;
+  let info;
+  let bytes;
+  try {
+    // Reject oversized uploads before File.arrayBuffer allocates a copy.
+    if (file.size > 128 * 1024 * 1024) throw new Error('размер CDR превышает 128 МиБ');
+    bytes = await readFileBytes(file);
+    doc = openDocument(bytes);
+    info = describe(doc);
+  } catch (error) {
+    setStatus(`Не удалось прочитать файл: ${messageOf(error)}`, 'error');
+    return;
+  }
+  state.doc = doc;
+  state.info = info;
+  state.fileName = file.name;
+  // Pages are exported on first use: a ten-page document with rasters would
+  // otherwise pay for all ten SVGs before the first one is on screen.
+  state.pages = makeCdrPageEntries(doc);
   state.page = state.pages[0]?.page ?? 1;
 
   const { base } = splitName(file.name);
@@ -427,6 +449,14 @@ async function loadCdr(file) {
     // without pretending they were drawn.
     ui.facts.append(fact('Направляющие', String(guides)));
   }
+  const unknownChunkCount = info.diagnostics?.unknownChunkCount ?? 0;
+  if (unknownChunkCount) {
+    ui.facts.append(fact('Неразобранные чанки', String(unknownChunkCount), 'warn'));
+  }
+  const pageSizeConflicts = info.diagnostics?.pageSizeCandidates.conflicts ?? [];
+  if (pageSizeConflicts.length) {
+    ui.facts.append(fact('Размеры страниц: возможные расхождения', String(pageSizeConflicts.length), 'warn'));
+  }
   const salvaged = info.diagnostics?.salvaged ?? 0;
   if (salvaged > 0) {
     ui.facts.append(fact('Вне слоёв', String(salvaged), 'warn'));
@@ -437,9 +467,60 @@ async function loadCdr(file) {
     // content so it is seen, and this fact says why the frame is not the page.
     ui.facts.append(fact('Вне листа', String(outsidePage), 'warn'));
   }
+  const fallback = info.diagnostics?.geometryFallbacks;
+  if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
+    ui.facts.append(fact('Приближённая геометрия',
+      `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`, 'warn'));
+  }
+  const textFallbacks = info.diagnostics?.textFallbacks;
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
+    ui.facts.append(fact('Текст: предположения',
+      `стиль ${textFallbacks.spndStyle} · общий размер ${textFallbacks.documentSize} · неизвестный размер ${textFallbacks.missingSize}`, 'warn'));
+  }
+  const textSourceIssues = info.diagnostics ? describeTextSourceIssues(info.diagnostics.textDecoding.sourceIssues) : null;
+  if (textSourceIssues?.count) {
+    ui.facts.append(fact('Текстовые записи: требуют проверки', String(textSourceIssues.count), 'warn'));
+  }
+  const unassignedText = info.diagnostics?.unassignedTextSources;
+  const unassignedSummary = unassignedText ? describeUnassignedTextSources(unassignedText) : null;
+  if (unassignedText && (!unassignedText.available || unassignedSummary?.count)) {
+    ui.facts.append(fact('Текстовые записи вне объектов', unassignedText.available ? String(unassignedSummary.count) : 'не проверены', 'warn'));
+  }
+  const uniformStyleObjects = info.diagnostics?.textLayout.uniformStyleObjects ?? 0;
+  if (uniformStyleObjects) {
+    ui.facts.append(fact('Текст: неполное оформление', String(uniformStyleObjects), 'warn'));
+  }
+  if (info.diagnostics?.unplacedVectorObjects) {
+    ui.facts.append(fact('Неприкреплённые векторы', String(info.diagnostics.unplacedVectorObjects), 'warn'));
+  }
+  const containerFills = info.diagnostics?.containerFills;
+  if (containerFills && (containerFills.resolved || containerFills.unresolved)) {
+    ui.facts.append(fact('Контейнеры: обрезка по умолчанию отключена',
+      `связано ${containerFills.resolved} · не распознано ${containerFills.unresolved} · вложено ${containerFills.nested}`, 'warn'));
+  }
+  const paragraphFrames = info.diagnostics?.textLayout.paragraphFrames ?? 0;
+  if (paragraphFrames) {
+    ui.facts.append(fact('Абзацный текст: без вёрстки', String(paragraphFrames), 'warn'));
+  }
+  const master = info.diagnostics?.master;
+  const masterSourceIssues = master ? describeTextSourceIssues(master.textDecoding.sourceIssues) : null;
+  const hasTextEvidence = Boolean(info.diagnostics?.textDecoding.textObjects || master?.textDecoding.textObjects ||
+    textSourceIssues?.count || masterSourceIssues?.count || unassignedSummary?.count);
+  if (hasTextEvidence && info.diagnostics?.textLinks.checked === false) {
+    ui.facts.append(fact('Текстовые ссылки', 'не проверены', 'warn'));
+  }
+  if (master && (master.drawable || master.unsupported || master.chunks)) {
+    ui.facts.append(fact('Мастер-страница',
+      `содержимое ${master.drawable} · без геометрии ${master.unsupported} · неразобранные чанки ${master.chunks}`, 'warn'));
+  }
   const spotColors = info.diagnostics?.spotColors;
   if (spotColors?.objects) {
     ui.facts.append(fact('Плашечные цвета', String(spotColors.objects), 'warn'));
+  }
+  const textSpotCount = info.diagnostics?.textSpotColors.objects ?? 0;
+  const masterTextSpotCount = master?.textSpotColors.objects ?? 0;
+  if (textSpotCount || masterTextSpotCount) {
+    ui.facts.append(fact('Плашечные цвета текста', `${textSpotCount} · мастер ${masterTextSpotCount}`, 'warn'));
   }
   const effects = info.diagnostics?.transparencyEffects;
   const unrenderedTransparency = (effects?.gradient ?? 0) + (effects?.other ?? 0);
@@ -451,6 +532,9 @@ async function loadCdr(file) {
     // The records exist (pattern / bitmap fills) but are not painted yet:
     // name the loss instead of letting the shapes look merely unfilled.
     ui.facts.append(fact('Паттерны не рисуем', String(patternFills), 'warn'));
+  }
+  if (info.bitmapError !== null) {
+    ui.facts.append(fact('Растры', 'Ошибка чтения', 'warn'));
   }
   if (info.bitmaps.length > 0) {
     ui.facts.append(
@@ -494,6 +578,34 @@ async function loadCdr(file) {
     download(new Blob([svgForPage(current)], { type: 'image/svg+xml' }), `${base}${suffix}.svg`);
   });
   ui.actions.append(primary);
+
+  if (info.diagnostics?.unplacedVectorObjects) {
+    const toggle = action('Скрыть неприкреплённые векторы');
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.title = 'Расположение этих объектов не подтверждено; скрытие может убрать часть рисунка';
+    toggle.addEventListener('click', () => {
+      state.includeUnplacedVectors = !state.includeUnplacedVectors;
+      toggle.textContent = state.includeUnplacedVectors ? 'Скрыть неприкреплённые векторы' : 'Показать неприкреплённые векторы';
+      toggle.setAttribute('aria-pressed', String(!state.includeUnplacedVectors));
+      state.pages = makeCdrPageEntries(doc);
+      selectPage(state.page);
+    });
+    ui.actions.append(toggle);
+  }
+
+  if (info.diagnostics?.containerFills.resolved) {
+    const toggleClips = action('Включить экспериментальную обрезку контейнеров');
+    toggleClips.setAttribute('aria-pressed', 'false');
+    toggleClips.title = 'Приблизительная обрезка только части X7-контейнеров; результат может быть хуже оригинала';
+    toggleClips.addEventListener('click', () => {
+      state.experimentalContainerClips = !state.experimentalContainerClips;
+      toggleClips.textContent = state.experimentalContainerClips ? 'Выключить экспериментальную обрезку контейнеров' : 'Включить экспериментальную обрезку контейнеров';
+      toggleClips.setAttribute('aria-pressed', String(state.experimentalContainerClips));
+      state.pages = makeCdrPageEntries(doc);
+      selectPage(state.page);
+    });
+    ui.actions.append(toggleClips);
+  }
 
   if (state.pages.length > 1) {
     const all = action('Скачать все страницы');
@@ -539,7 +651,7 @@ async function loadCdr(file) {
     anchor = report;
   }
 
-  renderRasters(doc);
+  if (info.bitmapError === null) renderRasters(doc);
 
   /** @type {string[]} */
   const notes = [];
@@ -564,7 +676,9 @@ async function loadCdr(file) {
     const chunks = (info.diagnostics?.unknownChunks ?? []).map(
       (entry) => `${entry.name} ×${entry.count}`,
     );
-    const parts = ['В документе не найдено ни одного объекта: страница пустая'];
+    const parts = [unassignedSummary?.count || (unassignedText && !unassignedText.available)
+      ? 'На обычных страницах модель не обнаружила объектов; полнота содержимого не установлена'
+      : 'На обычных страницах не найдено ни одного объекта: страница пустая'];
     if (layers > 0) parts.push(`${layers} ${plural(layers, 'слой', 'слоя', 'слоёв')} без содержимого`);
     if (chunks.length > 0) parts.push(`неразобранные чанки: ${chunks.join(', ')}`);
     notes.push(`${parts.join(' · ')}.`);
@@ -574,21 +688,81 @@ async function loadCdr(file) {
       `${info.diagnostics.unsupported} объектов не удалось нарисовать: у них нет ни контура, ни растра, ни текста — они есть в списке, но на странице их не видно.`,
     );
   }
+  if (unknownChunkCount && info.objects > 0) {
+    notes.push(`Не разобрано ${unknownChunkCount} ${plural(unknownChunkCount, 'чанк', 'чанка', 'чанков')} на обычных страницах. Их имена и пути приведены в диагностике; часть записей может быть служебной.`);
+  }
+  if (pageSizeConflicts.length) {
+    const examples = pageSizeConflicts.slice(0, 3).map((entry) =>
+      `стр. ${entry.page}: модель ${round(entry.modelMm.width)} × ${round(entry.modelMm.height)} мм, кандидат ${round(entry.candidateMm.width)} × ${round(entry.candidateMm.height)} мм`).join('; ');
+    notes.push(`Возможное расхождение размеров страниц (${pageSizeConflicts.length}): ${examples}${pageSizeConflicts.length > 3 ? '; остальные — в диагностике' : ''}. Размеры-кандидаты не применены; для raw RIFF рамка может намеренно строиться по рисунку.`);
+  }
   if (info.bitmaps.length > 0) {
     notes.push(
       'Растры попадают в SVG как встроенные PNG (до 512 px по длинной стороне); ' +
         'полноразмерные копии — ниже.',
     );
   }
+  if (textFallbacks && (textFallbacks.spndStyle || textFallbacks.documentSize || textFallbacks.missingSize)) {
+    notes.push(`Оформление текста определено предположительно: стиль по spnd — ${textFallbacks.spndStyle}, размер по общему значению — ${textFallbacks.documentSize}, неизвестный размер — ${textFallbacks.missingSize}. Для неизвестного размера SVG использует 12 pt; возможны неверные размеры или начертание.`);
+  }
+  if (unassignedText && !unassignedText.available) {
+    notes.push('Записи txsm вне объектов не проверены: дерево RIFF недоступно.');
+  } else if (unassignedSummary?.count) {
+    notes.push(`Текстовые записи вне разобранных объектов: ${unassignedSummary.count} (${unassignedSummary.detail}). Они не показаны как текст; их назначение не установлено. Эти записи могут также входить в неразобранные чанки.`);
+  }
+  if (unassignedText?.available && unassignedText.riffWarnings) {
+    notes.push(`При разборе дерева RIFF получены предупреждения: ${unassignedText.riffWarnings}. Учёт текстовых записей может быть неполным, даже если найдено ноль записей вне объектов.`);
+  }
+  if (textSourceIssues?.count) {
+    notes.push(`Текстовые записи требуют проверки: ${textSourceIssues.count} (${textSourceIssues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены после уже найденного текста.`);
+  }
+  if (uniformStyleObjects) {
+    notes.push(`Текстовых объектов: ${uniformStyleObjects}. SVG частично воспроизводит размеры, начертания, шрифты, простое подчёркивание, сплошные непрозрачные цвета и простые обводки фрагментов; центрирование, выравнивание вправо и абсолютный межстрочный интервал поддерживаются только для части художественного текста. Плашечные краски заменяются приближёнными составными цветами; другие подчёркивания, зачёркивание и надчёркивание, оттенки не 100 %, другие заливки и обводки, а также вёрстка могут передаваться неверно. Это не означает, что каждый объект содержит разные стили.`);
+  }
+  if (hasTextEvidence && info.diagnostics?.textLinks.checked === false) {
+    notes.push('Ссылочные свойства текста не проверяются и не экспортируются в SVG. Это ограничение не означает, что ссылки присутствуют.');
+  }
+  const decodingObjects = info.diagnostics?.textDecoding.textObjects ?? 0;
+  if (decodingObjects) {
+    notes.push(`Текстовых объектов с возможными ошибками декодирования: ${decodingObjects}. Часть текстов читается по дескрипторам, остальные — эвристически; ошибки декодирования по-прежнему возможны. Счётчик не означает, что все объекты содержат ошибки.`);
+  }
+  if (info.diagnostics?.unplacedVectorObjects) {
+    notes.push('Объекты из clpt/vect размещены предварительно на первой странице. Их можно скрыть кнопкой; это также может скрыть часть рисунка. Экспериментальная обрезка поддерживает лишь некоторые контейнеры, может ухудшить изображение и не меняет список объектов.');
+  }
+  if (paragraphFrames) {
+    notes.push(`Абзацных текстовых рамок: ${paragraphFrames}. Размеры прочитаны: ${info.diagnostics.textLayout.paragraphFrameSizeDecoded}; не определены: ${info.diagnostics.textLayout.paragraphFrameSizeUnresolved}. JSON стиля рамки прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonParsed}; не прочитан: ${info.diagnostics.textLayout.paragraphFrameStyleJsonUnresolved}. SVG не выполняет перенос и выравнивание по рамке; расположение строк может отличаться от оригинала.`);
+  }
+  if (master?.drawable) {
+    const text = master.textFallbacks;
+    notes.push(`На мастер-странице есть ${master.drawable} объектов с содержимым; обычный просмотр и SVG их не включают. Их принадлежность страницам не определена.` +
+      (text.spndStyle || text.documentSize || text.missingSize
+        ? ` Текст на мастер-странице: стиль по spnd — ${text.spndStyle}, общий размер — ${text.documentSize}, неизвестный размер — ${text.missingSize}.` : '') +
+      (master.textLayout.paragraphFrames ? ` Абзацных рамок без вёрстки — ${master.textLayout.paragraphFrames}.` : '') +
+      (master.textLayout.uniformStyleObjects ? ` Текстовых объектов с неполным оформлением — ${master.textLayout.uniformStyleObjects}.` : '') +
+      (master.textDecoding.textObjects ? ` Текстовых объектов с возможными ошибками декодирования — ${master.textDecoding.textObjects}.` : ''));
+  }
+  if (master) {
+    const issues = describeTextSourceIssues(master.textDecoding.sourceIssues);
+    if (issues.count) notes.push(`Мастер-страница: текстовых записей требуют проверки — ${issues.count} (${issues.detail}). Пустая запись может быть намеренной; пропущенные записи не проверены.`);
+  }
+  if (master && (master.unsupported || master.chunks)) {
+    notes.push(`Мастер-страница: ${master.unsupported} ${plural(master.unsupported, 'объект', 'объекта', 'объектов')} без контура, растра или текста; неразобранных чанков — ${master.chunks}. Некоторые записи могут быть служебными; их назначение не установлено.`);
+  }
   if (unrenderedTransparency > 0) {
     notes.push(`Неоднородная прозрачность: ${unrenderedTransparency} ${plural(unrenderedTransparency, 'объект', 'объекта', 'объектов')}; эффект сохранён в модели, но пока не отображается в SVG.`);
   }
+  if (textSpotCount || masterTextSpotCount) {
+    notes.push(`Распознаны плашечные фрагменты текста: ${textSpotCount} объектов, мастер — ${masterTextSpotCount}. SVG использует приближённую составную альтернативу; счётчик неполный и не включает неразобранные записи и оттенки не 100 %.`);
+  }
   if (info.diagnostics?.spotColors?.objects) {
     const spot = info.diagnostics.spotColors;
-    notes.push(`Плашечные цвета: ${spot.objects} объектов. Вместо краски используется приближённый составной цвет; оттенок пока не применяется${spot.tinted ? ` (${spot.tinted} ${plural(spot.tinted, 'объект', 'объекта', 'объектов')} с оттенком не 100 %)` : ''}${spot.missingAlternate ? `; у ${spot.missingAlternate} ${plural(spot.missingAlternate, 'объекта', 'объектов', 'объектов')} альтернативный цвет не распознан` : ''}.`);
+    notes.push(`Плашечные цвета: ${spot.objects} объектов. Вместо краски используется приближённый составной цвет; для CMYK-альтернатив оттенок приближённо применяется, для RGB-альтернатив не применяется${spot.tinted ? ` (${spot.tinted} ${plural(spot.tinted, 'объект', 'объекта', 'объектов')} с оттенком не 100 %)` : ''}${spot.missingAlternate ? `; у ${spot.missingAlternate} ${plural(spot.missingAlternate, 'объекта', 'объектов', 'объектов')} альтернативный цвет не распознан` : ''}.`);
   }
   if (info.diagnosticsError !== null) {
     notes.push(`Не удалось выполнить диагностику разбора: ${info.diagnosticsError}. Полнота отображения неизвестна.`);
+  }
+  if (info.bitmapError !== null) {
+    notes.push(`Не удалось прочитать растры: ${info.bitmapError}. Наличие и полнота растров неизвестны.`);
   }
   if (info.warnings.length > 0) {
     notes.push(`Предупреждения парсера: ${info.warnings.join('; ')}`);
@@ -619,7 +793,10 @@ function diagnosticsBlock(doc) {
   } catch {
     return null;
   }
-  if (report.objects === 0 && report.unknownChunks.length === 0) return null;
+  const unassigned = describeUnassignedTextSources(report.unassignedTextSources);
+  if (report.objects === 0 && report.unknownChunks.length === 0 &&
+      report.master.drawable === 0 && report.master.unsupported === 0 && report.master.chunks === 0 &&
+      report.unassignedTextSources.available && !report.unassignedTextSources.riffWarnings && !unassigned.count) return null;
   const details = document.createElement('details');
   details.className = 'tree';
   details.id = 'diagnostics';
@@ -651,6 +828,53 @@ function diagnosticsBlock(doc) {
     .map(([code, count]) => `${code} ×${count}`)
     .join(', ');
   row('Коды loda', types);
+  const fallback = report.geometryFallbacks;
+  if (fallback && (fallback.shifted || fallback.stretched || fallback.synthesized)) {
+    row('Приближённая геометрия', `смещено ${fallback.shifted} · растянуто ${fallback.stretched} · восстановлено ${fallback.synthesized}`);
+  }
+  if (report.textFallbacks.spndStyle || report.textFallbacks.documentSize || report.textFallbacks.missingSize) {
+    row('Текст: предположения', `стиль по spnd ${report.textFallbacks.spndStyle} · общий размер ${report.textFallbacks.documentSize} · неизвестный размер ${report.textFallbacks.missingSize}`);
+  }
+  if (report.textLayout.uniformStyleObjects) {
+    row('Текст: неполное оформление', String(report.textLayout.uniformStyleObjects));
+  }
+  if (report.textDecoding.textObjects) {
+    row('Текст: возможны ошибки декодирования', String(report.textDecoding.textObjects));
+  }
+  if (report.textSpotColors.objects || report.master.textSpotColors.objects) {
+    row('Плашечные фрагменты текста (неполный учёт)', `объектов ${report.textSpotColors.objects} · сегментов ${report.textSpotColors.segments} · мастер: объектов ${report.master.textSpotColors.objects} · сегментов ${report.master.textSpotColors.segments}`);
+  }
+  if (!report.textLinks.checked) {
+    row('Текстовые ссылки', 'не проверены и не экспортируются в SVG; наличие ссылок неизвестно');
+  }
+  if (!report.unassignedTextSources.available) {
+    row('Текстовые записи вне объектов', 'не проверены: дерево RIFF недоступно');
+  } else if (unassigned.count) {
+    const examples = report.unassignedTextSources.examples.map(e => `@${e.chunkOffset} (${e.scope})`).join(', ');
+    row('Текстовые записи вне объектов', `${unassigned.count} · ${unassigned.detail} · RIFF ${examples}${report.unassignedTextSources.truncated ? ' …' : ''}`);
+  }
+  if (report.unassignedTextSources.available && report.unassignedTextSources.riffWarnings) {
+    row('Текстовые записи: дерево RIFF', `предупреждений ${report.unassignedTextSources.riffWarnings}; учёт может быть неполным`);
+  }
+  const textIssues = describeTextSourceIssues(report.textDecoding.sourceIssues);
+  if (textIssues.count) row('Текстовые записи: требуют проверки', `${textIssues.count} · ${textIssues.detail}`);
+  const masterTextIssues = describeTextSourceIssues(report.master.textDecoding.sourceIssues);
+  if (masterTextIssues.count) row('Мастер-страница: текстовые записи требуют проверки', `${masterTextIssues.count} · ${masterTextIssues.detail}`);
+  if (report.textLayout.paragraphFrames) {
+    row('Абзацные рамки без вёрстки', String(report.textLayout.paragraphFrames));
+  }
+  if (report.pageSizeCandidates.conflicts.length) {
+    row('Размеры страниц: кандидаты (не применены)', report.pageSizeCandidates.conflicts.slice(0, 10).map((entry) =>
+      `стр. ${entry.page}: ${round(entry.modelMm.width)} × ${round(entry.modelMm.height)} → ${round(entry.candidateMm.width)} × ${round(entry.candidateMm.height)} мм${entry.rawRiff ? ' (raw RIFF)' : ''}`).join('; '));
+  }
+  if (report.master.drawable || report.master.unsupported || report.master.chunks) {
+    const text = report.master.textFallbacks;
+    row('Мастер-страница (не показана)', `${report.master.drawable} объектов с содержимым · без геометрии ${report.master.unsupported} · направляющих ${report.master.guides} · неразобранных чанков ${report.master.chunks} · текст: стиль по spnd ${text.spndStyle} · общий размер ${text.documentSize} · неизвестный размер ${text.missingSize} · абзацных рамок ${report.master.textLayout.paragraphFrames} · текстовых объектов с неполным оформлением ${report.master.textLayout.uniformStyleObjects} · возможны ошибки декодирования ${report.master.textDecoding.textObjects}`);
+    if (report.master.unknownChunks.length) {
+      row('Мастер-страница: не разобрано', report.master.unknownChunks.slice(0, 10)
+        .map((entry) => `${entry.name} ×${entry.count} (${entry.path})`).join(', '));
+    }
+  }
   if (report.unknownChunks.length > 0) {
     const top = report.unknownChunks
       .slice(0, 10)
@@ -835,7 +1059,7 @@ function renderObjects() {
     ui.objects.hidden = true;
     return;
   }
-  const roots = pageObjects(state.doc, viewer.page);
+  const roots = pageObjects(state.doc, viewer.page).filter(root => state.includeUnplacedVectors || !root.unplacedVectorContainer);
   if (roots.length === 0) {
     ui.objects.hidden = true;
     return;
@@ -1088,7 +1312,7 @@ function previewInk(color, targets) {
   const pct = (value) => Math.round(((value ?? 0) / 255) * 100);
   const process = `C${pct(color.c)} M${pct(color.m)} Y${pct(color.y)} K${pct(color.k)}`;
   const label = color.spot ? `${color.spot.name} ${color.spot.tint}% (альтернатива ${process})` : process;
-  return { css: cmykToCss(color, targets), label };
+  return { css: cmykToCss(approximateSpotCmyk(color), targets), label };
 }
 
 /** Position the highlight over the selected object's box. */
@@ -1135,7 +1359,7 @@ function handleStageClick(event) {
   const rect = ui.stage.getBoundingClientRect();
   const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
   const at = stagePointToMm(point, viewer.view, viewer.size);
-  const roots = pageObjects(state.doc, viewer.page);
+  const roots = pageObjects(state.doc, viewer.page).filter(root => state.includeUnplacedVectors || !root.unplacedVectorContainer);
   const hit = hitTest(roots, at);
   selectObject(hit?.id ?? null);
 }
@@ -1147,7 +1371,7 @@ function handleStageClick(event) {
  * @returns {string}
  */
 function svgForPage(entry) {
-  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame });
+  if (entry.svg === null) entry.svg = pageSvg(state.doc, entry.page, { frame: entry.frame, includeUnplacedVectors: state.includeUnplacedVectors, experimentalContainerClips: state.experimentalContainerClips });
   return entry.svg;
 }
 
@@ -1236,7 +1460,16 @@ function selectPage(page) {
 async function measureFidelity(page, svgUrl, token, pageMm) {
   const doc = state.doc;
   if (!doc) return;
-  const preview = previewPng(doc, page);
+  let preview;
+  try {
+    preview = previewPng(doc, page);
+  } catch (error) {
+    if (!(error instanceof BinaryError)) throw error;
+    const warning = `Эскиз Corel не показан: ${error.message}`;
+    if (!doc.warnings.includes(warning)) doc.warnings.push(warning);
+    if (token === state.fidelityToken) ui.caption.textContent += ` · ${warning}`;
+    return;
+  }
   if (!preview) return;
   const previewUrl = pngDataUrl(preview.bytes);
   const size = await imageSize(previewUrl);

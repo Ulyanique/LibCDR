@@ -16,7 +16,7 @@
  * @module export/svg
  */
 
-import { cmykToCss, cmykToRgb, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
+import { approximateSpotCmyk, cmykToCss, cmykToRgb, inkTargetsFor, UNITS_PER_MM } from '../payload/common.js';
 import { bitmapThumbnail } from '../bitmap/bitmaps.js';
 import { encodePng } from '../bitmap/png.js';
 import { base64Encode } from '../bitmap/base64.js';
@@ -39,6 +39,8 @@ import { escapeXml } from '../xml.js';
  * @property {((color: {c: number, m: number, y: number, k: number}) => {r: number, g: number, b: number})} [cmykTransform]
  *   CMYK → sRGB through the document's embedded ICC profile; wins over
  *   `inkTargets` when present
+ * @property {boolean} [includeUnplacedVectors] render provisional `clpt`/`vect` subtrees (default true)
+ * @property {boolean} [experimentalContainerClips] attempt a restricted, unverified X7 container clip (default false)
  * @property {boolean} [sortByUsdn] order objects by `usdn` (default true; X7
  *   documents pass `false` because their `usdn` contradicts the stored order)
  * @property {Map<string, Uint8Array>} [fontData] decoded sfnt bytes by family
@@ -79,7 +81,10 @@ export function documentToSvg(doc, options = {}) {
     inkTargets: inkTargetsFor(doc.metadata?.colorProfile?.cmyk),
     ...options,
   };
-  const { width, height } = doc.pageSizeMm();
+  // A single-page export must use that page's model size, not the document's
+  // first-page/metadata size. A multi-page composite retains the shared frame.
+  const selectedPage = opts.pageIndex ? doc.pages.find((page) => page.index === opts.pageIndex) : null;
+  const { width, height } = selectedPage?.size ?? doc.pageSizeMm();
   const body = [];
   /** @type {string[]} gradient definitions, gathered while rendering */
   const defs = [];
@@ -89,6 +94,11 @@ export function documentToSvg(doc, options = {}) {
   const pages = opts.pageIndex
     ? doc.pages.filter((p) => p.index === opts.pageIndex)
     : doc.pages;
+
+  // Built per export, never stored on the document; unsupported references stay
+  // untouched in the provisional layer. This deliberately only handles direct
+  // rectangular page owners with a single, non-nested clpt source.
+  const clips = opts.experimentalContainerClips ? planContainerClips(doc, pages) : null;
 
   if (pages.length === 0 && opts.pageIndex) {
     throw new Error(`page ${opts.pageIndex} not found (document has ${doc.pages.length} pages)`);
@@ -109,7 +119,7 @@ export function documentToSvg(doc, options = {}) {
     body.push('    <g id="master-page" data-spread="master">');
     for (const layer of doc.masterPage.layers) {
       for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
-        renderObject(object, opts, body, defs, rasters);
+        renderObject(object, opts, body, defs, rasters, clips);
       }
     }
     body.push('    </g>');
@@ -120,7 +130,7 @@ export function documentToSvg(doc, options = {}) {
     for (const layer of page.layers) {
       body.push(`      <g class="layer" data-layer="${escapeXml(layer.name ?? '')}">`);
       for (const object of paintOrder(layer.objects, opts.sortByUsdn)) {
-        renderObject(object, opts, body, defs, rasters);
+        renderObject(object, opts, body, defs, rasters, clips);
       }
       body.push('      </g>');
     }
@@ -142,7 +152,7 @@ export function documentToSvg(doc, options = {}) {
     let minY = -height / 2;
     let maxY = height / 2;
     for (const page of pages) {
-      const box = doc.contentBox(page.index);
+      const box = doc.contentBox(page.index, { includeUnplacedVectors: opts.includeUnplacedVectors });
       if (!box) continue;
       minX = Math.min(minX, box.x);
       maxX = Math.max(maxX, box.x + box.width);
@@ -163,18 +173,32 @@ export function documentToSvg(doc, options = {}) {
     const used = new Set();
     const collect = (objects) => {
       for (const object of objects) {
+        if (opts.includeUnplacedVectors === false && object.unplacedVectorContainer) continue;
         if (object.text?.fontFamily) used.add(object.text.fontFamily);
+        for (const run of activeFamilyRuns(object) ?? []) used.add(run.fontFamily);
         collect(object.children ?? []);
       }
     };
     for (const page of pages) for (const layer of page.layers) collect(layer.objects);
+    if (clips) {
+      // Sources may belong to another page or a hidden provisional layer.
+      const collectClip = objects => {
+        for (const object of objects) {
+          if (object.text?.fontFamily) used.add(object.text.fontFamily);
+          for (const run of activeFamilyRuns(object) ?? []) used.add(run.fontFamily);
+          collectClip(object.children ?? []);
+        }
+      };
+      for (const source of clips.sources) collectClip([source]);
+    }
+    if (opts.includeMasterPage && doc.masterPage) for (const layer of doc.masterPage.layers) collect(layer.objects);
     const rules = [];
     for (const family of used) {
       const bytes = byFamily.get(family.trim().toLowerCase());
       if (!bytes) continue;
       const opentype = bytes.length >= 4 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'OTTO';
       rules.push(
-        `    @font-face { font-family: '${escapeXml(family.replace(/'/g, ''))}'; src: url(data:font/${opentype ? 'otf' : 'ttf'};base64,${base64Encode(bytes)}) format('${opentype ? 'opentype' : 'truetype'}'); }`,
+        `    @font-face { font-family: ${escapeXml(cssQuotedFont(family))}; src: url(data:font/${opentype ? 'otf' : 'ttf'};base64,${base64Encode(bytes)}) format('${opentype ? 'opentype' : 'truetype'}'); }`,
       );
     }
     if (rules.length > 0) defs.push('  <style>', ...rules, '  </style>');
@@ -196,17 +220,83 @@ export function documentToSvg(doc, options = {}) {
 }
 
 /**
+ * Provisional, deliberately narrow placement plan. Owners must be direct page
+ * objects; sources must be unique root groups with identity transforms and no
+ * nested references. The observed flags are a filter, not decoded semantics.
+ * @param {import('../model/document.js').CdrDocument} doc
+ * @param {import('../model/document.js').CdrPage[]} pages
+ */
+function planContainerClips(doc, pages) {
+  const roots = doc.pages.flatMap(page => page.layers.flatMap(layer => layer.objects));
+  const byId = new Map(roots.filter(root => root.unplacedVectorContainer === 'clpt' && root.unplacedVectorId !== null)
+    .map(root => [root.id, root]));
+  /** @type {Map<number, number>} */
+  const uses = new Map();
+  const allRoots = [...roots, ...(doc.masterPage?.layers.flatMap(layer => layer.objects) ?? [])];
+  for (const root of allRoots) for (const object of root.walk()) {
+    const link = object.containerFillLink;
+    if (link?.status === 'resolved') uses.set(link.sourceObjectId, (uses.get(link.sourceObjectId) ?? 0) + 1);
+  }
+  /** @type {Map<import('../model/document.js').CdrObject, import('../model/document.js').CdrObject>} */
+  const owners = new Map();
+  /** @type {Set<import('../model/document.js').CdrObject>} */
+  const sources = new Set();
+  for (const page of pages) for (const layer of page.layers) for (const owner of layer.objects) {
+    const link = owner.containerFillLink, geometry = owner.geometry, matrix = owner.transform?.matrix;
+    if (owner.unplacedVectorContainer || owner.kind !== 'shape' || owner.children.length || link?.status !== 'resolved' || uses.get(link.sourceObjectId) !== 1 ||
+        geometry?.type !== 'rectangle' || geometry.cornerRadius || !matrix ||
+        ![matrix.xx, matrix.xy, matrix.yx, matrix.yy, matrix.tx, matrix.ty].every(Number.isFinite) ||
+        matrix.xx <= 0 || matrix.yy <= 0 || matrix.xy !== 0 || matrix.yx !== 0 ||
+        owner.loda?.containerFill?.status !== 'decoded' || owner.loda.containerFill.resourceId !== link.resourceId ||
+        owner.loda.containerFill.flags.join(',') !== '1,0,1') continue;
+    const w = geometry.localWidth ?? geometry.width, h = geometry.localHeight ?? geometry.height;
+    const x = geometry.localX ?? 0, y = geometry.localY ?? -h;
+    if (![w, h, x, y].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+    const source = byId.get(link.sourceObjectId);
+    if (!source || source.unplacedVectorId !== link.resourceId || source.kind !== 'group' || !source.children.length ||
+        [...source.walk()].some(child => child.loda?.containerFill)) continue;
+    const sm = source.transform?.matrix;
+    if (sm && (sm.xx !== 1 || sm.yy !== 1 || sm.xy !== 0 || sm.yx !== 0 || sm.tx !== 0 || sm.ty !== 0)) continue;
+    owners.set(owner, source);
+    sources.add(source);
+  }
+  return { owners, sources };
+}
+
+/**
  * @param {import('../model/document.js').CdrObject} object
  * @param {SvgOptions} options
  * @param {string[]} out
  * @param {string[]} defs
  * @param {Map<unknown, string>} rasters
+ * @param {{owners: Map<import('../model/document.js').CdrObject, import('../model/document.js').CdrObject>, sources: Set<import('../model/document.js').CdrObject>}|null} clips
+ * @param {boolean} [insideClip]
  */
-function renderObject(object, options, out, defs, rasters) {
+function renderObject(object, options, out, defs, rasters, clips, insideClip = false) {
   // A guideline is drawing furniture Corel never prints: `tests2.cdr` keeps
   // forty blue hairlines in a `Guides` layer, and the stored thumbnail has none
   // of them. Drawing them would be a difference from Corel, not a fidelity.
-  if (object.kind === 'guide') return;
+  if (object.kind === 'guide' || (!insideClip && clips?.sources.has(object)) ||
+      (!insideClip && options.includeUnplacedVectors === false && object.unplacedVectorContainer)) return;
+  const source = !insideClip ? clips?.owners.get(object) : null;
+  if (source && object.geometry?.type === 'rectangle') {
+    const g = object.geometry;
+    const w = g.localWidth ?? g.width, h = g.localHeight ?? g.height;
+    const x = g.localX ?? 0, y = g.localY ?? -h;
+    const id = `container-clip-${object.id}`;
+    defs.push(`    <clipPath id="${id}" clipPathUnits="userSpaceOnUse"><rect x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}"${transformAttr(object)}/></clipPath>`);
+    // Approximation: the owner paints first, then its contents. Paint the
+    // outline once more over the contents unless it is explicitly behind fill.
+    renderObject(object, options, out, defs, rasters, clips, true);
+    out.push(`        <g data-container-preview="${object.id}" clip-path="url(#${id})">`);
+    renderObject(source, options, out, defs, rasters, clips, true);
+    out.push('        </g>');
+    if (!object.stroke?.behindFill) {
+      const stroke = strokePaint(object, !object.fill && !object.fillGradient, options);
+      out.push(`        <rect x="${fmt(x, 4)}" y="${fmt(y, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}" fill="none" stroke="${stroke.color}" stroke-width="${fmt(stroke.width, 4)}"${stroke.attrs}${transformAttr(object)}/>`);
+    }
+    return;
+  }
   if (object.kind === 'group') {
     // A group's `trfd` repeats where its children already are: each child's own
     // matrix maps its local geometry straight onto the page, and the group box
@@ -216,7 +306,7 @@ function renderObject(object, options, out, defs, rasters) {
     // relative to it, which no corpus file needs.
     out.push(`        <g data-id="${object.id}"${groupTransformAttr(object)}>`);
     for (const child of paintOrder(object.children, options.sortByUsdn)) {
-      renderObject(child, options, out, defs, rasters);
+      renderObject(child, options, out, defs, rasters, clips, insideClip);
     }
     out.push('        </g>');
     return;
@@ -340,9 +430,13 @@ const GENERIC_FAMILIES =
   /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|emoji|math)$/i;
 
 /** One CSS font name: generics stay bare, anything else is quoted. */
+function cssQuotedFont(name) {
+  return `'${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    .replace(/[\u0000-\u001f\u007f]/g, c => `\\${(c.charCodeAt(0) || 0xfffd).toString(16)} `)}'`;
+}
 function cssFontName(name) {
   if (GENERIC_FAMILIES.test(name)) return name;
-  return `'${name.replace(/'/g, '')}'`;
+  return cssQuotedFont(name);
 }
 
 /**
@@ -380,18 +474,48 @@ function renderText(object, options, out) {
   const fill = object.fill ? colorToCss(object.fill, options.inkTargets, options.cmykTransform) : '#000000';
   const sizeMm = text.fontSizePt ? (text.fontSizePt * 25.4) / 72 : (12 * 25.4) / 72;
   const family = fontStack(text.fontFamily);
-  // A CDR text block stores newlines as-is; SVG needs a tspan per line, and
-  // 1.2em is the leading a text engine would use without an explicit one.
+  const spacing = object._textArtisticLineSpacing;
+  const lineAdvance = spacing && object.loda?.typeCode === 4 && spacing.text === text && spacing.content === text.content &&
+    Number.isFinite(spacing.spacingMm) && spacing.spacingMm > 0 && spacing.spacingMm <= 1000 ? fmt(spacing.spacingMm, 4) : '1.2em';
+  // Unsupported line-spacing modes still use the preview's 1.2em fallback.
   const lines = String(text.content ?? '').split(/\r\n|\r|\n/);
-  const body = lines
+  let body = lines
     .map((line, index) =>
       index === 0
         ? escapeXml(line)
-        : `<tspan x="0" dy="1.2em">${escapeXml(line)}</tspan>`,
+        : `<tspan x="0" dy="${lineAdvance}">${escapeXml(line)}</tspan>`,
     )
     .join('');
+  const styleRuns = object._textStyleRuns;
+  const sizeRuns = object._textSizeRuns;
+  /** @type {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]|null} */
+  let activeRuns = null;
+  if (styleRuns && styleRuns.text === text && styleRuns.baseSize === text.fontSizePt &&
+      styleRuns.baseBold === text.bold && styleRuns.baseItalic === text.italic &&
+      styleRuns.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0 &&
+        typeof run.bold === 'boolean' && typeof run.italic === 'boolean') &&
+      styleRuns.runs.map(run => run.text).join('') === text.content) {
+    activeRuns = styleRuns.runs;
+  } else if (sizeRuns && sizeRuns.text === text && sizeRuns.baseSize === text.fontSizePt &&
+      sizeRuns.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0) &&
+      sizeRuns.runs.map(run => run.text).join('') === text.content) {
+    activeRuns = sizeRuns.runs;
+  }
+  const familyRuns = activeFamilyRuns(object);
+  if (familyRuns) activeRuns = mergeTextRuns(text.content, activeRuns, familyRuns);
+  const colorRuns = activeColorRuns(object);
+  if (colorRuns) activeRuns = mergeTextRuns(text.content, activeRuns, colorRuns);
+  const strokeRuns = activeStrokeRuns(object);
+  if (strokeRuns) activeRuns = mergeTextRuns(text.content, activeRuns, strokeRuns);
+  const underlineRuns = activeUnderlineRuns(object);
+  if (underlineRuns) activeRuns = mergeTextRuns(text.content, activeRuns, underlineRuns);
+  if (activeRuns) body = renderTextSizeRuns(text.content, activeRuns, options, lineAdvance);
   const weightAttr = text.bold ? ' font-weight="bold"' : '';
   const styleAttr = text.italic ? ' font-style="italic"' : '';
+  const alignment = object._textArtisticAlignment;
+  const anchorAttr = alignment && object.loda?.typeCode === 4 && alignment.text === text && alignment.content === text.content
+    ? alignment.alignment === 'center' ? ' text-anchor="middle"' : alignment.alignment === 'right' ? ' text-anchor="end"' : ''
+    : '';
   // A text object may have a real outline just like a path. Do not use the
   // viewer's fallback stroke: unoutlined text should stay unoutlined.
   const stroke = strokePaint(object, false, options);
@@ -401,9 +525,134 @@ function renderText(object, options, out) {
     ? ` fill-opacity="${fmt(object.opacity, 3)}"` : '';
   out.push(`        <g data-id="${object.id}"${transformAttr(object)}>`);
   out.push(
-    `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
+    `          <text x="0" y="0" fill="${fill}"${opacityAttr}${strokeAttr} font-family="${escapeXml(family)}" font-size="${fmt(sizeMm, 4)}"${weightAttr}${styleAttr}${anchorAttr} xml:space="preserve" transform="scale(1 -1)">${body}</text>`,
   );
   out.push('        </g>');
+}
+
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, fontFamily: string}[]|null}
+ */
+function activeFamilyRuns(object) {
+  const source = object._textFamilyRuns, text = object.text;
+  if (!source || !text || source.text !== text || source.baseFamily !== text.fontFamily || !Array.isArray(source.runs) ||
+      !source.runs.length || source.runs.length > 4096 ||
+      !source.runs.every(run => typeof run.text === 'string' && run.text.length > 0 && typeof run.fontFamily === 'string' &&
+        run.fontFamily.length > 0 && run.fontFamily.length <= 256 && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(run.fontFamily)) ||
+      source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, color: import('../payload/modern-story.js').TextRunColor}[]|null}
+ */
+function activeColorRuns(object) {
+  const source = object._textColorRuns, text = object.text;
+  if (!source || !text || source.text !== text || !Array.isArray(source.runs) || !source.runs.length || source.runs.length > 4096) return null;
+  try { if (source.fillSnapshot !== JSON.stringify(object.fill)) return null; } catch { return null; }
+  if (!source.runs.every(run => {
+    if (typeof run.text !== 'string' || !run.text.length || !run.color) return false;
+    if (run.color.spot && run.color.spot.tint !== 100) return false;
+    const values = run.color.space === 'rgb' ? [run.color.r, run.color.g, run.color.b]
+      : run.color.space === 'cmyk' ? [run.color.c, run.color.m, run.color.y, run.color.k] : [];
+    return values.length > 0 && values.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+  }) || source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, stroke: import('../payload/modern-story.js').TextRunStroke}[]|null}
+ */
+function activeStrokeRuns(object) {
+  const source = object._textStrokeRuns, text = object.text;
+  if (!source || !text || source.text !== text || !Array.isArray(source.runs) || !source.runs.length || source.runs.length > 4096) return null;
+  try { if (source.strokeSnapshot !== JSON.stringify(object.stroke)) return null; } catch { return null; }
+  if (!source.runs.every(run => {
+    const s = run?.stroke;
+    if (typeof run?.text !== 'string' || !run.text.length || !s || !Number.isFinite(s.widthMm) || s.widthMm < 0 || s.widthMm > 1000) return false;
+    if (!s.widthMm) return true;
+    if (![0, 1, 2].includes(s.caps) || ![0, 1, 2].includes(s.join) || !Number.isFinite(s.miterLimit) || s.miterLimit < 1 || s.miterLimit > 1000 || typeof s.behindFill !== 'boolean') return false;
+    const c = s.color;
+    if (!c || c.spot) return false;
+    const values = c.space === 'rgb' ? [c.r, c.g, c.b] : c.space === 'cmyk' ? [c.c, c.m, c.y, c.k] : [];
+    return values.length > 0 && values.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+  }) || source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** @param {import('../model/document.js').CdrObject} object
+ * @returns {{text: string, underline: boolean}[]|null}
+ */
+function activeUnderlineRuns(object) {
+  const source = object._textUnderlineRuns, text = object.text;
+  if (!source || !text || source.text !== text || !Array.isArray(source.runs) || !source.runs.length || source.runs.length > 4096 ||
+      !source.runs.every(run => typeof run?.text === 'string' && run.text.length > 0 && typeof run.underline === 'boolean') ||
+      source.runs.map(run => run.text).join('') !== text.content) return null;
+  return source.runs;
+}
+
+/** Merge independently resolved text-property boundaries in linear time.
+ * @param {string} text
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]|null} styles
+ * @param {{text: string, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]} overlay
+ * @returns {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]}
+ */
+function mergeTextRuns(text, styles, overlay) {
+  const source = styles ?? [{ text }];
+  const merged = [];
+  let a = 0, b = 0, ai = 0, bi = 0;
+  while (a < source.length && b < overlay.length) {
+    const left = source[a], right = overlay[b];
+    const count = Math.min(left.text.length - ai, right.text.length - bi);
+    merged.push({ ...left, ...right, text: left.text.slice(ai, ai + count) });
+    ai += count; bi += count;
+    if (ai === left.text.length) { a++; ai = 0; }
+    if (bi === right.text.length) { b++; bi = 0; }
+  }
+  return merged;
+}
+
+/** Render supported per-run size, face, family and colour; layout remains approximate.
+ * @param {string} text
+ * @param {{text: string, fontSizePt?: number, bold?: boolean, italic?: boolean, fontFamily?: string, color?: import('../payload/modern-story.js').TextRunColor, stroke?: import('../payload/modern-story.js').TextRunStroke, underline?: boolean}[]} runs
+ * @param {SvgOptions} options
+ * @param {string} lineAdvance
+ * @returns {string}
+ */
+function renderTextSizeRuns(text, runs, options, lineAdvance) {
+  const lines = [];
+  let lineStart = 0, runIndex = 0, runStart = 0;
+  const appendLine = end => {
+    const spans = [];
+    while (runIndex < runs.length && runStart + runs[runIndex].text.length <= lineStart) {
+      runStart += runs[runIndex++].text.length;
+    }
+    while (runIndex < runs.length && runStart < end) {
+      const run = runs[runIndex], runEnd = runStart + run.text.length;
+      const part = text.slice(Math.max(lineStart, runStart), Math.min(end, runEnd));
+      if (part) {
+        const size = typeof run.fontSizePt === 'number' ? ` font-size="${fmt(run.fontSizePt * 25.4 / 72, 4)}"` : '';
+        const weight = typeof run.bold === 'boolean' ? ` font-weight="${run.bold ? 'bold' : 'normal'}"` : '';
+        const style = typeof run.italic === 'boolean' ? ` font-style="${run.italic ? 'italic' : 'normal'}"` : '';
+        const family = run.fontFamily ? ` font-family="${escapeXml(fontStack(run.fontFamily))}"` : '';
+        const fill = run.color ? ` fill="${colorToCss(run.color, options.inkTargets, options.cmykTransform)}"` : '';
+        const s = run.stroke;
+        const stroke = !s ? '' : s.widthMm === 0 ? ' stroke="none"' :
+          ` stroke="${colorToCss(s.color, options.inkTargets, options.cmykTransform)}" stroke-width="${fmt(s.widthMm, 4)}" stroke-linecap="${['butt', 'round', 'square'][s.caps]}" stroke-linejoin="${['miter', 'round', 'bevel'][s.join]}" stroke-miterlimit="${fmt(s.miterLimit, 4)}" paint-order="${s.behindFill ? 'stroke fill' : 'normal'}"`;
+        const underline = run.underline ? ' text-decoration="underline"' : '';
+        spans.push(`<tspan${size}${weight}${style}${family}${fill}${stroke}${underline}>${escapeXml(part)}</tspan>`);
+      }
+      if (runEnd > end) break;
+      runStart = runEnd; runIndex++;
+    }
+    lines.push(spans.join(''));
+  };
+  for (const match of text.matchAll(/\r\n|\r|\n/g)) {
+    appendLine(match.index);
+    lineStart = match.index + match[0].length;
+  }
+  appendLine(text.length);
+  return lines.map((line, i) => i ? `<tspan x="0" dy="${lineAdvance}">${line}</tspan>` : line).join('');
 }
 
 /**
@@ -585,8 +834,8 @@ function gradientStops(gradient, targets, transform) {
       .filter((stop) => stop.color)
       .map((stop) => [Math.max(0, Math.min(1, stop.offset)), colorToCss(stop.color, targets, transform)]);
   }
-  const from = gradient.from;
-  const to = gradient.to;
+  let from = gradient.from;
+  let to = gradient.to;
   if (!from || !to) return [[0, '#000000'], [1, '#ffffff']];
   if (from.space !== 'cmyk' || to.space !== 'cmyk') {
     return [
@@ -594,6 +843,10 @@ function gradientStops(gradient, targets, transform) {
       [1, colorToCss(to, targets, transform)],
     ];
   }
+  // Tint the process alternates before interpolating; the interpolated colour
+  // is not itself tagged as a spot and must not be tinted a second time.
+  from = approximateSpotCmyk(from);
+  to = approximateSpotCmyk(to);
   /** @type {[number, string][]} */
   const stops = [];
   const count = 10;
@@ -781,6 +1034,7 @@ function colorToRgb(color, targets, transform) {
   if (!color) return [0, 0, 0];
   if (color.space === 'rgb') return [color.r, color.g, color.b];
   if (color.space === 'cmyk') {
+    color = approximateSpotCmyk(color);
     if (transform) {
       const { r, g, b } = transform(color);
       return /** @type {[number, number, number]} */ (
@@ -849,6 +1103,7 @@ function strokeAttrs(stroke) {
 function colorToCss(color, targets, transform) {
   if (!color) return 'none';
   if (color.space === 'cmyk') {
+    color = approximateSpotCmyk(color);
     if (transform) {
       const { r, g, b } = transform(color);
       return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;

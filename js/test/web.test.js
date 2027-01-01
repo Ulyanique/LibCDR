@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CdrDocument, bitmapToRgb, cmykToRgb, inkTargetsFor, parseBitmaps } from '../src/index.js';
+import { CdrDocument, ResourceLimitError, bitmapToRgb, cmykToRgb, inkTargetsFor, parseBitmaps } from '../src/index.js';
 import {
   openDocument,
   describe,
@@ -50,6 +50,60 @@ const samples = path.resolve(here, '../../samples');
 const file = (name) => new Uint8Array(readFileSync(path.join(samples, name)));
 const open = (name) => openDocument(file(name));
 
+test('web: describe() exposes geometry fallback diagnostics', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find((entry) => entry.geometry);
+  object.geometry.fittedToBox = true;
+  assert.deepEqual(describe(doc).diagnostics.geometryFallbacks, { shifted: 0, stretched: 1, synthesized: 0 });
+});
+
+test('web: master content is reported separately and excluded from normal page SVG', () => {
+  const doc = open('re07_text_arial12.cdr');
+  const layer = doc.pages.flatMap((page) => page.layers).find((entry) => entry.objects.some((object) => object.text));
+  assert.ok(layer);
+  assert.ok(doc.masterPage?.layers.length);
+  const index = layer.objects.findIndex((object) => object.text);
+  const object = layer.objects.splice(index, 1)[0];
+  assert.ok(object.text);
+  object.text.fontSizePt = null;
+  doc.masterPage.layers[0].objects.push(object);
+  const master = describe(doc).diagnostics.master;
+  assert.equal(master.drawable, 1);
+  assert.equal(master.textFallbacks.missingSize, 1);
+  assert.equal(describe(doc).diagnostics.textFallbacks.missingSize, 0);
+  assert.ok(!pageSvg(doc, 1).includes(object.text.content));
+  assert.ok(doc.toSVG({ pageIndex: 1, includeMasterPage: true }).includes(object.text.content));
+});
+
+test('web: describe() exposes recognised spot-text counts for page and master', () => {
+  const doc = open('re07_text_arial12.cdr');
+  const object = [...doc.objects()].find(o => o.text);
+  const text = object.text;
+  const color = { space: /** @type {const} */ ('cmyk'), c: 0, m: 97, y: 242, k: 0,
+    spot: { palette: 'PANTONEC', index: 74, tint: 100, paletteId: 'palette', name: 'PANTONE 137 C' } };
+  object._textColorRuns = { text, fillSnapshot: JSON.stringify(object.fill), runs: [{ text: text.content, color }] };
+  assert.deepEqual(describe(doc).diagnostics.textSpotColors, { objects: 1, segments: 1 });
+  assert.deepEqual(describe(doc).diagnostics.master.textSpotColors, { objects: 0, segments: 0 });
+});
+
+test('web: describe() exposes missing paragraph frame layout', () => {
+  const doc = open('req06_text_sizes/req06_text_sizes_v16.cdr');
+  assert.equal(describe(doc).diagnostics.textLayout.paragraphFrames, 1);
+  assert.equal(describe(doc).diagnostics.master.textLayout.paragraphFrames, 0);
+  assert.equal(describe(doc).diagnostics.textDecoding.textObjects, 5);
+  assert.equal(describe(doc).diagnostics.master.textDecoding.textObjects, 0);
+  assert.deepEqual(describe(doc).diagnostics.textLinks, { checked: false, svgExports: false });
+  assert.doesNotMatch(pageSvg(doc, 1), /<a(?:\s|>)/i);
+});
+
+test('web: describe() exposes RIFF warnings alongside unassigned text inventory', () => {
+  const doc = open('re02_rect.cdr');
+  const initial = describe(doc).diagnostics.unassignedTextSources;
+  assert.equal(initial.riffWarnings, doc.rootRiff.warnings.length);
+  doc.rootRiff.warnings.push('simulated incomplete tree');
+  assert.equal(describe(doc).diagnostics.unassignedTextSources.riffWarnings, initial.riffWarnings + 1);
+});
+
 test('web: describe() summarises a document for the UI', () => {
   const doc = open('re02_rect.cdr');
   const info = describe(doc);
@@ -60,6 +114,7 @@ test('web: describe() summarises a document for the UI', () => {
   assert.equal(info.objects, 1);
   assert.deepEqual(info.pageSizeMm, { width: 210, height: 297 });
   assert.deepEqual(info.bitmaps, []);
+  assert.equal(info.bitmapError, null);
   assert.deepEqual(info.warnings, []);
   // Every page reports its own millimetres: a document may mix page sizes.
   assert.deepEqual(info.pageList, [
@@ -74,6 +129,16 @@ test('web: describe() summarises a document for the UI', () => {
   assert.deepEqual(info.diagnostics.unknownChunks, [], 'every chunk in this file is decoded, so none are reported as lost');
 });
 
+test('web: unreadable rasters are not reported as a clean empty list', () => {
+  const doc = open('re02_rect.cdr');
+  doc.bitmaps = () => { throw new Error('broken bitmap stream'); };
+  const info = describe(doc);
+  assert.deepEqual(info.bitmaps, []);
+  assert.equal(info.bitmapError, 'broken bitmap stream');
+  doc.bitmaps = () => { throw new ResourceLimitError('bitmap budget exceeded'); };
+  assert.throws(() => describe(doc), ResourceLimitError);
+});
+
 test('web: a failed diagnostic report is not presented as zero losses', () => {
   const doc = open('re02_rect.cdr');
   doc.diagnostics = () => { throw new Error('broken style table'); };
@@ -81,6 +146,8 @@ test('web: a failed diagnostic report is not presented as zero losses', () => {
   assert.equal(info.diagnostics, null);
   assert.equal(info.diagnosticsError, 'broken style table');
   assert.equal(info.objects, 1);
+  doc.diagnostics = () => { throw new ResourceLimitError('font budget exceeded'); };
+  assert.throws(() => describe(doc), ResourceLimitError);
 });
 
 test('web: describe() counts the objects it could not decode', () => {
@@ -788,6 +855,36 @@ test('web: previewPng() finds CorelDRAW’s own thumbnail', () => {
   assert.equal(previewPng(doc, 2), null, 'single-page documents have one preview');
 });
 
+test('web: PNG preview dimensions and byte size are checked before browser decoding', () => {
+  const doc = open('test.cdr');
+  const entry = doc.archive.zip.entry('previews/page1.png');
+  const original = entry.data();
+  const oversized = original.slice();
+  new DataView(oversized.buffer, oversized.byteOffset, oversized.byteLength).setUint32(16, 5000, false);
+  new DataView(oversized.buffer, oversized.byteOffset, oversized.byteLength).setUint32(20, 5000, false);
+  entry.setData(oversized);
+  assert.throws(() => previewPng(doc, 1), /maxPixels/);
+  const boundary = original.slice();
+  const header = new DataView(boundary.buffer, boundary.byteOffset, boundary.byteLength);
+  header.setUint32(16, 2048, false);
+  header.setUint32(20, 2048, false);
+  entry.setData(boundary);
+  assert.equal(previewPng(doc, 1).bytes.length, boundary.length);
+  header.setUint32(16, 0, false);
+  entry.setData(boundary);
+  assert.throws(() => previewPng(doc, 1), /invalid PNG preview dimensions/);
+
+  const malformed = original.slice();
+  malformed[0] = 0;
+  entry.setData(malformed);
+  assert.throws(() => previewPng(doc, 1), /signature\/IHDR/);
+
+  // Declared size is checked before inflating or reading any bytes.
+  entry.uncompressedSize = 16 * 1024 * 1024 + 1;
+  entry.data = () => { throw new Error('unexpected read'); };
+  assert.throws(() => previewPng(doc, 1), /PNG preview exceeds/);
+});
+
 test('web: previewPng() follows the page index', () => {
   const doc = open('re25_page2.cdr');
   assert.ok(previewPng(doc, 1));
@@ -972,4 +1069,40 @@ test('web: regionStats() scores one object out of a whole page', () => {
   assert.equal(clamped.pixels, width * height);
   // Buffers of different sizes are a programming error.
   assert.throws(() => regionStats(actual, expected.subarray(4), width, box, pageMm), /same size/);
+});
+
+test('web: provisional vector toggle is forwarded to the SVG exporter', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find(o => o.geometry);
+  object.unplacedVectorContainer = 'clpt';
+  object.salvaged = true;
+  assert.equal(describe(doc).diagnostics.unplacedVectorObjects, 1);
+  object.loda.containerFill = { status: 'unresolved', reason: 'unsupported-version' };
+  assert.deepEqual(describe(doc).diagnostics.containerFills, { resolved: 0, unresolved: 1, nested: 1, rendered: false });
+  assert.match(pageSvg(doc, 1), new RegExp(`data-id="${object.id}"`));
+  assert.doesNotMatch(pageSvg(doc, 1, { includeUnplacedVectors: false }), new RegExp(`data-id="${object.id}"`));
+  assert.match(pageSvg(doc, 1, { includeUnplacedVectors: true }), new RegExp(`data-id="${object.id}"`));
+});
+
+test('web: filtered frame and page detection ignore omitted off-page subtrees', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()].find(o => o.geometry);
+  object.unplacedVectorContainer = 'clpt';
+  object.bbox = { x: 1000, y: 1000, width: 10, height: 10 };
+  assert.equal(doc.pageFrame(1), 'content');
+  assert.equal(doc.pageFrame(1, { includeUnplacedVectors: false }), 'page');
+  assert.equal(doc.contentBox(1, { includeUnplacedVectors: false }), null);
+  assert.match(pageSvg(doc, 1, { frame: 'content', includeUnplacedVectors: false }), /viewBox="0 0 210 297"/);
+});
+
+
+test('web: pageSvg forwards the experimental container option without enabling it by default', () => {
+  const doc = open('re02_rect.cdr');
+  const original = doc.toSVG.bind(doc);
+  /** @type {any[]} */ const calls = [];
+  doc.toSVG = options => { calls.push(options); return original(options); };
+  pageSvg(doc, 1);
+  pageSvg(doc, 1, { experimentalContainerClips: true });
+  assert.equal(calls[0].experimentalContainerClips, undefined);
+  assert.equal(calls[1].experimentalContainerClips, true);
 });

@@ -138,7 +138,25 @@ objects all carry direct references, and the style ids are still accounted
 for by `styles.style`. Guides are counted on their
 own line (`guides`): Corel keeps them as hairline objects of chunk type 22 on a
 `Guides` layer, they never print, and they must not inflate `unsupported`.
-Master-page objects are counted separately for the same reason:
+Master-page objects are counted separately. They can contain drawable content,
+not only guides; the normal SVG export and browser preview omit them. The
+viewer warns when drawable master content is present. `report.master.textFallbacks`
+separately counts provisional or unknown text sizes there; `report.textFallbacks`
+continues to count content pages only. `report.master.unsupported` counts master
+objects lacking geometry, bitmap or text (excluding guides and nonempty groups),
+while `master.guides` counts guides and `master.unknownChunks` inventories named
+unparsed records by path and byte size. `master.chunks` also includes unnamed
+entries, so it can exceed the named histogram. These records might be furniture,
+not necessarily lost artwork; the counts cover only the graph the parser found.
+`report.pageSizeCandidates` also records provisional page-level `lgob/loda`
+size candidates that disagree with the current model by more than 0.01 mm.
+These candidates are not applied and their interpretation is not confirmed;
+raw RIFF documents can deliberately use a frame around drawing content. The
+original `loda` remains in `unknownChunks`, including malformed or uninspected
+records. The viewer and corpus audit surface conflicts separately.
+`includeMasterPage: true` opts into SVG
+output but does not establish which pages master objects belong on, or ensure
+that they fall inside the SVG frame.
 
 ```js
 const report = doc.diagnostics();
@@ -187,7 +205,52 @@ recompute an AABB after an edit); `object.aabbWithMatrix(m)` maps them.
 | `setObjectOutlineWidth(object, pt)` | `loda` inline JSON outline width |
 
 All edits mutate the in-memory copy-on-write stream; `doc.write()` re-emits the
-ZIP with only the touched entries re-encoded.
+ZIP with only the touched entries re-encoded. An unmodified write returns the
+original bytes. Before a modified write, the original ZIP is reserialized and
+compared byte-for-byte without allocating a second full archive; if the writer
+would normalize it, `EditError` is thrown and pending edits remain in memory.
+The warning is also exposed in `doc.diagnostics()` and the UI. ZIP64 end
+records, unrecognized data descriptors and bytes after the archive can trigger
+this refusal. Unambiguous 32-bit descriptors with or without a signature are
+supported when their CRC and sizes match the central directory and the local
+header fields are zero or consistent. They are regenerated when the entry is
+edited; ZIP64 and inconsistent descriptors remain unsupported. The check is
+conservative: matching the original does not prove that
+opaque entry extra fields remain semantically valid after a deliberate edit.
+Low-level `writeArchive()` does not apply this safeguard and may be lossy.
+Duplicate decoded ZIP entry names are reported in `doc.diagnostics().zipDuplicateEntries`,
+the corpus audit and the UI. This reader selects the last entry for a name;
+other tools may behave differently, and Corel's selection has not been verified.
+Object edits and modified document writes are refused for any duplicate name,
+even when the copies are identical or unrelated to the edit. Unmodified writes
+still return the original bytes. This detects exact decoded names, not aliases
+caused by case-folding, path normalization or other reader conventions.
+ZIP encryption-related flags (general-purpose bits 0, 6 and 13 in either local
+or central headers) are reported in `doc.diagnostics().zipEncryptionFlags`, the
+corpus audit and the UI when the document can be opened. Such entry payloads
+cannot be decoded or replaced, and object edits and modified archive writes are
+refused; an unchanged archive can still be returned as-is. A flagged required
+entry can prevent opening entirely, and `verifyZipCrc` cannot verify a flagged
+entry. These are flag observations, not proof that data is actually encrypted or
+an exhaustive detector; no decryption support is provided.
+`doc.diagnostics().zipHeaderIssues` and the corpus audit report detected raw
+name, flag and method mismatches, inconsistent stored sizes, and local versus
+central CRC and size mismatches. For ZIP64, descriptor and encryption-flagged
+entries local CRC/size comparisons are skipped and counted in
+`localSizeComparisonSkipped`. This is not a complete ZIP validation, and CRC
+content checking remains opt-in. Detected entries cannot be read or replaced;
+object edits and modified document writes are refused, while an unchanged
+archive is returned exactly. A conflicting required entry can prevent opening.
+The UI shows a warning when opening succeeds. Low-level `writeArchive()` is not
+protected by the document-level rewrite check.
+When `compression: 'deflate'` is requested, the supplied `deflateRaw` receives
+a copy; its returned raw DEFLATE is decompressed with an output bound and
+compared to the original bytes. Invalid, oversized or different output is
+rejected. Verification costs additional CPU and temporary memory; it does not
+sandbox a caller-supplied function or prove that its output has no trailing
+unused bytes. Archive overrides are staged before serialization, so a normal
+failure leaves pending streams and their existing buffer identities intact;
+a callback that itself mutates the archive remains the caller's responsibility.
 
 ### 4.5 Embedded rasters
 
@@ -252,11 +315,107 @@ measurements and why the overprint corners are measured rather than fitted.
 doc.toSVG({ pageIndex: 2, origin: 'center', includeMasterPage: false,
            background: '#ffffff', defaultStroke: '#222', defaultStrokeWidth: 0.2,
            bitmaps: true, maxBitmapPx: 512 });
-documentToJson(doc);        // pretty JSON string / object
+documentToJson(doc);        // JSON string (pass { pretty: true } for an object)
 ```
 
-The SVG is a **preview** renderer: it is faithful for geometry, fills, strokes,
-transforms and text placement, but it is not a round-trip format. A fountain
+An SVG for an explicitly selected page uses that page's current model size.
+Without `pageIndex`, the composite still uses one shared document frame. Neither
+mode applies unconfirmed page-size candidates from diagnostics.
+
+The JSON export summarizes geometry rather than including full path commands.
+It retains per-object `fittedOrigin` (local CDR units, 10,000 per mm),
+`fittedToBox`, `synthesized` and `fromTwoPointPath` when applicable, so a
+consumer can locate approximate objects; see `doc.diagnostics().geometryFallbacks`
+for content-page totals. These indicators can overlap and do not cover every
+possible inaccuracy. Synthesized ellipse bounds used in transform edits are
+sampled, not exact. Text objects also expose `inferredSpndStyle` when their
+style uses the provisional `spnd` mapping, and `documentSizeFallback` when a
+document-wide default supplies their size. `diagnostics().textFallbacks` counts
+these content-page objects and those with `missingSize` (SVG uses 12 pt for the
+latter), but cannot identify every typography error. `diagnostics().textLayout.paragraphFrames`
+counts decoded paragraph-text objects (`loda` type 6) separately for content and
+master pages. SVG does not reflow or align them to the paragraph frame; this is
+a count of exposed limitations, not proof that every frame renders incorrectly.
+`textLayout.uniformStyleObjects` is a legacy-named count of all decoded text
+objects, separately on content and master pages; it is not a count of confirmed
+formatting errors. For supported modern stories SVG applies resolved run font
+sizes and, when all required run values can be resolved, bold and italic. This uses the
+existing heuristic weight threshold, not a complete font-weight model. Simple
+underline values 0 and 1 are independently resolved per run and rendered with
+SVG text decoration; line metrics are approximate, and other underline types,
+overline and strikeout are not supported. Font families are resolved independently per run where possible; the exporter inlines
+used embedded families supplied through `fontData`, including master-page runs.
+Opaque solid RGB255 and CMYK run colours are also rendered when all used run
+fills are resolved. A full-tint spot run uses a stored process alternate, so
+SVG cannot preserve the spot ink. Other spot tints, gradients, transparency and
+unresolved fills are not supported by this run-colour path. The lower-bound
+`textSpotColors` diagnostic counts objects and segments for recognised full-tint
+spot runs separately on content and master pages; it is not a complete spot-ink
+inventory and may still reflect parsed source data after an edit. Simple solid
+RGB/CMYK run outlines with supported width, caps, join and paint order are
+rendered independently when all used run outlines resolve. This is an
+approximation: dashed, spot, unscaled and other unsupported outlines fall back
+to the object-wide stroke. Other properties remain object-wide. Runs are not
+applied after changing the object's text; changing its size, bold, italic,
+family, fill or stroke suppresses the affected stale run data independently. Paragraph reflow,
+exact line spacing and other layout remain
+unsupported. For a restricted subset of modern artistic text (not paragraph
+frames), center/right alignment is rendered around the object's transformed
+origin with SVG `text-anchor`. This excludes tabs, RTL/unsupported scripts,
+nonzero indents and paragraph overrides. A separate restricted artistic-text
+case supports absolute baseline spacing from `spacingMethod=1`; all other line
+spacing modes and wrapping remain unresolved. Editing the text suppresses the
+saved alignment and spacing candidates. These counts do not detect all text-layout limitations.
+For supported single-frame, single-paragraph modern stories the model reads
+ASCII and UTF-16LE units from character descriptors.
+Other cases still fall back to heuristic extraction and can corrupt mixed-width
+text. `decodeTxsm(bytes, coreVersion)` enables this structured subset when a
+known CoreVersion is supplied; without it the old fallback is used.
+`textDecoding.textObjects` counts text objects
+potentially affected on content and master pages (including edited text); it is
+not a count of confirmed errors and excludes stories not decoded as objects.
+`diagnostics().textLinks` reports the document-wide capability limitation
+`{checked: false, svgExports: false}`: text links are not identified and SVG
+does not export them, including for master and undecoded text. This is not a
+count or evidence that a file contains links, nor proof that links are absent.
+The original archive is unaffected by this diagnostic; the status says nothing
+about whether a modified archive preserves every unknown property. The UI shows
+the limitation when text or text records are observed, and the corpus audit
+counts opened files for which links were not checked. The opt-in research tool
+can report a `hotLink` candidate but does not make it an active SVG link.
+A narrowly validated X7 story layout can now be decoded past this field so
+that independent text styles are not discarded; the field itself is not
+interpreted or exported, and other layouts still use the fallback.
+`textDecoding.sourceIssues` separately counts object-scoped `txsm` records whose
+payload is unavailable, decoding threw (`invalid`), no text was extracted
+(`empty`), a later record was skipped after finding text (`skipped`), or the
+RIFF record was truncated. Empty can be intentional; these counts do not prove
+content loss. Each affected object's `textSourceIssues` lists the parsed RIFF
+chunk-header offsets and reasons; they are also included in its JSON summary.
+Content-page and master-page counts are separate. These issue counts cover only
+lowered object scopes. Separately, `diagnostics().unassignedTextSources` scans
+the parsed root RIFF for `txsm` leaves not examined in an object's scope. It
+counts them by the model's page/master classification, outside pages, and
+unknown page scope; examples include up to 20 RIFF chunk offsets, with
+`truncated` indicating additional examples. `available: false` means the root
+RIFF was unavailable, not that no records exist. `riffWarnings` counts warnings
+from parsing that RIFF tree: a positive count means the observed inventory may
+be incomplete, although warnings can concern unrelated structures. Zero does
+not prove completeness. Unassigned records can be metadata and may overlap
+`unknownChunks`; neither ownership nor text content is inferred. The scan
+covers only records visible in the parsed root RIFF, not all possible container
+streams or structures. RIFF containers or indexed bodies with 1–7 bytes left
+unparsed produce a warning (or throw in strict RIFF parsing); these bytes may
+be opaque data or padding, not necessarily corruption or text. Bytes after the
+declared root and its possible alignment byte likewise produce a warning (or
+throw in strict mode); they remain in `RiffFile.bytes` but are not root children.
+Missing alignment after a complete odd-sized chunk at its containing boundary
+also produces a warning, or throws in strict RIFF parsing. This boundary check
+does not prove alignment is correct between chunks; pad bytes need not be zero.
+A successfully extracted string may still be wrong, especially when the heuristic fallback is used.
+
+The SVG is a **preview** renderer: geometry, fills, strokes, transforms and
+text placement may all be approximate or unsupported; it is not a round-trip format. A fountain
 fill (`fill.type == "2"`) is written as `<linearGradient gradientUnits=
 "userSpaceOnUse">` inside `<defs>`, one per object, with the ramp axis being the
 projection of the object's local box onto the stored angle; radial fountains are
@@ -289,6 +448,63 @@ What *is* allowed:
   (`255,0,0,0` → `0,255,0,0`, i.e. cyan → magenta, exactly reproducing `re04`);
 * outline widths with the same digit count;
 * any matrix/bbox change (fixed-size 48 B / 16 B).
+
+Appearance edits locate the exact inline JSON property and reject duplicate
+keys on the target path, escaped target values, unsupported models and JSON
+larger than 8 MiB. Colours require four integer channels in 0–255; the stored
+model is retained (`CMYK,USER` quantizes through 0–100). The `model` option
+is retained for compatibility but does not override the stored model. Outline
+width must be finite and nonnegative. High-level colour setters refuse an
+inactive or unsupported solid fill/outline instead of claiming to activate it;
+they decode the prepared payload before committing and report the quantized
+stored colour. Before editing, they also compare the current inline appearance
+JSON with the object's decoded JSON and refuse if it changed outside the object
+editor; write and reopen after such low-level changes. This is a semantic JSON
+comparison, not byte-level provenance: it does not detect changes to binary
+geometry or protect against deliberate mutation of both the model and stream.
+The low-level `patchLoda*` functions operate on the supplied buffer directly
+and do not validate payload ownership or activate styles.
+
+Archive access reflects pending changes: `read()` and `streamByPath()` prefer a
+mutable stream, then an entry replacement, then the ZIP entry (including an
+exposed `ZipEntry.setData()` replacement). `mutableStream()` copies the latest
+version, including a pending `replaceEntry()`; a later `replaceEntry()`
+supersedes the mutable stream. `ZipEntry.setData()` is detected by `write()`,
+but does not supersede an existing archive-level replacement or mutable stream,
+even when called later. `flush()` and `write()` retain that precedence. These
+byte arrays can be mutable;
+use `mutableStream()` or `replaceEntry()` to register changes for write-back.
+This ordering does not validate a manually replaced stream or guarantee that
+its existing object offsets still point to the intended data. Translation prepares and validates the target and its descendants before
+committing; rotation and scale prepare the target matrix and optional bbox
+before committing. They compare decoded matrices and applicable bounding boxes
+with the model and reject mismatches caused by low-level edits; write and reopen
+before transforming such objects. Rotation and scaling also check the box when
+using it as the default center even if `updateBbox: false`; when an explicit
+center is provided and bbox updates are disabled, the bbox is deliberately not
+checked or updated. These comparisons do not validate binary geometry, other
+payloads, or model fields outside the checked values. These operations reject overlapping target payloads and
+invalid or overflowing coordinates, and copy touched streams, increasing peak
+memory. Before these edits and in-place appearance edits, the library checks that each
+object came from this document and each used payload reference still matches
+its parse-time value. Recursive translation also requires each visited object's
+children to match the original sequence. This rejects foreign objects, reference
+substitution, and edited group membership; reopen a document rather than reuse
+objects from another instance. It does not prove that a caller has not directly
+mutated stream bytes or other mutable model fields. The library also verifies
+that each target matches its original RIFF descriptor and checks for overlaps
+with other visible 16-byte descriptor candidates. It refuses edits on a match,
+on RIFF warnings, or if the root stream or `content/dataFileList.dat` stream-ID
+mapping has pending edits, even if those bytes are unchanged. Write and reopen
+before using object edits after modifying either index. Direct archive writes
+remain low-level and do not validate a manually replaced mapping or repair
+references. This conservative check can reject non-descriptors and cannot detect references hidden in opaque
+or unparsed data, untracked direct byte mutations, or other container streams;
+it is not proof of exclusive ownership. Reopen after a root edit before editing
+objects. Rotation and scale do not transform descendants, and if a
+bbox exists but the outline is unavailable, they reject rather than silently
+leave it stale. `updateBbox: false` explicitly leaves the bbox unchanged and can
+therefore produce an inconsistent document; no bounds are checked for that bbox.
 
 What is **not** implemented (yet): adding/removing objects, changing text
 (`txsm` is variable-length), changing page setup, repacking streams. Those need
@@ -454,8 +670,8 @@ remaining drawing work is.
 
 ## 12. Relationship to the Rust crates
 
-The JS library mirrors `crates/cdr-dat` (container/RIFF/payload) and
-`crates/cdr-model` (document graph), with the same confidence labels and the
+The JS library mirrors `rust/crates/cdr-dat` (container/RIFF/payload) and
+`rust/crates/cdr-model` (document graph), with the same confidence labels and the
 same verification samples. The Rust workspace remains the reference for research
 tooling (entropy maps, FFI, CLI `cdr-lab`); the JS package targets runtime
 consumers that cannot ship a native binary — browsers, Electron/Tauri front
@@ -538,10 +754,20 @@ documents, and it is deliberately template-based.
 
 | Module | What it does |
 |--------|--------------|
-| `src/riff-writer.js` | Re-serializes a parsed RIFF tree with sizes **re-measured** from the tree, so children can be added, removed or replaced. Untouched modern files come out byte-identical (50/50, verified by `test/build.test.js`), pad bytes included. |
+| `src/riff-writer.js` | Serializes node trees with sizes **re-measured**; `serializeRiff` writes zero padding and may drop unparsed bytes. `serializeRiffFile` attempts to restore original padding and throws `EditError` unless the result is byte-identical to the parsed source. |
 | `src/payload/loda-write.js` | Length-changing surgery on `loda`: locate the inline JSON, replace one value while keeping every other byte, fix `json_len`, `total_size` and the directory entries that point past the JSON, then **re-decode** the payload and refuse it if the object kind, geometry or directory moved. The byte check is exact: nothing after the JSON may change except its position. |
 | `src/payload/loda-path.js` | Path (`type_code 3`) payloads: `splitLoda` / `joinLoda` rebuild the header and the `N + 1` directory around a **new** geometry section, so the point count is free. `buildPathLoda` takes absolute page points, applies contour flags and patches the fill/stroke JSON, then re-decodes to prove the point count survived. |
 | `src/model/build.js` | `buildShapeDocument(template, shapes)` clones a rectangle/ellipse/path object that CorelDRAW itself wrote, patches its geometry and colours, writes fresh `bbox`/`obbx`/`trfd`/`spid` descriptors, appends payloads to the template's data stream and rebuilds `root.dat`. Rotation becomes a real object matrix; paths come from a second template document. |
+
+Before modifying the main template, the builder compares its exact RIFF bytes
+with the tree serialized by `serializeRiff` and throws `EditError` if they
+differ. This deliberately rejects nonzero original padding, unparsed bytes,
+and indexed/headerless bodies when they cannot survive that writer; it does
+not guarantee that other streams or document semantics are preserved. The
+builder intentionally replaces page objects. A no-edit `doc.write()` remains a
+separate byte-identical fast path. For deliberate low-level tree edits,
+`toRiffNode` plus `serializeRiff` is still available but can discard opaque
+container data or change padding; callers must assess that risk themselves.
 
 ```js
 import { buildShapeDocument } from '@libcdr/cdr';
@@ -620,3 +846,73 @@ Per-shape options after the box: `r,g,b` (bare colour), `fill=r,g,b`, `none`,
 `stroke=r,g,b`, `sw=MM`, `rotate=DEG`, `r=MM` (corner radius) and `size=w,h`
 (untransformed size, needed when the box is already rotated). A bare
 `--rotate DEG` applies to every shape that does not carry its own.
+
+Для абзацного объекта `object.loda.paragraphFrame` содержит `status: 'decoded'`
+и локальные поля `widthMm`/`heightMm`, либо `status: 'unresolved'` и `reason`.
+Это сведения из исходного loda, а не редактируемая рамка или результат вёрстки;
+сложный контур может иметь другую ширину. `decodeParagraphFrame(bytes, coreVersion)`
+и `decodeLoda(bytes, coreVersion)` требуют известной поддерживаемой версии для
+чтения размеров. `doc.diagnostics().textLayout` отдельно считает прочитанные и
+неразрешённые размеры; предупреждение о неподдерживаемой вёрстке остаётся.
+
+`decodeTxsm(...).sourceParagraphAlignment` и одноимённое поле `object.text`
+сообщают явно заданное выравнивание исходного абзаца (left, center, right,
+justify, force-justify) только для поддержанной структуры modern story без
+переопределений абзаца. `null` означает, что значение не определено, а не
+обязательно left. Это снимок источника: после правки текста он не пересчитывается,
+не меняет исходный файл и не управляет SVG или вёрсткой абзацной рамки.
+
+Для поддержанной modern story рамки `decodeTxsm(...).sourceFrame` и
+`object.text.sourceFrame` содержат четыре исходных знаковых слова и состояние
+JSON стиля. `style.json` сохраняет его текст до 65536 байтов (ограничение в
+байтах источника; завершающие NUL удалены), в том числе ещё не разобранные поля;
+`verticalJustifyRaw` — только исходное число без установленного поведения.
+Неизвестные/старые версии и неподдержанные истории дают `null`, повреждённый
+или слишком большой JSON отражён в `style.status` и диагностике. Это не bbox,
+не текущая редактируемая геометрия и не вёрстка. Данные не применяются к SVG.
+
+Восстановленные из `clpt`/`vect` вне страниц объекты и их потомки помечены
+`unplacedVectorContainer`, а `diagnostics().unplacedVectorObjects` считает их
+отдельно. По умолчанию они по-прежнему предварительно отображаются на первой
+странице. `doc.toSVG({includeUnplacedVectors:false})` позволяет исключить их;
+та же опция доступна для `contentBox(pageIndex, options)` и
+`pageFrame(pageIndex, options)`. Она не меняет модель/файл и может скрыть
+необходимую часть рисунка, так как связи ресурсов и PowerClip пока неизвестны.
+
+#### Ссылки контейнерной заливки (экспериментально)
+
+Для наблюдаемой структуры X7 `loda.containerFill` содержит идентификатор и
+три сырых слова либо причину, почему аргумент не удалось разобрать. Уникальное
+соответствие этому идентификатору среди корней `clpt` отражается в
+`object.containerFillLink` с `sourceObjectId`; отсутствующая или
+неоднозначная ссылка имеет статус `unresolved`. `unplacedVectorId` —
+зафиксированный immediate `spnd` корня восстановленной ветви. Эти поля —
+снимок на момент открытия документа, не операция редактирования и не гарантия
+корректного размещения содержимого. Вложенные ссылки тоже учитываются.
+
+`diagnostics().containerFills` считает найденные и неразрешённые связи,
+включая master и вложенные ветви; `rendered: false` описывает поведение
+экспорта по умолчанию. `toSVG({experimentalContainerClips:true})` пробует
+обрезать некоторые X7-контейнеры; это приближение **может ухудшить** результат.
+Поддерживаются только прямые прямоугольные владельцы страниц без поворота,
+с единственным невложенным источником-группой с единичной матрицей и
+наблюдаемыми флагами `1,0,1`. Остальные остаются как прежде. Для обработанных
+объектов источник показывается в контейнере даже при
+`includeUnplacedVectors:false`; для необработанных ветвей этот параметр
+по-прежнему их скрывает. UI показывает отдельную экспериментальную кнопку;
+список объектов, contentBox и диагностика описывают исходную модель, а не
+фактически отрисованные экспериментом объекты. Несмотря на найденную связь, `includeUnplacedVectors:false` может скрыть
+нужное содержимое. Неизвестные версии и повреждённые структуры не угадываются;
+при неразбираемой таблице аргументов наличие самой ссылки нельзя установить.
+
+
+#### Плашечные цвета в SVG
+
+Исходные плашечное имя, оттенок и альтернативные каналы не меняются. Для
+простых заливок, обводок, градиентов и двухцветных узоров SVG приближённо
+учитывает оттенок CMYK-альтернативы: каналы умножаются на `tint / 100` до
+преобразования CMYK в RGB. Это не точная симуляция краски, бумаги или
+цветопрофиля плашечной палитры. Оттенок RGB-альтернатив пока не применяется;
+частичные оттенки отдельных фрагментов текста по-прежнему не декодируются.
+`diagnostics().spotColors.tinted` считает исходные объекты, а не корректность
+визуализации. Сохранение CDR не изменяется.

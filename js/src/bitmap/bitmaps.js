@@ -50,7 +50,7 @@
  * @module bitmap/bitmaps
  */
 
-import { BinaryError } from '../errors.js';
+import { BinaryError, ResourceLimitError } from '../errors.js';
 import { cmykToRgb } from '../payload/common.js';
 import { u32 } from '../binary/reader.js';
 import { encodePng } from './png.js';
@@ -129,7 +129,15 @@ export function findBitmapsStream(bytes) {
   return null;
 }
 
-export function parseBitmaps(bytes) {
+/**
+ * @param {Uint8Array} bytes
+ * @param {{maxPixels?: number}} [options]
+ * @returns {BitmapsFile}
+ */
+export function parseBitmaps(bytes, options = {}) {
+  if (options.maxPixels !== undefined && (!Number.isSafeInteger(options.maxPixels) || options.maxPixels < 0)) {
+    throw new RangeError('maxPixels must be a non-negative safe integer');
+  }
   if (bytes.length < 40) throw new BinaryError(`Bitmaps.dat too small: ${bytes.length} bytes`);
   /** @type {string[]} */
   const warnings = [];
@@ -187,18 +195,34 @@ export function parseBitmaps(bytes) {
         warnings.push(`implausible bitmap size ${width}×${height} at ${at}`);
         break;
       }
+      if (options.maxPixels !== undefined && width * height > options.maxPixels) {
+        throw new ResourceLimitError(`bitmap at ${at}: ${width}×${height} exceeds maxBitmapPixels ${options.maxPixels}`);
+      }
       if (headerSize < 16 || headerSize > 4096) {
         warnings.push(`implausible bitmap header size ${headerSize} at ${at}`);
         break;
       }
-      if (bitsPerPixel !== 24 && bitsPerPixel !== 32) {
+      if (![8, 24, 32].includes(bitsPerPixel)) {
+        warnings.push(`bitmap at ${at} uses unsupported ${bitsPerPixel} bpp; remaining records not scanned`);
+        break;
+      }
+      if (bitsPerPixel === 8) {
         // Deferred: an 8-bpp record directly behind a same-size colour
         // record is its transparency mask, not an unsupported image.
         unsupported.push({ at, bitsPerPixel });
       }
-      const expectedStride = Math.ceil((width * (bitsPerPixel || 24)) / 8 / 4) * 4;
+      const expectedStride = Math.ceil((width * bitsPerPixel) / 8 / 4) * 4;
       if (stride !== expectedStride) {
         warnings.push(`bitmap at ${at}: stride ${stride} != padded row size ${expectedStride}`);
+      }
+      // An undersized stride or pixel buffer can otherwise expose a huge
+      // declared image backed by a tiny payload: rendering then allocates or
+      // loops over dimensions that were never present in the file. Keep the
+      // raw stream intact, but do not expose a partially backed record.
+      const minRowBytes = Math.ceil(width * bitsPerPixel / 8);
+      if (bitsPerPixel > 0 && (stride < minRowBytes || stride * height > pixelBytes)) {
+        warnings.push(`bitmap at ${at}: invalid pixel layout (${width}×${height}, stride ${stride}, ${pixelBytes} bytes); remaining records not scanned`);
+        break;
       }
       const pixelStart = at + headerSize;
       if (pixelStart + pixelBytes > sectionEnd) {

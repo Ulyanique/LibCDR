@@ -9,6 +9,7 @@
 
 import {
   CdrDocument,
+  ResourceLimitError,
   bitmapThumbnail,
   bitmapToRgb,
   encodePng,
@@ -22,7 +23,15 @@ import {
  */
 export function openDocument(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  return CdrDocument.open(bytes);
+  // These per-resource budgets do not cap total process memory or time.
+  return CdrDocument.open(bytes, {
+    maxZipEntryBytes: 128 * 1024 * 1024,
+    maxZipTotalBytes: 256 * 1024 * 1024,
+    maxZipEntries: 10000,
+    maxCpngFrameBytes: 128 * 1024 * 1024,
+    maxCpngTotalBytes: 256 * 1024 * 1024,
+    maxBitmapPixels: 16 * 1024 * 1024,
+  });
 }
 
 /**
@@ -37,13 +46,32 @@ export function openDocument(input) {
  *     mode: number|null, intent: number|null}|null,
  *   bitmaps: {index: number, width: number, height: number, bitsPerPixel: number, bytes: number}[],
  *   warnings: string[],
- *   diagnostics: {unsupported: number, guides: number, salvaged: number,
+ *   diagnostics: {unsupported: number, guides: number, salvaged: number, unplacedVectorObjects: number,
+ *     containerFills: {resolved: number, unresolved: number, nested: number, rendered: false},
  *     outsidePage: number, patternFills: number,
  *     objects: number, types: Record<string, number>,
- *     spotColors: {objects: number, tinted: number, missingAlternate: number},
+ *     spotColors: {objects: number, tinted: number, missingAlternate: number}, textSpotColors: {objects: number, segments: number},
  *     transparencyEffects: {gradient: number, other: number},
+ *     geometryFallbacks: {shifted: number, stretched: number, synthesized: number},
+ *     textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+ *     textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: import('../js/src/model/document.js').TextSourceIssueCounts},
+ *     textLinks: {checked: false, svgExports: false},
+ *     unassignedTextSources: {available: boolean, riffWarnings: number, page: number, master: number, outside: number, unknown: number,
+ *       examples: {chunkOffset: number, pageOffset: number|null, parentForm: string|null, scope: 'page'|'master'|'outside'|'unknown'}[], truncated: boolean},
+ *     zipDuplicateEntries: {available: boolean, groups: number, extraEntries: number, examples: {name: string, count: number, nameTruncated: boolean}[], truncated: boolean},
+ *     zipEncryptionFlags: {available: boolean, entries: number, examples: {name: string, flags: number, localFlags: number, nameTruncated: boolean}[], truncated: boolean},
+ *     zipHeaderIssues: {available: boolean, entries: number, localSizeComparisonSkipped: number, examples: {name: string, issues: string[], nameTruncated: boolean}[], truncated: boolean},
+ *     pageSizeCandidates: {inspected: number, candidates: number, unresolved: number,
+ *       conflicts: {page: number, modelMm: {width: number, height: number}, candidateMm: {width: number, height: number}, stream: string|null, offset: number, rawRiff: boolean}[]},
+ *     master: {objects: number, drawable: number, unsupported: number, guides: number, chunks: number,
+ *       unknownChunks: {name: string, path: string, count: number, size: number}[],
+ *       textFallbacks: {spndStyle: number, documentSize: number, missingSize: number},
+ *       textLayout: {paragraphFrames: number, paragraphFrameSizeDecoded: number, paragraphFrameSizeUnresolved: number, paragraphFrameStyleJsonParsed: number, paragraphFrameStyleJsonUnresolved: number, uniformStyleObjects: number}, textDecoding: {textObjects: number, sourceIssues: import('../js/src/model/document.js').TextSourceIssueCounts},
+ *       textSpotColors: {objects: number, segments: number}},
+ *     unknownChunkCount: number,
  *     unknownChunks: {name: string, path: string, count: number, size: number}[]}|null,
  *   diagnosticsError: string|null,
+ *   bitmapError: string|null,
  *   pageList: {index: number, objects: number, layers: number}[],
  * }}
  */
@@ -51,6 +79,7 @@ export function describe(doc) {
   const summary = doc.summary();
   /** @type {any[]} */
   let bitmaps = [];
+  let bitmapError = null;
   try {
     bitmaps = doc.bitmaps().map((bitmap) => ({
       index: bitmap.index,
@@ -60,8 +89,9 @@ export function describe(doc) {
       stride: bitmap.stride,
       bytes: bitmap.pixelBytes,
     }));
-  } catch {
-    bitmaps = [];
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    bitmapError = error instanceof Error ? error.message : String(error);
   }
   let diagnosticsError = null;
   const diagnostics = (() => {
@@ -71,15 +101,31 @@ export function describe(doc) {
         unsupported: report.unsupported,
         guides: report.guides,
         salvaged: report.salvaged,
+        unplacedVectorObjects: report.unplacedVectorObjects,
+        containerFills: report.containerFills,
         outsidePage: report.outsidePage ?? 0,
         patternFills: report.styles?.fill?.unsupported ?? 0,
         objects: report.objects,
         types: report.types,
         spotColors: report.spotColors,
+        textSpotColors: report.textSpotColors,
         transparencyEffects: report.transparencyEffects,
+        geometryFallbacks: report.geometryFallbacks,
+        textFallbacks: report.textFallbacks,
+        textLayout: report.textLayout,
+        textDecoding: report.textDecoding,
+        textLinks: report.textLinks,
+        unassignedTextSources: report.unassignedTextSources,
+        zipDuplicateEntries: report.zipDuplicateEntries,
+        zipEncryptionFlags: report.zipEncryptionFlags,
+        zipHeaderIssues: report.zipHeaderIssues,
+        pageSizeCandidates: report.pageSizeCandidates,
+        master: report.master,
+        unknownChunkCount: report.unknownChunks.reduce((sum, entry) => sum + entry.count, 0),
         unknownChunks: report.unknownChunks.slice(0, 8),
       };
     } catch (error) {
+      if (error instanceof ResourceLimitError) throw error;
       diagnosticsError = error instanceof Error ? error.message : String(error);
       return null;
     }
@@ -100,6 +146,7 @@ export function describe(doc) {
     // The press the document was saved for; the preview is rendered through it.
     colorProfile: doc.metadata?.colorProfile ?? null,
     bitmaps,
+    bitmapError,
     warnings: summary.warnings,
     // Each page carries its own size: a CorelDRAW document may mix A4 and A3,
     // and the viewer has to know which millimetres this page is.
@@ -131,7 +178,7 @@ export function pageObjects(doc, pageIndex) {
  *
  * @param {CdrDocument} doc
  * @param {number} pageIndex
- * @param {{background?: string|null, frame?: 'page'|'content'}} [options]
+ * @param {{background?: string|null, frame?: 'page'|'content', includeUnplacedVectors?: boolean, experimentalContainerClips?: boolean}} [options]
  *   `background: null` keeps the page transparent; the default paints it
  *   white like Corel's canvas. `frame: 'content'` widens the viewBox to
  *   include drawing content that lives off the sheet.
@@ -143,6 +190,8 @@ export function pageSvg(doc, pageIndex, options = {}) {
     background: options.background === null ? undefined : (options.background ?? '#ffffff'),
     title: doc.metadata.title || undefined,
     frame: options.frame,
+    includeUnplacedVectors: options.includeUnplacedVectors,
+    experimentalContainerClips: options.experimentalContainerClips,
     fontData: embeddedFontData(doc),
   });
 }
@@ -163,8 +212,10 @@ function embeddedFontData(doc) {
       const bytes = doc.embeddedFontBytes(embedding.entry);
       if (bytes) cached.set(embedding.family, bytes);
     }
-  } catch {
-    // No embeddings in this container: the SVG keeps the fallback stacks.
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    const message = `embedded fonts could not be prepared for SVG: ${error instanceof Error ? error.message : String(error)}`;
+    if (!doc.warnings.includes(message)) doc.warnings.push(message);
   }
   fontDataCache.set(doc, cached);
   return cached;

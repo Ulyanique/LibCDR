@@ -11,22 +11,22 @@ version changes chunk layouts.
 ### Daily inspection
 
 ```bash
-cargo run -p cdr -- info file.cdr
-cargo run -p cdr -- tree file.cdr
-cargo run -p cdr -- unpack file.cdr
-cargo run -p cdr -- inspect file.cdr:content/root.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr -- info file.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- tree file.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- unpack file.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- inspect file.cdr:content/root.dat
 ```
 
 ### Laboratory
 
 ```bash
-cargo run -p cdr-lab -- scan file.cdr:content/data/page1.dat
-cargo run -p cdr-lab -- entropy file.cdr:content/root.dat
-cargo run -p cdr-lab -- strings file.cdr:content/root.dat
-cargo run -p cdr-lab -- floats file.cdr:content/data/page1.dat
-cargo run -p cdr-lab -- matrices file.cdr:content/data/page1.dat
-cargo run -p cdr-lab -- compare a.cdr b.cdr
-cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- scan file.cdr:content/data/page1.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- entropy file.cdr:content/root.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- strings file.cdr:content/root.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- floats file.cdr:content/data/page1.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- matrices file.cdr:content/data/page1.dat
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- compare a.cdr b.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
 
 `learn` extracts Document Graph features (`has_text`, `has_group`, …) and
 reports chunk/form ↔ feature correlations (precision / recall / lift).

@@ -30,6 +30,7 @@ import { BinaryError } from '../errors.js';
 import { u32 } from '../binary/reader.js';
 import { decodeLatin1, decodeUtf16le } from '../binary/reader.js';
 import { unitsToPt } from './common.js';
+import { readModernStory } from './modern-story.js';
 
 /**
  * @typedef {object} TxsmString
@@ -51,14 +52,20 @@ import { unitsToPt } from './common.js';
  * Decode a `txsm` payload.
  *
  * @param {Uint8Array} bytes
- * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null}}
+ * @param {number|null} [coreVersion] CoreVersion for structured modern decoding
+ * @returns {{strings: TxsmString[], text: string|null, character: TxsmCharacterStyle|null, sizeRuns: {text: string, fontSizePt: number}[]|null, styleRuns: {text: string, fontSizePt: number, bold: boolean, italic: boolean}[]|null, familyRuns: {text: string, fontFamily: string}[]|null, colorRuns: {text: string, color: import('./modern-story.js').TextRunColor}[]|null, strokeRuns: {text: string, stroke: import('./modern-story.js').TextRunStroke}[]|null, underlineRuns: {text: string, underline: boolean}[]|null, sourceFrame: import('./modern-story.js').SourceTextFrame|null, sourceParagraphAlignment: 'left'|'center'|'right'|'justify'|'force-justify'|null, artisticAlignment: 'center'|'right'|null, artisticLineSpacingMm: number|null}}
  */
-export function decodeTxsm(bytes) {
+export function decodeTxsm(bytes, coreVersion = null) {
   if (bytes.length < 8) throw new BinaryError(`txsm payload too small: ${bytes.length} bytes`);
-  const trailing = extractTrailingStory(bytes);
+  const modern = readModernStory(bytes, coreVersion);
+  const trailing = modern ? { offset: modern.offset, length: modern.length, text: modern.text, encoding: modern.encoding } : extractTrailingStory(bytes);
   const scanned = extractStrings(bytes).filter((string) => string.text !== trailing?.text);
   const strings = trailing ? [trailing, ...scanned] : scanned;
-  return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes) };
+  return { strings, text: strings[0]?.text ?? null, character: extractCharacterStyle(bytes),
+    sizeRuns: modern?.sizeRuns ?? null, styleRuns: modern?.styleRuns ?? null,
+    familyRuns: modern?.familyRuns ?? null, colorRuns: modern?.colorRuns ?? null, strokeRuns: modern?.strokeRuns ?? null,
+    underlineRuns: modern?.underlineRuns ?? null, sourceFrame: modern?.sourceFrame ?? null, sourceParagraphAlignment: modern?.sourceParagraphAlignment ?? null, artisticAlignment: modern?.artisticAlignment ?? null,
+    artisticLineSpacingMm: modern?.artisticLineSpacingMm ?? null };
 }
 
 /**

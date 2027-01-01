@@ -233,7 +233,7 @@ Solid fills embed ASCII `CMYK100,USER,C,M,Y,K,…` inside the object `loda`
 Run:
 
 ```bash
-cargo run -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- learn samples/ --write-notes docs/_generated/FORMAT_LEARNED.md
 ```
 
 Review generated claims before promoting them into this journal.

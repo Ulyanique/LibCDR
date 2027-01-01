@@ -10,14 +10,18 @@
  * Two rules keep edited documents honest:
  *
  * 1. Leaf payloads are copied verbatim; nothing is decoded and re-encoded.
- * 2. Padding is a single zero byte — except when the source buffer is passed,
- *    where the original pad byte is reused, so an untouched tree re-serializes
- *    byte-identically (verified for every modern corpus file).
+ * 2. `serializeRiff` writes zero padding. `serializeRiffFile` attempts to reuse
+ *    original padding and rejects the result if it is not byte-identical.
+ *
+ * Converting a parsed chunk to a `RiffNode` retains only parsed children and
+ * leaf payloads, not unparsed container bytes or original padding. Rebuilding
+ * such a node tree can therefore discard data; callers must check explicitly.
  *
  * @module riff-writer
  */
 
 import { fourccAt } from './binary/reader.js';
+import { EditError } from './errors.js';
 
 /**
  * Writer-friendly copy of a RIFF chunk.
@@ -113,8 +117,9 @@ export function serializeRiff(root) {
 }
 
 /**
- * Re-serialize a parsed RIFF stream. `bytes` is used to preserve the pad bytes
- * of the original file, which makes untouched trees byte-identical.
+ * Re-serialize a parsed RIFF stream, preserving its original padding when
+ * possible. Reject a byte-different result rather than dropping unparsed data.
+ * This does not support indexed/headerless bodies; use the original bytes.
  *
  * @param {import('./riff.js').RiffFile} file
  * @returns {Uint8Array}
@@ -140,6 +145,9 @@ export function serializeRiffFile(file) {
       }
       i += 8 + body + (body % 2);
     }
+  }
+  if (out.length !== file.bytes.length || out.some((byte, index) => byte !== file.bytes[index])) {
+    throw new EditError('cannot serialize RIFF file without changing source bytes; parsed tree may be incomplete or indexed');
   }
   return out;
 }

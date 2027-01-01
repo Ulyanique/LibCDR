@@ -31,6 +31,7 @@
 export {
   CdrError,
   BinaryError,
+  ResourceLimitError,
   UnsupportedFormatError,
   NotImplementedError,
   EditError,
@@ -201,6 +202,8 @@ export {
   rotateMatrix,
   scaleMatrix,
 } from './payload/trfd.js';
+export { decodeParagraphFrame } from './payload/paragraph-frame.js';
+export { decodeContainerFill } from './payload/container-fill.js';
 export { encodeBbox, readQuad, patchBboxTranslate } from './payload/bbox.js';
 export { patchFildCmyk } from './payload/fild.js';
 export { patchOutlWidth, patchOutlColor } from './payload/outl.js';

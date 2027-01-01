@@ -42,14 +42,14 @@ Local CorelDRAW documents used for reverse engineering and integration tests.
 Useful diffs:
 
 ```bash
-cargo run -p cdr -- diff samples/re03_rect_fill_c100.cdr samples/re04_rect_fill_m100.cdr
-cargo run -p cdr -- diff samples/re07_text_arial12.cdr samples/re08_text_arial24.cdr
-cargo run -p cdr -- diff samples/re01_empty.cdr samples/re02_rect.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- diff samples/re03_rect_fill_c100.cdr samples/re04_rect_fill_m100.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- diff samples/re07_text_arial12.cdr samples/re08_text_arial24.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr -- diff samples/re01_empty.cdr samples/re02_rect.cdr
 ```
 
 ## Quick checks
 
 ```bash
-cargo run -p cdr -- info samples/test.cdr
-cargo run -p cdr-lab -- learn samples/
+cargo run --manifest-path rust/Cargo.toml -p cdr -- info samples/test.cdr
+cargo run --manifest-path rust/Cargo.toml -p cdr-lab -- learn samples/
 ```

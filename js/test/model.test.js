@@ -140,6 +140,22 @@ test('model: geometry = local outline mapped through trfd (bbox consistency)', (
   assert.ok(checked > 15, `checked ${checked} objects across the corpus`);
 });
 
+test('model: JSON summaries preserve approximation provenance per object', () => {
+  const doc = open('re02_rect.cdr');
+  const object = [...doc.objects()][0];
+  object.geometry.fittedOrigin = { x: 12, y: -34 };
+  object.geometry.fittedToBox = true;
+  const geometry = JSON.parse(documentToJson(doc)).pages[0].layers.flatMap((layer) => layer.objects)
+    .find((entry) => entry.id === object.id).geometry;
+  assert.deepEqual(geometry.fittedOrigin, { x: 12, y: -34 });
+  assert.equal(geometry.fittedToBox, true);
+  assert.equal(typeof geometry.commands, 'number', 'the export remains a compact summary');
+  object.geometry = { type: 'ellipse', rx: 1, ry: 2, synthesized: true };
+  assert.equal(object.toJSON().geometry.synthesized, true);
+  object.geometry = { type: 'path', commands: [], pointCount: 0 };
+  assert.equal('fittedOrigin' in object.toJSON().geometry, false);
+});
+
 test('model: summary, JSON and tree exports', () => {
   const doc = open('re02_rect.cdr');
   const summary = doc.summary();
